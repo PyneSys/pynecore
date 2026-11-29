@@ -395,7 +395,16 @@ def __test_a_restart_resumes_the_c432_book_and_keeps_l1_x__(
         stored = _stored_book(ctx)
         assert stored is not None
         assert stored['bindings'] == [] and stored['faithful'] is True
-        assert 'fill_cursors' not in stored and _stored_cursors(ctx) == {}
+        assert 'fill_cursors' not in stored
+        # The flat book keeps the cursors a restart check can still consult:
+        # a position reopened within the slack is judged against L1's rows.
+        recent = itertools.chain(
+            ctx.iter_live_orders(),
+            ctx.iter_orders_closed_since_for_run_id(stored['written_ms'] - 60_000))
+        consulted = {key for row in recent
+                     for key in OrderSyncEngine._journal_row_keys(row)}  # type: ignore[attr-defined]
+        cursors = _stored_cursors(ctx)
+        assert cursors and set(cursors) <= consulted
         ctx.close()
 
 
@@ -583,6 +592,45 @@ def __test_a_flat_stored_book_resurrects_nothing__(
         assert "its bindings hold 0.0, the adopted position 1.0" in rejections[0]
         assert _book(pos) == [("L2", 1.0)]
         assert not pos.book_faithful
+        ctx.close()
+
+
+@pytest.mark.parametrize("shape", JOURNAL_SHAPES)
+def __test_a_book_reopened_right_after_it_went_flat_resumes_at_the_restart__(
+        tmp_path: Path, caplog: pytest.LogCaptureFixture, shape: str) -> None:
+    """A position closed and reopened within the restart check's slack resumes its book.
+
+    The ctrader c453 / c456 reversals: L1 takes profit, the book goes flat,
+    and L2 opens a second later. The restart check reads the journal rows
+    closed shortly before the book was written, so it reads L1's rows: the
+    book written with L2 must still carry what it took in of L1's orders, or
+    their filled quantities read as fills it never saw and a faithful book
+    is rejected.
+    """
+    with BrokerStore(tmp_path / "broker.sqlite", plugin_name=PLUGIN) as store:
+        ctx, engine, pos, venue = _start(store, 0.0, shape=shape)
+        _open_pyramid(ctx, engine, pos, venue, ("L1",))
+        _take_profit(ctx, engine, venue, "L1")
+        engine.sync(BAR_TS + 10 * 60_000)
+        assert pos.size == 0.0 and pos.bindings == []
+        pos.entry_orders["L2"] = Order("L2", 1.0, order_type=_order_type_entry)
+        pos.exit_orders[("L2-X", "L2")] = Order(
+            "L2", -1.0, order_type=_order_type_close, exit_id="L2-X",
+            limit=51_000.0, stop=49_000.0)
+        engine.sync(BAR_TS + 11 * 60_000)
+        _journal_entry_fill(ctx, "L2", 1.0)
+        venue.position = _long(1.0)
+        _deliver(engine, _fill('buy', 1.0, pine_id="L2", order_id="ent-L2"))
+        engine.sync(BAR_TS + 11 * 60_000)
+        assert _book(pos) == [("L2", 1.0)] and pos.book_faithful
+        resting = list(venue.open_orders)
+        ctx.close()
+
+        with caplog.at_level(logging.WARNING):
+            ctx, engine, pos, venue = _start(store, 1.0, resting, shape=shape)
+
+        assert _rejections(caplog) == []
+        assert _book(pos) == [("L2", 1.0)] and pos.book_faithful
         ctx.close()
 
 

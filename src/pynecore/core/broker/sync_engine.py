@@ -7903,11 +7903,13 @@ class OrderSyncEngine:
         :data:`~pynecore.core.broker.storage.ENTRY_BOOK_EVENT_KIND` event of
         the run, at most once per change: every routed event, every
         :meth:`sync` and every :meth:`reconcile` ends here, and an unchanged
-        book writes nothing. A flat book drops its fill cursors first: it
-        owes no fill of any order; an open one drops, before each write, the
-        cursors no restart check can consult any more
-        (:meth:`_prune_fill_cursors`), so a book that stays open while orders
-        cycle does not grow with every order it ever booked; a failed journal
+        book writes nothing. Before each write the book drops the cursors no
+        restart check can consult any more (:meth:`_prune_fill_cursors`), so
+        a book that stays open while orders cycle does not grow with every
+        order it ever booked. A book going flat keeps the others: a position
+        reopened within the restart check's slack is judged against the rows
+        the close just retired, and their cursors are what the book took in
+        of them (a reversal on a hedged account); a failed journal
         read keeps the cursors (pruning is best effort and never stops the
         write, nor the fill handling the write runs in). Nothing is
         written before the startup judged the stored book (:meth:`_judge_entry_book_at_startup`); when no
@@ -7964,10 +7966,6 @@ class OrderSyncEngine:
                     "not written yet, retried on the next change check", exc,
                 )
                 return
-        if self._position.size == 0.0 and not self._position.bindings:
-            # A held entry's order still owes its fill: its cursor is what the
-            # hold judges that fill against (:meth:`_fill_evidence_booked`).
-            self._position.forget_fill_cursors(keep=self._fill_evidence_order_ids)
         book, cursors = self._entry_book_parts()
         encoded = json.dumps(book, sort_keys=True)
         if (encoded == self._entry_book_persisted

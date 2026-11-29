@@ -1756,17 +1756,6 @@ class BrokerPosition(PositionBase):
             if qty > self._fill_cursors.get(key, 0.0):
                 self._fill_cursors[key] = qty
 
-    def forget_fill_cursors(self, keep: Iterable[str] = ()) -> None:
-        """Drop the fill cursors: a flat book owes no fill of any order but ``keep``.
-
-        :param keep: Order ids whose fills the book still owes (an entry held
-            for its execution evidence, :meth:`note_close_excess`): their
-            cursors stay, so a late fill of them is judged against what the
-            book already took in.
-        """
-        kept = {key: self._fill_cursors[key] for key in keep if key in self._fill_cursors}
-        self._fill_cursors = kept
-
     def note_close_excess(self, order_ids: Iterable[str], qty: float, price: float,
                           fee: float, timestamp: float) -> None:
         """Keep the part of a venue close the book could not book against its position.
