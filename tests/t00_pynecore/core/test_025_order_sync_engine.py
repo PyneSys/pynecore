@@ -15047,6 +15047,53 @@ def __test_drive_native_failsafe_coalesced_flush_records_baseline__():
     assert mgr.get_state(ref).outstanding == []
 
 
+# === §2.6.7 a native fail-safe stop the plugin withholds ===
+
+def __test_withheld_failsafe_blocks_the_entry_until_the_plugin_lifts_it__():
+    """The plugin's withheld set closes the entry gate of the next sync, without a quarantine.
+
+    The set reaches the engine from the broker thread at any time; the sync
+    dispatches before it drives the fail-safe, so the gate applies the latest
+    set itself, a parent registered after the publication included. An empty
+    set lifts it and the re-emitted entry goes out.
+    """
+    broker = MockBroker()
+    engine, pos = _mk_engine(broker)
+    mgr = engine._native_failsafe_manager
+    engine.set_native_failsafe_withheld({'p-held'})
+    mgr.register_parent(parent_entry_dispatch_ref='p-held', symbol=SYMBOL,
+                        parent_side='long', mintick=1.0)
+    pos.entry_orders["L2"] = _entry_order("L2", 1.0)
+    engine.sync(BAR_TS)
+    assert broker.entry_calls == []
+    state = mgr.get_state('p-held')
+    assert state.withheld is True and state.health is FailsafeHealth.HEALTHY
+    assert not engine.quarantined
+
+    engine.set_native_failsafe_withheld(())
+    engine.sync(BAR_TS + 60_000)
+    assert len(broker.entry_calls) == 1
+    assert state.withheld is False
+    assert not engine.quarantined
+
+
+def __test_withheld_entry_skip_names_its_own_reason__():
+    """A withheld stop drops the entry with ``native_failsafe_withheld_entry``, a degraded one not."""
+    engine, _pos = _mk_engine(MockBroker())
+    mgr = engine._native_failsafe_manager
+    mgr.register_parent(parent_entry_dispatch_ref='p-held', symbol=SYMBOL,
+                        parent_side='long', mintick=1.0)
+    intent = EntryIntent(pine_id='L', symbol=SYMBOL, side='buy', qty=1.0,
+                         order_type=OrderType.MARKET)
+    mgr.set_withheld({'p-held'})
+    assert engine._native_failsafe_entry_skip(intent).reason == 'native_failsafe_withheld_entry'
+    mgr.set_withheld(())
+    mgr.register_parent(parent_entry_dispatch_ref='p-restart', symbol=SYMBOL,
+                        parent_side='long', mintick=1.0, pending_confirmation=True,
+                        now_ms=float(BAR_TS))
+    assert engine._native_failsafe_entry_skip(intent).reason == 'native_failsafe_blocked_entry'
+
+
 # === §2.6.7 native fail-safe state retirement on parent cancel/close ===
 #
 # A parent whose position vanishes (external close, cancel, reject) must have

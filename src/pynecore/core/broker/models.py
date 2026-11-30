@@ -67,6 +67,7 @@ __all__ = [
     'ProtectionRearmedUnverifiedEvent',
     'UnattributedPositionChangeEvent',
     'NativeFailsafeStateTransitionEvent',
+    'NativeFailsafeWithheldEvent',
     'PartialBracketBlockedDegradedFailsafeEvent',
     'EntryBlockedDegradedFailsafeEvent',
     'EntrySkippedDueToDegradedFailsafeEvent',
@@ -2081,6 +2082,22 @@ class NativeFailsafeStateTransitionEvent(BrokerEvent):
 
 
 @dataclass
+class NativeFailsafeWithheldEvent(BrokerEvent):
+    """The plugin started (``withheld=True``) or stopped withholding the
+    native fail-safe stop of ``parent_entry_dispatch_ref`` on purpose.
+
+    A withheld parent has no venue stop while its ``health`` may read
+    ``healthy``: new entries on its symbol are blocked until the plugin's
+    set no longer names it (see
+    :meth:`~pynecore.core.broker.native_failsafe_manager.NativeFailsafeManager.set_withheld`).
+    No quarantine: the plugin re-arms the stop by itself.
+    """
+    parent_entry_dispatch_ref: str
+    symbol: str
+    withheld: bool
+
+
+@dataclass
 class PartialBracketBlockedDegradedFailsafeEvent(BrokerEvent):
     """A new SOFTWARE partial-qty bracket dispatch was rejected because
     the parent's ``NativeStopState`` is ``degrading`` / ``degraded``.
@@ -2099,7 +2116,8 @@ class PartialBracketBlockedDegradedFailsafeEvent(BrokerEvent):
 @dataclass
 class EntryBlockedDegradedFailsafeEvent(BrokerEvent):
     """A new ``strategy.entry`` on a symbol that has at least one
-    ``degrading`` / ``degraded`` ``NativeStopState`` was rejected (§2.6.7).
+    ``degrading`` / ``degraded`` ``NativeStopState``, or one whose stop the
+    plugin withholds, was rejected (§2.6.7).
 
     The script's signal is dropped rather than queued — see
     :class:`EntrySkippedDueToDegradedFailsafeEvent` for the replay-policy
@@ -2107,7 +2125,7 @@ class EntryBlockedDegradedFailsafeEvent(BrokerEvent):
     """
     symbol: str
     pine_id: str
-    health: str  # 'degrading' | 'degraded'
+    health: str  # 'degrading' | 'degraded' | 'withheld'
 
 
 @dataclass

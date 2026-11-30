@@ -18,9 +18,11 @@ from pynecore.core.broker.models import (
     EntryBlockedDegradedFailsafeEvent,
     EntrySkippedDueToDegradedFailsafeEvent,
     NativeFailsafeStateTransitionEvent,
+    NativeFailsafeWithheldEvent,
     PartialBracketBlockedDegradedFailsafeEvent,
 )
 from pynecore.core.broker.native_failsafe_manager import (
+    ENTRY_BLOCK_WITHHELD,
     HEAL_FIRST_DELAY_MS,
     FailsafeHealth,
     FailsafeObservation,
@@ -1051,6 +1053,72 @@ def __test_entry_gate_picks_worst_health_per_symbol__():
     )
     block = next(e for e in events if isinstance(e, EntryBlockedDegradedFailsafeEvent))
     assert block.health == 'degraded'
+
+
+# ---------------------------------------------------------------------
+# Entry gate (§2.6.7) — a stop the plugin withholds
+# ---------------------------------------------------------------------
+
+def __test_withheld_parent_blocks_new_entry_while_healthy__():
+    """A parent in the plugin's withheld set blocks entries on its symbol, its health untouched."""
+    manager, events = _make_manager()
+    _register_long(manager)
+    manager.set_withheld({PARENT_REF})
+    state = manager.get_state(PARENT_REF)
+    assert state.withheld is True
+    assert state.health is FailsafeHealth.HEALTHY
+    assert manager.entry_block_cause(SYMBOL) == ENTRY_BLOCK_WITHHELD
+    assert manager.block_new_entry(symbol=SYMBOL, pine_id='LongB', bar_ts_ms=1) is True
+    block = next(e for e in events if isinstance(e, EntryBlockedDegradedFailsafeEvent))
+    assert block.health == ENTRY_BLOCK_WITHHELD
+    assert manager.block_new_entry(symbol='ETHUSDT', pine_id='LongB', bar_ts_ms=1) is False
+    # The new-partial-bracket gate is not the withheld signal's business.
+    assert manager.is_new_partial_bracket_blocked(parent_entry_dispatch_ref=PARENT_REF) is False
+
+
+def __test_withheld_set_is_complete_each_call_and_lifts_by_absence__():
+    """Each set replaces the last: a parent missing from it is lifted, once per change."""
+    manager, events = _make_manager()
+    _register_long(manager, ref='ref-1')
+    _register_long(manager, ref='ref-2')
+    manager.set_withheld({'ref-1', 'ref-2'})
+    manager.set_withheld({'ref-1', 'ref-2'})
+    manager.set_withheld({'ref-2'})
+    assert manager.get_state('ref-1').withheld is False
+    assert manager.get_state('ref-2').withheld is True
+    assert manager.entry_block_cause(SYMBOL) == ENTRY_BLOCK_WITHHELD
+    manager.set_withheld(())
+    assert manager.entry_block_cause(SYMBOL) is None
+    changes = [(e.parent_entry_dispatch_ref, e.withheld) for e in events
+               if isinstance(e, NativeFailsafeWithheldEvent)]
+    assert sorted(changes[:2]) == [('ref-1', True), ('ref-2', True)]
+    assert changes[2:] == [('ref-1', False), ('ref-2', False)]
+
+
+def __test_withheld_set_names_untracked_and_retired_parents_harmlessly__():
+    """An untracked ref is ignored until registered; a retired parent never blocks."""
+    manager, _ = _make_manager()
+    manager.set_withheld({PARENT_REF, 'unknown-ref'})
+    assert manager.entry_block_cause(SYMBOL) is None
+    _register_long(manager)
+    manager.set_withheld({PARENT_REF, 'unknown-ref'})
+    assert manager.entry_block_cause(SYMBOL) == ENTRY_BLOCK_WITHHELD
+    manager.on_deal_id_disappeared(PARENT_REF, now_ms=5000.0)
+    assert manager.entry_block_cause(SYMBOL) is None
+    assert manager.block_new_entry(symbol=SYMBOL, pine_id='LongB', bar_ts_ms=1) is False
+
+
+def __test_degraded_health_outranks_withheld_as_the_block_cause__():
+    """A degrading / degraded parent names the block cause over a withheld one."""
+    manager, _ = _make_manager(put_max_attempts=1)
+    _register_long(manager, ref='ref-1')
+    _register_long(manager, ref='ref-2')
+    manager.set_withheld({'ref-1'})
+    snap = manager.recompute_worst_sl(
+        parent_entry_dispatch_ref='ref-2', active_sl_levels=[90.0], now_ms=1000.0,
+    )
+    manager.record_put_failure('ref-2', generation=snap.generation, reason='r', now_ms=1010.0)
+    assert manager.entry_block_cause(SYMBOL) == FailsafeHealth.DEGRADING.value
 
 
 # ---------------------------------------------------------------------

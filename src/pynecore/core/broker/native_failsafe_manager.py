@@ -30,7 +30,7 @@ re-dispatch — never a ``sleep`` (``feedback_no_sleep``).
 """
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Callable, Iterable
+from typing import Callable, Collection, Iterable
 
 from pynecore.core.broker.models import (
     BrokerEvent,
@@ -39,11 +39,13 @@ from pynecore.core.broker.models import (
     EntryBlockedDegradedFailsafeEvent,
     EntrySkippedDueToDegradedFailsafeEvent,
     NativeFailsafeStateTransitionEvent,
+    NativeFailsafeWithheldEvent,
     PartialBracketBlockedDegradedFailsafeEvent,
 )
 
 
 __all__ = [
+    'ENTRY_BLOCK_WITHHELD',
     'FailsafeHealth',
     'FailsafeObservation',
     'FailsafeOwner',
@@ -102,6 +104,12 @@ there the operator resume after which the bracket was judged."""
 
 NATIVE_FAILSAFE_LEVELS_PERSISTED_CAP: int = 16
 """How many of the newest outstanding triples are persisted per parent."""
+
+ENTRY_BLOCK_WITHHELD = 'withheld'
+"""The new-entry gate cause of a parent whose stop the plugin withholds
+(:meth:`NativeFailsafeManager.entry_block_cause`); the ``health`` of the
+:class:`~pynecore.core.broker.models.EntryBlockedDegradedFailsafeEvent` it
+emits."""
 
 _OUTSTANDING_LEVELS_CAP: int = 256
 """Hard backstop on the per-parent outstanding-levels list length. The list
@@ -311,6 +319,15 @@ class NativeStopState:
     stale_window_ms: float | None = None
     # SL leg-kind set tracked for `degrading → healthy` recovery telemetry.
     last_active_sl_count: int = 0
+    # The plugin keeps this parent's stop off the venue on purpose (a position
+    # that also holds exposure the run does not own cannot carry a
+    # whole-position stop), so the venue carries no fail-safe for it whatever
+    # ``health`` says. Orthogonal to ``health``: the PUT machinery, the stale
+    # window and the self-heal run as they would, only the new-entry gate
+    # reads it. Set and lifted by :meth:`NativeFailsafeManager.set_withheld`
+    # from the plugin's complete set; never persisted, the plugin publishes
+    # its set again after a restart.
+    withheld: bool = False
 
 
 # === Manager =============================================================
@@ -504,6 +521,33 @@ class NativeFailsafeManager:
 
     def iter_states(self) -> Iterable[NativeStopState]:
         return self._states.values()
+
+    def set_withheld(self, parent_entry_dispatch_refs: Collection[str]) -> None:
+        """Apply the plugin's complete set of parents whose stop it withholds.
+
+        ``parent_entry_dispatch_refs`` is the whole set the plugin holds off
+        the venue on purpose right now, not a delta: every tracked parent in
+        it is marked :attr:`~NativeStopState.withheld`, every other one is
+        lifted. Refs the manager does not track are ignored, so the set may
+        name a parent registered later; the engine applies its latest set
+        again before every admission check. A ``retired`` parent is left as
+        it is: its position is gone and the gate ignores it.
+
+        Each change emits :class:`NativeFailsafeWithheldEvent`.
+        """
+        refs = frozenset(parent_entry_dispatch_refs)
+        for state in self._states.values():
+            if state.health is FailsafeHealth.RETIRED:
+                continue
+            withheld = state.parent_entry_dispatch_ref in refs
+            if withheld == state.withheld:
+                continue
+            state.withheld = withheld
+            self._emit(NativeFailsafeWithheldEvent(
+                parent_entry_dispatch_ref=state.parent_entry_dispatch_ref,
+                symbol=state.symbol,
+                withheld=withheld,
+            ))
 
     # --- Worst-SL computation ------------------------------------------
 
@@ -1315,24 +1359,20 @@ class NativeFailsafeManager:
     ) -> bool:
         """Return ``True`` when ``strategy.entry`` on ``symbol`` must be
         dropped because at least one parent on this symbol holds a
-        ``degrading`` / ``degraded`` failsafe (§2.6.7).
+        ``degrading`` / ``degraded`` failsafe (§2.6.7), or one whose stop
+        the plugin withholds (:attr:`~NativeStopState.withheld`).
 
         Drop-semantics: the engine does NOT queue the signal — see the
-        :class:`EntrySkippedDueToDegradedFailsafeEvent` rationale.
+        :class:`EntrySkippedDueToDegradedFailsafeEvent` rationale. The
+        cause is :meth:`entry_block_cause`.
         """
-        worst: FailsafeHealth | None = None
-        for state in self._states.values():
-            if state.symbol != symbol:
-                continue
-            if state.health in (FailsafeHealth.DEGRADING, FailsafeHealth.DEGRADED):
-                if worst is None or state.health is FailsafeHealth.DEGRADED:
-                    worst = state.health
-        if worst is None:
+        cause = self.entry_block_cause(symbol)
+        if cause is None:
             return False
         self._emit(EntryBlockedDegradedFailsafeEvent(
             symbol=symbol,
             pine_id=pine_id,
-            health=worst.value,
+            health=cause,
         ))
         self._emit(EntrySkippedDueToDegradedFailsafeEvent(
             symbol=symbol,
@@ -1340,6 +1380,27 @@ class NativeFailsafeManager:
             bar_ts_ms=bar_ts_ms,
         ))
         return True
+
+    def entry_block_cause(self, symbol: str) -> str | None:
+        """Side-effect-free probe of the new-entry gate of :meth:`block_new_entry`.
+
+        :return: The worst cause over the parents on ``symbol``:
+            ``'degraded'``, then ``'degrading'``, then ``'withheld'`` (the
+            plugin keeps a parent's stop off the venue on purpose); ``None``
+            when the gate is open. A ``retired`` parent never blocks.
+        """
+        worst: str | None = None
+        for state in self._states.values():
+            if state.symbol != symbol:
+                continue
+            if state.health is FailsafeHealth.DEGRADED:
+                return FailsafeHealth.DEGRADED.value
+            if state.health is FailsafeHealth.DEGRADING:
+                worst = FailsafeHealth.DEGRADING.value
+            elif (worst is None and state.withheld
+                  and state.health is not FailsafeHealth.RETIRED):
+                worst = ENTRY_BLOCK_WITHHELD
+        return worst
 
     # --- Internals -----------------------------------------------------
 

@@ -1277,6 +1277,30 @@ matters only for the venue shape it names.
   undefined, the fail-safe is state-only and nothing protects the
   position on the venue while the bot is down. The write changes
   protection levels, so it follows the protection guard's rules (1b).
+- **`native_failsafe_withheld_sink(refs)`** — only if your plugin may keep
+  a parent's fail-safe stop off the venue on purpose (Bybit does while the
+  position also holds exposure the run does not own, because a
+  whole-position stop would close that exposure too). The engine sees no
+  failed write for such a parent, so its fail-safe may read `healthy`
+  while the venue carries no stop for it. Call the sink with the complete
+  set of `parent_entry_dispatch_ref` values you withhold, every time the
+  set changes and once per reconcile pass. Each call replaces the previous
+  set, and an empty set lifts every parent. While a parent is in the set,
+  new entries on its symbol are dropped (skip reason
+  `native_failsafe_withheld_entry`). The gate decides at admission time,
+  so an entry the engine already admitted can still reach the venue if
+  you withhold a stop while that entry is on its way; if you need to close
+  that window, check your withheld state on your own submit path. Closes,
+  exits and reversal closes still go out, and nothing is quarantined:
+  re-arm the stop yourself once
+  the venue can carry it, and drop the parent from the set when the venue
+  is known to carry the stop again, or when the parent no longer needs one.
+  Publish only committed state: a set derived from a journal write that
+  rolls back would open the gate while your journal still withholds the
+  stop. The engine keeps nothing across a restart, so publish the set
+  restored from your journal on the first pass of the new process. The
+  sink is thread-safe. It is `None` on state-only test paths, so guard for
+  that.
 - **`native_cancel_all_expected_sink`** — if `execute_cancel_all()` calls
   one native bulk-cancel endpoint, call this sink **before** the venue
   request. The bulk cancel bypasses the engine's per-order cancel

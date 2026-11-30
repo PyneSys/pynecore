@@ -215,7 +215,7 @@ import sqlite3
 import threading
 import time
 from collections import OrderedDict
-from collections.abc import Callable, Coroutine, Iterable, Iterator
+from collections.abc import Callable, Collection, Coroutine, Iterable, Iterator
 from concurrent import futures
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -302,6 +302,7 @@ from pynecore.core.broker.models import (
     OcaPartialFillPolicy,
     OcaType,
     NativeFailsafeStateTransitionEvent,
+    NativeFailsafeWithheldEvent,
     OrderEvent,
     OrderExecution,
     OrderStatus,
@@ -322,6 +323,7 @@ from pynecore.core.broker.models import (
 )
 from pynecore.core.broker.protection_guard import rebaseline_after_resume
 from pynecore.core.broker.native_failsafe_manager import (
+    ENTRY_BLOCK_WITHHELD,
     NATIVE_FAILSAFE_LEVELS_EXTRA,
     NATIVE_FAILSAFE_LEVELS_PERSISTED_CAP,
     FailsafeHealth,
@@ -2356,6 +2358,13 @@ class OrderSyncEngine:
         self._native_bracket_observed_queue: queue.Queue[
             tuple[str, float | None, float | None, float | None]
         ] = queue.Queue()
+        # The plugin's latest complete set of parents whose native fail-safe
+        # stop it withholds on purpose (:meth:`set_native_failsafe_withheld`),
+        # ``None`` until its first publication. Retained, never drained: it is
+        # applied again before every new-entry admission, so a parent
+        # registered after the publication is judged by it too. Written from
+        # the broker thread by one reference assignment of an immutable set.
+        self._native_failsafe_withheld: frozenset[str] | None = None
         self._exchange_position: ExchangePosition | None = None
         self._interceptors: list[Callable[[Intent], InterceptorResult]] = []
         # The interceptor verdicts the restart replay acted on
@@ -17677,6 +17686,19 @@ class OrderSyncEngine:
                 event.from_state, event.to_state, event.symbol,
                 event.parent_entry_dispatch_ref, event.reason,
             )
+        elif isinstance(event, NativeFailsafeWithheldEvent):
+            if event.withheld:
+                _blog_warning(
+                    "native fail-safe of parent %r on %s withheld by the plugin: its "
+                    "position holds exposure the run does not own; new entries on %s "
+                    "are blocked until the plugin re-arms the stop",
+                    event.parent_entry_dispatch_ref, event.symbol, event.symbol,
+                )
+            else:
+                _blog_info(
+                    "native fail-safe of parent %r on %s no longer withheld by the plugin",
+                    event.parent_entry_dispatch_ref, event.symbol,
+                )
         elif isinstance(event, BrokerNativeFailsafeUnavailableEvent):
             _blog_warning(
                 "native fail-safe DEGRADED on %s (parent %r): %s — entry "
@@ -17863,6 +17885,27 @@ class OrderSyncEngine:
         self._native_bracket_observed_queue.put((
             parent_entry_dispatch_ref, stop_level, profit_level, trailing_stop,
         ))
+
+    def set_native_failsafe_withheld(self, parent_entry_dispatch_refs: Collection[str]) -> None:
+        """Thread-safe: the plugin's complete set of parents whose stop it withholds.
+
+        The runner wires this as the plugin's
+        :attr:`~BrokerPlugin.native_failsafe_withheld_sink`.
+        Each call replaces the previous set (an empty set lifts every parent).
+        The set is kept, not queued: it is applied to the manager on the main
+        thread (:meth:`_apply_native_failsafe_withheld`) at the top of
+        :meth:`drive_native_failsafe` and right before every new-entry
+        admission in :meth:`_dispatch_new`, so a publication made by the
+        reconcile pass after this sync's dispatch began still closes the gate
+        of the next entry.
+        """
+        self._native_failsafe_withheld = frozenset(parent_entry_dispatch_refs)
+
+    def _apply_native_failsafe_withheld(self) -> None:
+        """Mark the parents of the plugin's latest withheld set (main thread)."""
+        refs = self._native_failsafe_withheld
+        if refs is not None:
+            self._native_failsafe_manager.set_withheld(refs)
 
     def _drain_native_bracket_observed(self, *, now_ms: float) -> None:
         """Apply queued broker-observed snapshots (main thread).
@@ -19190,6 +19233,7 @@ class OrderSyncEngine:
         are also dispatched here.
         """
         manager = self._native_failsafe_manager
+        self._apply_native_failsafe_withheld()
         # Apply broker-observed confirmations queued from the reconcile
         # (broker-loop) thread BEFORE ticking the stale window, so a confirm
         # that landed since the last sync flips DEGRADING -> HEALTHY and
@@ -26578,6 +26622,57 @@ class OrderSyncEngine:
                      'client_order_id': coid},
         )
 
+    def _native_failsafe_entry_blocked(self, intent: EntryIntent) -> bool:
+        """Whether the §2.6.7 new-entry gate drops ``intent``, emitting the block events.
+
+        The plugin's latest withheld set is applied first
+        (:meth:`_apply_native_failsafe_withheld`): the reconcile pass may
+        have published it after this sync began, and the sync dispatches
+        before it drives the fail-safe.
+        """
+        self._apply_native_failsafe_withheld()
+        return self._native_failsafe_manager.block_new_entry(
+            symbol=intent.symbol,
+            pine_id=intent.pine_id,
+            bar_ts_ms=self._current_bar_ts_ms,
+        )
+
+    def _native_failsafe_entry_skip(self, intent: EntryIntent) -> OrderSkippedByPlugin:
+        """The skip of an entry the §2.6.7 new-entry gate dropped, by its cause.
+
+        A parent whose stop the plugin withholds (``withheld``) has its own
+        reason, ``native_failsafe_withheld_entry``: the venue carries no stop
+        for it by the plugin's rule while its health may read ``healthy``.
+        Every other cause is a degrading / degraded fail-safe,
+        ``native_failsafe_blocked_entry``.
+        """
+        cause = self._native_failsafe_manager.entry_block_cause(intent.symbol)
+        context = {
+            'symbol': intent.symbol,
+            'pine_id': intent.pine_id,
+            'bar_ts_ms': self._current_bar_ts_ms,
+            'cause': cause,
+        }
+        if cause == ENTRY_BLOCK_WITHHELD:
+            return OrderSkippedByPlugin(
+                f"Entry dispatch blocked on {intent.symbol} "
+                f"(pine_id={intent.pine_id!r}): the plugin withholds a native "
+                f"fail-safe stop there until its position holds only the run's "
+                f"exposure; signal dropped, no broker call.",
+                intent_key=intent.intent_key,
+                reason="native_failsafe_withheld_entry",
+                context=context,
+            )
+        return OrderSkippedByPlugin(
+            f"Entry dispatch blocked by degraded native "
+            f"fail-safe on {intent.symbol} "
+            f"(pine_id={intent.pine_id!r}); signal dropped, "
+            f"no broker call.",
+            intent_key=intent.intent_key,
+            reason="native_failsafe_blocked_entry",
+            context=context,
+        )
+
     def _dispatch_new(
             self, intent: Intent, *, _coid_spent_retry: int = 0, _reject_retry: int = 0,
     ) -> None:
@@ -26869,18 +26964,16 @@ class OrderSyncEngine:
             if isinstance(intent, EntryIntent):
                 # §2.6.7 gate: drop the entry signal when any parent on
                 # this symbol holds a degrading / degraded native
-                # fail-safe. The drop is permanent for this signal —
+                # fail-safe, or one whose stop the plugin withholds
+                # (:meth:`_native_failsafe_entry_blocked`). The drop is
+                # permanent for this signal —
                 # the engine does NOT queue / replay (a Pine signal is
                 # valid for its emit bar/tick; rejaying later would
                 # open under different conditions than the script
                 # intended). Emits both the block event and the
                 # skipped-signal companion so downstream observability
                 # can distinguish "rejected" from "queued".
-                if self._native_failsafe_manager.block_new_entry(
-                        symbol=intent.symbol,
-                        pine_id=intent.pine_id,
-                        bar_ts_ms=self._current_bar_ts_ms,
-                ):
+                if self._native_failsafe_entry_blocked(intent):
                     # Drop the envelope we just built before raising. The
                     # ``_build_envelope`` call at method entry already
                     # persisted ``_envelopes[intent.intent_key]`` and the
@@ -26912,19 +27005,7 @@ class OrderSyncEngine:
                     # :meth:`_dispatch_new` for a later re-emission of the
                     # same signal and leave the strategy believing the
                     # entry is live while no broker order was ever sent.
-                    raise OrderSkippedByPlugin(
-                        f"Entry dispatch blocked by degraded native "
-                        f"fail-safe on {intent.symbol} "
-                        f"(pine_id={intent.pine_id!r}); signal dropped, "
-                        f"no broker call.",
-                        intent_key=intent.intent_key,
-                        reason="native_failsafe_blocked_entry",
-                        context={
-                            'symbol': intent.symbol,
-                            'pine_id': intent.pine_id,
-                            'bar_ts_ms': self._current_bar_ts_ms,
-                        },
-                    )
+                    raise self._native_failsafe_entry_skip(intent)
                 # A fresh entry dispatch for a previously neutralised
                 # parent pine_id is the script's explicit signal that
                 # the late-parent-ENTRY-fill window has closed (the

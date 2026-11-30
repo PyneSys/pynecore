@@ -548,6 +548,42 @@ class BrokerPlugin(LiveProviderPlugin[BrokerConfigT], ABC):
     trailing_stop)`` — pass ``None`` for fields the broker is not carrying.
     """
 
+    native_failsafe_withheld_sink: Callable[[Collection[str]], None] | None = None
+    """Optional §2.6.7 signal: the parents whose native fail-safe stop the plugin withholds.
+
+    A plugin that may keep a parent's stop off the venue on purpose (Bybit: a
+    position that also holds exposure the run does not own cannot carry a
+    whole-position stop without closing that exposure too) publishes here the
+    COMPLETE set of such ``parent_entry_dispatch_ref`` values, every time the
+    set changes and again on its reconcile cadence. Each call replaces the
+    previous set; an empty set lifts every parent. The
+    :class:`~pynecore.core.script_runner.ScriptRunner` wires it to
+    :meth:`~pynecore.core.broker.sync_engine.OrderSyncEngine.set_native_failsafe_withheld`,
+    which is thread-safe, so the plugin may call it from its event loop.
+
+    While a parent on a symbol is in the set, new entries on that symbol are
+    dropped (reason ``native_failsafe_withheld_entry``) even when its
+    fail-safe reads ``healthy``: the venue carries no stop for it. Closes,
+    exits and reversal closes go out as usual, the new partial-bracket gate is
+    unaffected, and nothing is quarantined: the plugin re-arms the stop by
+    itself once the venue can carry it, and the gate opens when the parent
+    leaves the set. Remove a parent only once the venue is known to carry its
+    stop again, or the parent no longer needs one (its position is gone, or it
+    has no live stop leg left). The gate decides at admission time: an entry
+    the engine already admitted can still reach the venue if the plugin
+    withholds a stop while that entry is on its way, so a plugin that must
+    close that window checks its withheld state on its own submit path.
+
+    Publish committed state only: a set derived from a journal write that
+    rolls back must not reach the engine, or a gate opens while the journal
+    still says the stop is withheld. The engine keeps nothing across a
+    restart: publish the set restored from the plugin's journal on the first
+    pass of the new process. Refs the engine does not track are ignored.
+
+    A plugin that never withholds a stop leaves this alone. ``None`` when the
+    runner has not wired it (state-only test paths); guard accordingly.
+    """
+
     quarantine_sink: Callable[..., bool | None] | None = None
     """Optional quarantine latch into the Order Sync Engine.
 

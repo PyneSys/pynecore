@@ -1663,6 +1663,15 @@ class ScriptRunner:
             broker_plugin.native_failsafe_observed_sink = (
                 cast('OrderSyncEngine', self._order_sync_engine).enqueue_native_bracket_observed
             )
+            # §2.6.7 withheld signal: the plugin's complete set of parents whose
+            # stop it keeps off the venue on purpose. The engine keeps the latest
+            # set and applies it before every new-entry admission, so new entries
+            # stay blocked while the venue carries no stop for such a parent. The
+            # setter is thread-safe (one reference assignment); installed
+            # unconditionally like the feed above.
+            broker_plugin.native_failsafe_withheld_sink = (
+                cast('OrderSyncEngine', self._order_sync_engine).set_native_failsafe_withheld
+            )
 
             # Quarantine latch for the disappearance tracking's ``stop``
             # policy: trading stops but the process (and the plugin's event
