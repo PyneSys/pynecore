@@ -142,11 +142,12 @@ class _SourceBarEnd:
 
     __slots__ = ('_span_ms', '_tz', '_hours', '_day', '_ends')
 
-    def __init__(self, source_tf: str, tz: ZoneInfo | dt_timezone,
+    def __init__(self, source_tf: str, tz: ZoneInfo | dt_timezone | None,
                  opening_hours: list | None) -> None:
         """
         :param source_tf: Intraday source timeframe string
-        :param tz: Exchange timezone of the source data
+        :param tz: Exchange timezone of the source data (``None`` uses the system's
+            local timezone)
         :param opening_hours: ``SymInfo.opening_hours`` of the source data
         """
         self._span_ms = _in_seconds(source_tf) * 1000
@@ -173,6 +174,34 @@ class _SourceBarEnd:
                 session_end = _exclusive_session_end(session_end, self._tz)
                 close_ms = min(close_ms, session_end)
         return close_ms - 1
+
+
+def grid_session_starts(
+        modifier: str,
+        session_anchors: list[SymInfoAnchor] | None,
+        session_starts: list | None,
+        opening_hours: list | None,
+) -> tuple[list | None, list | None]:
+    """
+    The ``session_starts`` and ``session_opens`` a :meth:`Resampler.get_bar_time` call
+    takes to bucket bars the way TradingView does.
+
+    Explicit TradingView session anchors are the intraday grid origins (a grid aligned
+    before the open stamps the first bar at the open) and the opens of D/W/M bars;
+    without them the template passes through and ``get_bar_time`` derives the anchors.
+
+    :param modifier: Target timeframe modifier (``''``, ``'S'``, ``'D'``, ``'W'``, ``'M'``)
+    :param session_anchors: ``SymInfo.session_anchors`` of a regular-session symbol
+    :param session_starts: ``SymInfo.session_starts``
+    :param opening_hours: ``SymInfo.opening_hours``
+    :return: ``(session_starts, session_opens)`` arguments of ``get_bar_time``
+    """
+    if not session_anchors:
+        return session_starts, None
+    opens, grid = resolve_session_anchors(session_anchors, session_starts, opening_hours)
+    if modifier in ('', 'S'):
+        return grid, (opens if opens != grid else None)
+    return opens, None
 
 
 def aggregate_ohlcv(
@@ -260,17 +289,8 @@ def aggregate_ohlcv(
             session_starts, opening_hours, bar_end, day_step, volume_error)
 
     resampler = Resampler.get_resampler(target_tf)
-    # Explicit TradingView session anchors: the intraday grid origins (a grid aligned
-    # before the open stamps the first bar at the open) and the opens of D/W/M bars
-    grid_starts = session_starts
-    grid_opens = None
-    if session_anchors:
-        opens, grid = resolve_session_anchors(session_anchors, session_starts, opening_hours)
-        if modifier in ('', 'S'):
-            grid_starts = grid
-            grid_opens = opens if opens != grid else None
-        else:
-            grid_starts = opens
+    grid_starts, grid_opens = grid_session_starts(
+        modifier, session_anchors, session_starts, opening_hours)
 
     source_count = 0
     target_count = 0

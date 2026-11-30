@@ -663,6 +663,16 @@ class SymInfo:
         with open(path, 'w', encoding='utf-8') as f:
             f.write('\n'.join(lines))
 
+    @property
+    def regular_session_anchors(self) -> list[SymInfoAnchor] | None:
+        """
+        The explicit :attr:`session_anchors` when they apply, else ``None``.
+
+        They describe the regular hours, so a symbol loaded with its extended hours
+        derives its anchors from its own (extended) session instead.
+        """
+        return self.session_anchors if self.session == 'regular' else None
+
     def resolved_session_anchors(self) -> tuple[list[SymInfoSession], list[SymInfoSession]]:
         """
         TradingView's session opens and intraday grid origins of this symbol.
@@ -672,8 +682,8 @@ class SymInfo:
 
         :return: ``(opens, grid)`` from :func:`resolve_session_anchors`
         """
-        explicit = self.session_anchors if self.session == 'regular' else None
-        return resolve_session_anchors(explicit, self.session_starts, self.opening_hours)
+        return resolve_session_anchors(
+            self.regular_session_anchors, self.session_starts, self.opening_hours)
 
     @property
     def has_schedule_history(self) -> bool:

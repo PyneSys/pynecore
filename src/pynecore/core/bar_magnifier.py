@@ -14,11 +14,15 @@ from datetime import timezone as dt_timezone
 from typing import Iterable, Iterator
 from zoneinfo import ZoneInfo
 
-from .aggregator import VOLUME_ERROR_MAGNIFIER, _merge_candles
+from .aggregator import (
+    VOLUME_ERROR_MAGNIFIER, _SourceBarEnd, _merge_candles, grid_session_starts,
+)
 from .resampler import (
     Resampler, ObservedDayCounter, grid_mode, overnight_opens, trading_day,
 )
-from ..lib.timeframe import _in_seconds, _process_tf
+from .syminfo import SymInfoAnchor
+# noinspection PyProtectedMember
+from ..lib.timeframe import _process_tf
 from ..types.ohlcv import OHLCV
 
 __all__ = ['BarMagnifier', 'MagnifiedWindow']
@@ -56,6 +60,7 @@ class BarMagnifier:
             sym_type: str | None = None,
             source_tf: str | None = None,
             prefix: str | None = None,
+            session_anchors: list[SymInfoAnchor] | None = None,
     ):
         """
         :param ohlcv_iter: Iterator of sub-timeframe OHLCV candles
@@ -68,41 +73,51 @@ class BarMagnifier:
             for multi-period (nD/nW/nM) grids.
         :param sym_type: ``SymInfo.type`` for :func:`grid_mode` classification of
             multi-period grids.
-        :param source_tf: Sub-bar timeframe string. On multi-period chart
-            timeframes an intraday sub-bar belongs to the trading day its *last*
-            instant falls into — the bar containing a session open starts the
-            new day even when its timestamp precedes the open.
+        :param source_tf: Sub-bar timeframe string. On D/W/M chart timeframes an
+            intraday sub-bar belongs to the trading day its *last* instant falls
+            into — the bar containing a session open starts the new day even when
+            its timestamp precedes the open, and a session end inside the bar's
+            span cuts it short (see :class:`~pynecore.core.aggregator._SourceBarEnd`).
+            A multi-day sub-bar on an 'observed' nD chart counts as that many
+            trading days.
         :param prefix: ``SymInfo.prefix``, the feed the sub-bars come from; a CFD
             feed has no exchange calendar and stays on the weekday grid.
+        :param session_anchors: ``SymInfo.session_anchors`` of a regular-session symbol:
+            TradingView's session starts and grid origins, which replace the ones derived
+            from ``session_starts`` (the same grid as
+            :func:`~pynecore.core.aggregator.aggregate_ohlcv`).
         """
         self._ohlcv_iter = ohlcv_iter
         self._resampler = Resampler.get_resampler(chart_tf)
         self._tz = tz
-        self._session_starts = session_starts
         self._opening_hours = opening_hours
 
-        # noinspection PyProtectedMember
         modifier, multiplier = _process_tf(chart_tf)
         self._modifier = modifier
         self._multiplier = multiplier
+        self._grid_starts, self._grid_opens = grid_session_starts(
+            modifier, session_anchors, session_starts, opening_hours)
         multi = modifier in ('D', 'W', 'M') and multiplier > 1
         self._mode = grid_mode(sym_type, opening_hours, prefix) if multi else None
 
-        self._src_off = 0
-        self._fold = False
-        if multi and source_tf:
-            # noinspection PyProtectedMember
-            src_mod, _ = _process_tf(source_tf)
+        # The same session-capped last-instant resolver and observed day step as
+        # ``aggregate_ohlcv``
+        self._bar_end: _SourceBarEnd | None = None
+        day_step = 1
+        if modifier in ('D', 'W', 'M') and source_tf:
+            src_mod, src_mult = _process_tf(source_tf)
             if src_mod in ('', 'S'):
-                self._src_off = _in_seconds(source_tf) - 1
-                # Intraday sub-bars carry the end instants the holiday half-day
-                # fold needs (a daily source stream is already folded).
-                self._fold = True
+                self._bar_end = _SourceBarEnd(source_tf, tz, opening_hours)
+            elif src_mod == 'D':
+                # Each nD sub-bar spans n trading days of the observed day count
+                day_step = src_mult
 
         if multi and self._mode == 'observed':
             self._overnight = overnight_opens(opening_hours, session_starts)
+            # Intraday sub-bars carry the end instants the holiday half-day fold
+            # needs (a daily source stream is already folded).
             self._counter: ObservedDayCounter | None = ObservedDayCounter(
-                tz, opening_hours, fold=self._fold)
+                tz, opening_hours, fold=self._bar_end is not None, step=day_step)
         else:
             self._overnight = {}
             self._counter = None
@@ -115,19 +130,22 @@ class BarMagnifier:
         days and the window is stamped by its first sub-bar; everything else
         uses the scheduled-grid bar time as both.
         """
+        # A D/W/M window takes an intraday sub-bar by its last instant
+        last_ms = (candle.timestamp if self._bar_end is None
+                   else self._bar_end.last_ms(candle.timestamp))
         if self._counter is not None:
             # The trading-day calendar works in seconds, OHLCV timestamps in ms.
-            ts_sec = candle.timestamp // 1000
-            td = trading_day(ts_sec + self._src_off, self._tz, self._overnight)
-            bar_end = ts_sec + self._src_off + 1 if self._fold else None
-            self._counter.ordinal(td, bar_end)
+            last_sec = last_ms // 1000
+            td = trading_day(last_sec, self._tz, self._overnight)
+            self._counter.ordinal(td, None if self._bar_end is None else last_sec + 1)
             key = self._counter.key(self._modifier, self._multiplier)
             return key, candle.timestamp
 
         bar_time = self._resampler.get_bar_time(
-            candle.timestamp + self._src_off * 1000, tz=self._tz,
-            session_starts=self._session_starts,
-            opening_hours=self._opening_hours, mode=self._mode)
+            last_ms, tz=self._tz,
+            session_starts=self._grid_starts,
+            opening_hours=self._opening_hours, mode=self._mode,
+            session_opens=self._grid_opens)
         return bar_time, bar_time
 
     def __iter__(self) -> Iterator[MagnifiedWindow]:

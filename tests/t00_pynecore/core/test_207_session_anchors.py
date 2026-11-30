@@ -9,13 +9,17 @@ resolver (explicit ``session_anchors`` and the quarter-hour fallback), the resam
 the aggregator against a real TradingView 2-minute reference, and the TOML field.
 """
 import csv
+import shutil
 from datetime import datetime, time
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from pynecore.core.aggregator import aggregate_ohlcv
+from pynecore.core.bar_magnifier import BarMagnifier
 from pynecore.core.ohlcv import OHLCVReader, OHLCVWriter
 from pynecore.core.resampler import Resampler, overnight_opens
+# noinspection PyProtectedMember
+from pynecore.core.script_runner import _resample_finer_security_feed
 from pynecore.core.syminfo import (
     SymInfo, SymInfoAnchor, SymInfoInterval, SymInfoSession, resolve_session_anchors,
 )
@@ -524,3 +528,144 @@ def __test_chart_time_close_keeps_provider_cadence_by_its_successor__():
             setattr(lib_syminfo, k, v)
         (lib._time, lib._next_time, lib._datetime, lib._script_timeframe,
          lib._main_timeframe) = saved_lib
+
+
+def __test_magnifier_follows_explicit_anchors__():
+    """
+    The bar magnifier groups sub-bars on the same grid as the aggregator: HKEX 60-minute
+    windows with explicit ``A0900`` anchors are 09:30, 10:00, 11:00 (not 09:30, 10:30).
+    """
+    si = __test_helper_hkex_syminfo()
+    hk = __test_helper_HK
+    stamps = [__test_helper_ms(hk, 2026, 11, 26, h, m)
+              for h, m in ((9, 30), (9, 45), (10, 0), (10, 30), (11, 0), (11, 30))]
+    subs = [OHLCV(timestamp=t, open=1.0, high=2.0, low=0.5, close=1.5, volume=1.0)
+            for t in stamps]
+
+    windows = list(BarMagnifier(subs, '60', tz=hk, session_starts=si.session_starts,
+                                opening_hours=si.opening_hours, sym_type=si.type,
+                                source_tf='15', prefix=si.prefix,
+                                session_anchors=si.session_anchors))
+
+    assert [w.aggregated.timestamp for w in windows] == [
+        __test_helper_ms(hk, 2026, 11, 26, h, m) for h, m in ((9, 30), (10, 0), (11, 0))]
+    assert [len(w.sub_bars) for w in windows] == [2, 2, 2]
+
+
+def __test_magnifier_caps_multi_day_sub_bar_at_session_end__(tmp_path):
+    """
+    A 240-minute sub-bar opening at 14:00 ends at the 17:00 close, not at 18:00 after the
+    17:05 reopening: on a 2D chart the magnifier keeps it in its own trading day, the same
+    grouping as the file aggregator.
+    """
+    ny = __test_helper_NY
+    starts, hours = __test_helper_capital_index()
+    stamps = []
+    for d in range(5, 10):
+        stamps += [__test_helper_ms(ny, 2025, 1, d, h) for h in (18, 22)]
+        stamps += [__test_helper_ms(ny, 2025, 1, d + 1, h) for h in (2, 6, 10, 14)]
+    subs = [OHLCV(timestamp=t, open=1.0, high=2.0, low=0.5, close=1.5, volume=float(i + 1))
+            for i, t in enumerate(stamps)]
+    source = tmp_path / 'src_240.ohlcv'
+    with OHLCVWriter(source, '240', truncate=True) as w:
+        for c in subs:
+            w.write(c)
+
+    for sym_type, prefix in (('index', 'CAPITALCOM'), ('futures', None)):
+        target = tmp_path / f'dst_2d_{sym_type}.ohlcv'
+        aggregate_ohlcv(source, target, '2D', tz=ny, session_starts=starts, opening_hours=hours,
+                        sym_type=sym_type, source_tf='240', prefix=prefix)
+        with OHLCVReader(target) as r:
+            expected = [(c.timestamp, c.volume) for c in r.read_from(r.start_timestamp)]
+
+        windows = list(BarMagnifier(subs, '2D', tz=ny, session_starts=starts,
+                                    opening_hours=hours, sym_type=sym_type, source_tf='240',
+                                    prefix=prefix))
+
+        assert [(w.aggregated.timestamp, w.aggregated.volume) for w in windows] == expected
+
+
+def __test_security_resample_follows_explicit_anchors__(tmp_path):
+    """
+    A finer ``--security`` feed is pre-resampled on the explicit grid the security child
+    reads: HKEX 15-minute bars to 60 minutes with ``A0900`` anchors are 09:30, 10:00, 11:00.
+    """
+    si = __test_helper_hkex_syminfo()
+    si.period = '15'
+    hk = __test_helper_HK
+    source = tmp_path / 'hkex_15.ohlcv'
+    with OHLCVWriter(source, '15', truncate=True) as w:
+        for h, m in ((9, 30), (9, 45), (10, 0), (10, 30), (11, 0), (11, 30)):
+            w.write(OHLCV(timestamp=__test_helper_ms(hk, 2026, 11, 26, h, m), open=1.0,
+                          high=2.0, low=0.5, close=1.5, volume=1.0))
+    si.save_toml(source.with_suffix('.toml'))
+    tmp_dirs: list[str] = []
+    try:
+        out = _resample_finer_security_feed(str(source), '60', tmp_dirs)
+        with OHLCVReader(Path(out)) as r:
+            got = [(c.timestamp, c.volume) for c in r.read_from(r.start_timestamp)]
+    finally:
+        for d in tmp_dirs:
+            shutil.rmtree(d, ignore_errors=True)
+    assert got == [(__test_helper_ms(hk, 2026, 11, 26, h, m), 2.0)
+                   for h, m in ((9, 30), (10, 0), (11, 0))]
+
+
+def __test_magnifier_takes_pre_open_sub_bar_by_its_last_instant_on_1d__(tmp_path):
+    """
+    A UTC-aligned 240-minute sub-bar stamped Sunday 15:00 New York holds the 18:00 Sunday
+    open: on a 1D chart it opens the new trading day, as in the file aggregator, instead of
+    closing the previous one.
+    """
+    ny = __test_helper_NY
+    starts, hours = __test_helper_capital_index()
+    stamps = [__test_helper_ms(ny, 2025, 1, 3, h) for h in (7, 11)]
+    stamps += [__test_helper_ms(ny, 2025, 1, 5, h) for h in (15, 19, 23)]
+    stamps += [__test_helper_ms(ny, 2025, 1, 6, h) for h in (3, 7)]
+    subs = [OHLCV(timestamp=t, open=1.0, high=2.0, low=0.5, close=1.5, volume=float(i + 1))
+            for i, t in enumerate(stamps)]
+    source = tmp_path / 'src_240.ohlcv'
+    with OHLCVWriter(source, '240', truncate=True) as w:
+        for c in subs:
+            w.write(c)
+
+    for sym_type, prefix in (('index', 'CAPITALCOM'), ('futures', None)):
+        target = tmp_path / f'dst_1d_{sym_type}.ohlcv'
+        aggregate_ohlcv(source, target, '1D', tz=ny, session_starts=starts, opening_hours=hours,
+                        sym_type=sym_type, source_tf='240', prefix=prefix)
+        with OHLCVReader(target) as r:
+            expected = [(c.timestamp, c.volume) for c in r.read_from(r.start_timestamp)]
+
+        windows = list(BarMagnifier(subs, '1D', tz=ny, session_starts=starts,
+                                    opening_hours=hours, sym_type=sym_type, source_tf='240',
+                                    prefix=prefix))
+
+        assert [len(w.sub_bars) for w in windows] == [2, 5]
+        assert [(w.aggregated.timestamp, w.aggregated.volume) for w in windows] == expected
+
+
+def __test_magnifier_counts_multi_day_sub_bar_as_its_days__(tmp_path):
+    """
+    On an 'observed' 4D chart a 2D sub-bar stands for two trading days, so four of them
+    form two windows of two, the same grouping as the file aggregator.
+    """
+    ny = __test_helper_NY
+    starts, hours = __test_helper_capital_index()
+    subs = [OHLCV(timestamp=__test_helper_ms(ny, 2025, 1, d), open=1.0, high=2.0, low=0.5,
+                  close=1.5, volume=float(i + 1))
+            for i, d in enumerate((7, 9, 13, 15))]
+    source = tmp_path / 'src_2d.ohlcv'
+    with OHLCVWriter(source, '2D', truncate=True) as w:
+        for c in subs:
+            w.write(c)
+    target = tmp_path / 'dst_4d.ohlcv'
+    aggregate_ohlcv(source, target, '4D', tz=ny, session_starts=starts, opening_hours=hours,
+                    sym_type='stock', source_tf='2D')
+    with OHLCVReader(target) as r:
+        expected = [(c.timestamp, c.volume) for c in r.read_from(r.start_timestamp)]
+
+    windows = list(BarMagnifier(subs, '4D', tz=ny, session_starts=starts, opening_hours=hours,
+                                sym_type='stock', source_tf='2D'))
+
+    assert [len(w.sub_bars) for w in windows] == [2, 2]
+    assert [(w.aggregated.timestamp, w.aggregated.volume) for w in windows] == expected

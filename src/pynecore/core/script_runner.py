@@ -736,6 +736,7 @@ def _resample_finer_security_feed(data_path: str, target_tf: str,
         opening_hours=si.opening_hours or None,
         sym_type=si.type, source_tf=si.period, prefix=si.prefix,
         volume_error=VOLUME_ERROR_SECURITY,
+        session_anchors=si.regular_session_anchors,
     )
     if target_count == 0:
         # An empty source (no bars) resamples to an empty file; swapping the child
@@ -3471,7 +3472,8 @@ class ScriptRunner:
                                              opening_hours=self.syminfo.opening_hours,
                                              sym_type=self.syminfo.type,
                                              source_tf=self._magnifier_source_tf,
-                                             prefix=self.syminfo.prefix)
+                                             prefix=self.syminfo.prefix,
+                                             session_anchors=self.syminfo.regular_session_anchors)
                     self.ohlcv_iter = (w.aggregated for w in magnifier)
 
             # --- Helper closures for DRY ---
@@ -4836,7 +4838,8 @@ class ScriptRunner:
                                  opening_hours=self.syminfo.opening_hours,
                                  sym_type=self.syminfo.type,
                                  source_tf=self._magnifier_source_tf,
-                                 prefix=self.syminfo.prefix)
+                                 prefix=self.syminfo.prefix,
+                                 session_anchors=self.syminfo.regular_session_anchors)
 
         for window in magnifier:
             # Pre-increment: bar_index becomes the index of the current
