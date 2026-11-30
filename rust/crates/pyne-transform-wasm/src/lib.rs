@@ -49,6 +49,12 @@ use pyne_transform::resolver::{File, Files, Options, Resolver};
 use pyne_transform::slot_layout::ModuleLayout;
 use serde_json::{Value, json};
 
+const _: () = assert!(
+    !pyne_transform::PUBLIC_LIB_ROUTES,
+    "pyne-transform is built with `public-lib-routes`, whose route table differs from the \
+     Python steps': build this crate without it (not in one build with a delivery binary)"
+);
+
 type R<T> = Result<T, Unsupported>;
 
 /// What the request says about the modules around the one it transforms.

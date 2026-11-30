@@ -19,6 +19,12 @@ use convert::{FromPython, ToPython};
 use pyne_transform::slot_layout::ModuleLayout;
 use slot_layout::LayoutClasses;
 
+const _: () = assert!(
+    !pyne_transform::PUBLIC_LIB_ROUTES,
+    "pyne-transform is built with `public-lib-routes`, whose route table differs from the \
+     Python steps': build this crate without it (not in one build with a delivery binary)"
+);
+
 create_exception!(
     _native,
     Unsupported,

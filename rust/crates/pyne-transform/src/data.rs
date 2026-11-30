@@ -142,7 +142,8 @@ pub fn star_exports() -> &'static HashMap<String, Vec<String>> {
 }
 
 /// `lib_types.json`'s `routes`: lib callee path (`lib.ta.sma`) -> its call-site route
-/// (`lib_registry.lib_routes`).
+/// (`lib_registry.lib_routes`). With the `public-lib-routes` feature, a private function
+/// of a Pyne lib module (`lib.ta._series_linreg`) has none.
 pub fn routes() -> &'static HashMap<String, String> {
     static ROUTES: OnceLock<HashMap<String, String>> = OnceLock::new();
     ROUTES.get_or_init(|| pairs(tables::ROUTES))
@@ -432,6 +433,24 @@ mod tests {
         assert!(names.builtins.contains("len") && names.builtins.contains("__import__"));
         assert!(names.keywords.contains("lambda") && !names.keywords.contains("match"));
         assert!(is_stdlib("os.path") && is_stdlib("collections") && !is_stdlib("pynecore"));
+    }
+
+    #[test]
+    fn a_private_pyne_lib_function_has_a_route_unless_the_routes_are_public() {
+        let private = |path: &str, route: &str| {
+            let name = path.rsplit('.').next().unwrap_or(path);
+            name.starts_with('_') && !name.starts_with("__") && route != "skip"
+        };
+        let routes = routes();
+        for kept in ["lib.ta.sma", "lib._math_stateful.sum", "lib.input._int"] {
+            assert!(routes.contains_key(kept), "{kept}");
+        }
+        let privates = routes.iter().filter(|(path, route)| private(path, route)).count();
+        if cfg!(feature = "public-lib-routes") {
+            assert_eq!(privates, 0);
+        } else {
+            assert!(privates > 0);
+        }
     }
 
     #[test]

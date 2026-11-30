@@ -16,3 +16,12 @@ serde_json.workspace = true
 
 [build-dependencies]
 serde_json.workspace = true
+
+[features]
+# The route table without the routes of the private functions of Pyne lib modules
+# (`lib.ta._series_linreg`), which then route uniform: for a host whose compiler refuses
+# a script's call to one anyway (PyneAOT), so the table it ships names none of them.
+# Without it the table is `lib_types.json`'s, as the Python steps read it. For delivery
+# builds only: never in one build with `pyne-transform-py` or `pyne-transform-wasm`
+# (Cargo unifies features), which refuse to compile against it (`PUBLIC_LIB_ROUTES`).
+public-lib-routes = []

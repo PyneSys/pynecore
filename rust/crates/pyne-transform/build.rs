@@ -69,6 +69,17 @@ struct Gen {
     impls: Vec<String>,
 }
 
+/// Whether a route names a private function of a Pyne lib module: its last part
+/// starts with an underscore and is no `__`-name (`lib.ta._series_linreg`; not
+/// `lib._math_stateful.sum`, a public function of a private module), and its
+/// route is one a Pyne module's function is proven to (`direct`, `fast`,
+/// `fast-shared`). A `skip` route is a plain module's (`lib.input._int`), whose
+/// call upstream refuses by its own rule, which reads the route.
+fn private_pyne_callee(path: &str, route: &Value) -> bool {
+    let name = path.rsplit('.').next().unwrap_or(path);
+    name.starts_with('_') && !name.starts_with("__") && route.as_str() != Some("skip")
+}
+
 fn index(n: usize, what: &str) -> u16 {
     u16::try_from(n).ok().filter(|&n| n != NONE).unwrap_or_else(|| panic!("too many {what}"))
 }
@@ -234,7 +245,11 @@ impl Gen {
         }
         out.push_str("];\n");
 
-        let routes = self.pairs(object(section(document, "routes"), "routes"), "routes");
+        let mut routes = object(section(document, "routes"), "routes").clone();
+        if std::env::var_os("CARGO_FEATURE_PUBLIC_LIB_ROUTES").is_some() {
+            routes.retain(|path, route| !private_pyne_callee(path, route));
+        }
+        let routes = self.pairs(&routes, "routes");
         writeln!(out, "pub(super) static ROUTES: &[(u16, u16)] = {routes};").unwrap();
 
         out.push_str("pub(super) static CLASSES: &[(u16, &[(u16, u16)])] = &[");

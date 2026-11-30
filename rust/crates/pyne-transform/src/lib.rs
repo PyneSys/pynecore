@@ -284,6 +284,12 @@ pub const PORTED: &str = include_str!("../ported.json");
 /// that needs only that and not the file's text.
 pub const PORTED_SHA256: &str = data::PORTED_SHA256;
 
+/// Whether the crate is built with the `public-lib-routes` feature, so [`data::routes`]
+/// has no route for a private function of a Pyne lib module. A host that must match the
+/// Python steps (the Python extension, the WebAssembly entry) asserts it false at
+/// compile time: Cargo unifies the feature into every dependent of one build.
+pub const PUBLIC_LIB_ROUTES: bool = cfg!(feature = "public-lib-routes");
+
 /// Every step with a native port.
 pub static STEPS: &[Step] = &[
     Step { name: "ImportLifter", run: steps::import_lifter::run },
