@@ -20152,6 +20152,106 @@ def __test_whole_row_exit_conflicting_with_live_partial_legs_is_skipped_not_fata
             assert len(conflict_errors()) == 1, "conflict escalated again for the same key"
 
 
+def __test_helper_scale_out_engine(*, held_x1_tp: bool):
+    """Two armed scale-out brackets ``L-X1`` / ``L-X2`` of 0.002 each on parent ``L``,
+    as the partial bot keeps them; ``held_x1_tp`` holds ``L-X1``'s TP leg on a close
+    the venue acknowledged and has not reported executed."""
+    from pynecore.core.broker.software_partial_bracket_engine import PartialBracketLeg
+    from pynecore.core.broker.store_helpers import (
+        LEG_KIND_SL_PARTIAL, LEG_KIND_TP_PARTIAL, LEG_STATE_ARMED, LEG_STATE_TRIGGERING,
+    )
+    b = _software_partial_native_exit_broker()
+    engine, _pos = _mk_engine(b)
+    pbe = engine._partial_bracket_engine  # type: ignore[attr-defined]
+    for exit_id in ("L-X1", "L-X2"):
+        for leg_kind, level in ((LEG_KIND_TP_PARTIAL, 59_333.1), (LEG_KIND_SL_PARTIAL, 58_789.0)):
+            held = held_x1_tp and exit_id == "L-X1" and leg_kind == LEG_KIND_TP_PARTIAL
+            leg = PartialBracketLeg(
+                coid=f"leg:{exit_id}:{leg_kind}", symbol=SYMBOL, pine_id=exit_id,
+                from_entry="L", leg_kind=leg_kind,
+                leg_state=LEG_STATE_TRIGGERING if held else LEG_STATE_ARMED,
+                side="sell", qty=0.002, intent_key=f"{exit_id}\0L",
+                parent_pine_entry_id="L", parent_entry_dispatch_ref="parent-coid",
+                intent_partial_qty=0.002, trigger_level=level,
+                oca_group=f"__partial_exit_{exit_id}_L__", oca_type="cancel",
+            )
+            if held:
+                leg.close_attempt_coid = "held-close"
+            pbe.register_leg(leg)
+    x1 = ExitIntent(pine_id="L-X1", from_entry="L", symbol=SYMBOL, side="sell", qty=0.002,
+                    tp_price=59_333.1, sl_price=58_789.0, is_partial_qty_bracket=True)
+    engine._active_intents[x1.intent_key] = x1  # type: ignore[attr-defined]
+    return b, engine, x1
+
+
+def __test_helper_leg_states(engine) -> dict[str, str]:
+    return {leg.coid: leg.leg_state
+            for leg in engine._partial_bracket_engine.iter_legs()}  # type: ignore[attr-defined]
+
+
+def __test_a_modify_behind_a_held_partial_close_waits_for_its_settlement__(caplog):
+    """Measured live (bybit-inverse cycle 440): ``L-X1``'s TP close filled while its
+    leg was held, a contract-rounded 0.0019966 of 0.002. Pine clamped ``L-X1`` to the
+    shrunk position, the builder read it whole-row, and the modify ended the run on
+    the §12 #4 refusal. While a leg's close is held, nothing of the bracket is
+    replaced: the modify defers, silently past the first INFO line, and every leg
+    stays as it is for the settlement of the next sync."""
+    from pynecore.core.broker.sync_engine import _PartialBracketModifyDeferred
+    b, engine, x1 = __test_helper_scale_out_engine(held_x1_tp=True)
+    before = __test_helper_leg_states(engine)
+    clamped = replace(x1, qty=0.0019966, is_partial_qty_bracket=False)
+    with caplog.at_level(logging.INFO, logger="pyne_core_logger"):
+        for _ in range(2):
+            with pytest.raises(_PartialBracketModifyDeferred):
+                engine._dispatch_modify(x1, clamped)  # type: ignore[attr-defined]
+    assert __test_helper_leg_states(engine) == before
+    assert b.exit_calls == [] and b.cancel_calls == []
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+    deferrals = [r for r in caplog.records if "is held until" in r.getMessage()]
+    assert len(deferrals) == 1
+
+
+def __test_a_whole_row_modify_beside_scale_out_siblings_is_refused_not_fatal__(caplog):
+    """A genuine whole-row replacement of one scale-out bracket while its sibling's legs
+    stay armed violates §12 #4. The modify is refused by deferring it — one ERROR per
+    key, the partial protection stays — instead of ending the run."""
+    from pynecore.core.broker.sync_engine import _PartialBracketModifyDeferred
+    b, engine, x1 = __test_helper_scale_out_engine(held_x1_tp=False)
+    before = __test_helper_leg_states(engine)
+    whole_row = replace(x1, qty=0.004, is_partial_qty_bracket=False)
+    with caplog.at_level(logging.ERROR, logger="pyne_core_logger"):
+        for _ in range(2):
+            with pytest.raises(_PartialBracketModifyDeferred):
+                engine._dispatch_modify(x1, whole_row)  # type: ignore[attr-defined]
+    assert __test_helper_leg_states(engine) == before
+    assert b.exit_calls == [] and b.cancel_calls == []
+    assert len([r for r in caplog.records if "violate §12 #4" in r.getMessage()]) == 1
+
+
+def __test_a_partial_conversion_beside_a_native_sibling_exit_is_refused_not_fatal__(caplog):
+    """The mirror refusal: a native whole-row exit turned into a partial-qty bracket
+    while another native whole-row exit of the same parent is active. The conversion
+    defers — one ERROR per key, the native bracket untouched — instead of ending the
+    run."""
+    from pynecore.core.broker.sync_engine import _PartialBracketModifyDeferred
+    b = _software_partial_native_exit_broker()
+    engine, _pos = _mk_engine(b)
+    native_x1 = ExitIntent(pine_id="L-X1", from_entry="L", symbol=SYMBOL, side="sell",
+                           qty=0.004, sl_price=58_789.0)
+    native_x2 = ExitIntent(pine_id="L-X2", from_entry="L", symbol=SYMBOL, side="sell",
+                           qty=0.004, tp_price=59_566.2)
+    engine._active_intents[native_x1.intent_key] = native_x1  # type: ignore[attr-defined]
+    engine._active_intents[native_x2.intent_key] = native_x2  # type: ignore[attr-defined]
+    partial_x1 = replace(native_x1, qty=0.002, is_partial_qty_bracket=True)
+    with caplog.at_level(logging.ERROR, logger="pyne_core_logger"):
+        for _ in range(2):
+            with pytest.raises(_PartialBracketModifyDeferred):
+                engine._dispatch_modify(native_x1, partial_x1)  # type: ignore[attr-defined]
+    assert b.exit_calls == [] and b.cancel_calls == []
+    assert engine._active_intents[native_x1.intent_key] is native_x1  # type: ignore[attr-defined]
+    assert len([r for r in caplog.records if "conversion of" in r.getMessage()]) == 1
+
+
 def __test_stale_pending_partial_legs_are_not_promoted_by_the_new_parent_fill__(tmp_path):
     """Without any whole-row exit in play the danger is promotion itself: the new
     parent's ENTRY fill would arm the previous parent's ``pending_entry`` legs at their

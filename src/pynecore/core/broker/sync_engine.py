@@ -3077,6 +3077,9 @@ class OrderSyncEngine:
         # sync floods the cycle log for hours on an event-driven lane.
         self._partial_restore_logged: set[str] = set()
         self._whole_row_conflict_logged: set[str] = set()
+        #: ``(intent key, close client order id)`` pairs whose modify deferral
+        #: behind a held partial-bracket close was already logged.
+        self._held_modify_deferral_logged: set[tuple[str, str]] = set()
         #: The entry each dispatched software leg-guard close settles, by the
         #: close's synthetic ``pine_id`` (``None``: the leg's exits protect
         #: different entries, the fill walks the book unbound). The close's
@@ -30831,6 +30834,29 @@ class OrderSyncEngine:
                 and self._partial_bracket_engine.has_active_legs_for_intent(
                     old.intent_key,
                 )):
+            # A leg of the bracket holds a close the venue may be executing:
+            # nothing of the bracket is replaced until that close settles from
+            # its evidence (:meth:`_settle_held_partial_bracket_close`, at the
+            # start of the next sync). Cancelling the held leg would race its
+            # own close, and the new intent is no measure of the script's will
+            # yet: the close's fill already shrank the position, so Pine clamps
+            # the exit to it and the builder reads a whole-row exit (measured
+            # live: bybit-inverse cycle 440 ended on the §12 #4 refusal below).
+            held_close = next(
+                (leg.close_attempt_coid
+                 for leg in self._partial_bracket_engine.iter_held_trigger_legs()
+                 if leg.intent_key == old.intent_key),
+                None,
+            )
+            if held_close is not None:
+                if (old.intent_key, held_close) not in self._held_modify_deferral_logged:
+                    self._held_modify_deferral_logged.add((old.intent_key, held_close))
+                    _blog_info(
+                        "engine-trigger partial bracket modify of %s deferred: its "
+                        "close %s is held until the venue evidence settles it",
+                        format_intent_key(old.intent_key), held_close,
+                    )
+                raise _PartialBracketModifyDeferred(old.intent_key)
             # Preflight the §2.6.7 fail-safe gate on the parent before
             # evicting the currently armed legs: if the broker-native
             # fail-safe is degrading / degraded / owner-unknown,
@@ -30902,7 +30928,9 @@ class OrderSyncEngine:
             # the OLD intent while no software protection backs it.
             # Refuse the modify here so the existing legs stay armed
             # until the script either cancels the sibling brackets or
-            # re-emits a compatible partial-qty replacement.
+            # re-emits a compatible partial-qty replacement. The refusal
+            # defers the modify, as the whole-row dispatch refusal skips its
+            # exit: ending the run would leave the position unwatched.
             if (isinstance(new, ExitIntent)
                     and not new.is_partial_qty_bracket
                     and new.from_entry is not None
@@ -30912,14 +30940,17 @@ class OrderSyncEngine:
                             new.from_entry,
                             exclude_intent_key=old.intent_key,
                         )):
-                raise RuntimeError(
-                    "engine-trigger partial bracket modify refuses: "
-                    f"whole-row replacement for {old.intent_key!r} would "
-                    f"violate §12 #4 — scale-out sibling legs remain on "
-                    f"{old.symbol!r}/{new.from_entry!r}; the script must "
-                    "cancel the sibling partial brackets before promoting "
-                    "this slot to a whole-row exit.",
-                )
+                if old.intent_key not in self._whole_row_conflict_logged:
+                    self._whole_row_conflict_logged.add(old.intent_key)
+                    _blog_error(
+                        "engine-trigger partial bracket modify of %s refused: a "
+                        "whole-row replacement would violate §12 #4 — scale-out "
+                        "sibling legs remain on %r/%r; the script must cancel the "
+                        "sibling partial brackets before promoting this slot to a "
+                        "whole-row exit; the partial protection stays in charge",
+                        format_intent_key(old.intent_key), old.symbol, new.from_entry,
+                    )
+                raise _PartialBracketModifyDeferred(old.intent_key)
             _blog_info("modifying engine-trigger partial bracket %s -> %s",
                        old, new)
             self._partial_bracket_engine.cancel_legs_for_intent(
@@ -30987,7 +31018,8 @@ class OrderSyncEngine:
             # intent with no live broker order until the next sync.
             # Refuse the conversion here so the existing native bracket
             # stays live until the script cancels the sibling native
-            # exit and re-emits a compatible partial-qty replacement.
+            # exit and re-emits a compatible partial-qty replacement. The
+            # refusal defers the conversion rather than ending the run.
             if new.from_entry is not None:
                 for active in self._active_intents.values():
                     if not isinstance(active, ExitIntent):
@@ -30998,15 +31030,19 @@ class OrderSyncEngine:
                         continue
                     if active.is_partial_qty_bracket:
                         continue
-                    raise RuntimeError(
-                        "native-to-engine partial bracket conversion "
-                        f"refuses: a native whole-row ExitIntent is "
-                        f"already active for {old.symbol!r}/"
-                        f"{new.from_entry!r} (intent "
-                        f"{active.intent_key!r}); the script must cancel "
-                        "the sibling native exit before promoting "
-                        f"{old.intent_key!r} to a partial-qty bracket.",
-                    )
+                    if old.intent_key not in self._whole_row_conflict_logged:
+                        self._whole_row_conflict_logged.add(old.intent_key)
+                        _blog_error(
+                            "native-to-engine partial bracket conversion of %s "
+                            "refused: a native whole-row exit %s is already active "
+                            "for %r/%r; the script must cancel the sibling native "
+                            "exit before promoting this slot to a partial-qty "
+                            "bracket; the native bracket stays in charge",
+                            format_intent_key(old.intent_key),
+                            format_intent_key(active.intent_key),
+                            old.symbol, new.from_entry,
+                        )
+                    raise _PartialBracketModifyDeferred(old.intent_key)
             _blog_info(
                 "converting native bracket to engine-trigger partial "
                 "bracket %s -> %s", old, new,
