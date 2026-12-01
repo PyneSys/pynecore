@@ -44,6 +44,7 @@ __all__ = [
     'OrderExecution',
     'PositionLeg',
     'Quote',
+    'VenueTime',
     'ExchangeCapabilities',
     'EntryIntent',
     'ExitIntent',
@@ -556,6 +557,25 @@ class Quote:
     """
     bid: float
     ask: float
+
+
+@dataclass(frozen=True)
+class VenueTime:
+    """The venue's clock, read once by
+    :meth:`~pynecore.core.plugin.broker.BrokerPlugin.fetch_venue_time`.
+
+    :ivar server_ms: The venue's time when it answered, epoch milliseconds, as
+        the venue truncates it.
+    :ivar resolution_ms: The granularity of ``server_ms`` as the venue
+        truncates it, in milliseconds: ``1`` for a millisecond stamp, ``1000``
+        for a seconds-only source (an HTTP ``Date`` header, a ``timeSecond``
+        field). The venue's true time lies in
+        ``[server_ms, server_ms + resolution_ms)``: the core uses it as the
+        upper end of each sample's offset interval, and spaces the samples of a
+        coarse source across its resolution.
+    """
+    server_ms: int
+    resolution_ms: int = 1
 
 
 @dataclass

@@ -54,6 +54,7 @@ if TYPE_CHECKING:
         OrderExecution,
         PositionLeg,
         Quote,
+        VenueTime,
     )
 
 __all__ = ['BrokerPlugin', 'PositionPort']
@@ -204,7 +205,7 @@ class PositionPort(Protocol):
             trail_offset: float | None,
             qty: float,
             coid: str,
-    ) -> None:
+    ) -> bool | None:
         """Replicate (or clear) a protective bracket on ONE broker leg.
 
         Sets the take-profit / stop-loss / trailing levels of the exit's bracket
@@ -261,17 +262,39 @@ class PositionPort(Protocol):
         always write the levels it receives. A re-amend with the levels the
         leg already holds must be harmless (a broker no-op, or a benign return
         when the venue answers "nothing to amend"); the core itself skips an
-        amend whose levels equal the ones it last confirmed on the leg.
+        amend whose levels equal the ones it last confirmed on the leg, and
+        asks :meth:`bracket_matches` first whenever the leg's position may have
+        closed or opened since (a leg read showing the leg changed, a close it
+        sent, a fill of the run): a venue with one position per side reuses
+        the leg id for its next position, which must not inherit the earlier
+        one's protection.
 
-        Must NOT halt the bot on a leg-already-gone race — a ``*_NOT_FOUND``
-        response normalises to a benign return. A genuine rejection propagates
+        Must NOT halt the bot on a leg-already-gone race: a ``*_NOT_FOUND`` or
+        "no position" answer returns ``False``. A genuine rejection propagates
         as :class:`~pynecore.core.broker.exceptions.ExchangeOrderRejectedError`
         for the caller to surface.
 
         The outcome decides whether the core may write the leg again, so it
         must be reported truthfully:
 
-        * a normal return — the venue confirmed the write;
+        * a normal return (``None``) — the venue confirmed that the requested
+          levels now stand on the position the leg id holds;
+        * ``False`` — the answer does not confirm that the requested levels
+          now stand on the leg id's current position. Typical cases: the leg
+          held no position (nothing was written); the position the write was
+          sent for closed while it was out (the answer may belong to an
+          earlier position on the leg id); or the venue took the write but did
+          not establish the requested protection (a trail-only bracket that
+          needs a quote the plugin has not seen yet, an anchor looser than the
+          trailing stop the leg already holds, a quote side missing). Nothing
+          is cached: the core records no protection on the leg id, and its
+          settle pass reads the leg again on a later sync and, while it is
+          open, re-drives it with the protection its exits ask for (one write
+          per leg per settle pass, until a write is confirmed or the leg
+          closes). A write that retires a cancelled exit's levels stays
+          unfinished on ``False``, since the retired levels may still stand:
+          the core retries it every sync until it is confirmed or a read
+          shows the leg closed;
         * :class:`~pynecore.core.broker.exceptions.ExchangeOrderRejectedError`
           (or a subclass), :class:`~pynecore.core.broker.exceptions.ExchangeRateLimitError`
           — the venue answered and did NOT apply the write;
@@ -303,7 +326,9 @@ class PositionPort(Protocol):
         the plugin's own writes feed) and compares it with what
         :meth:`amend_bracket` would have written for the same arguments, after
         the plugin's own conversion to the broker grid. The core calls it to
-        learn the fate of an :meth:`amend_bracket` whose outcome was unknown:
+        learn the fate of an :meth:`amend_bracket` whose outcome was unknown,
+        and before it skips an amend whose levels equal the ones it last
+        confirmed on the leg while the leg id may name a newer position:
 
         * ``True`` — that write (or an identical one) is in effect;
         * ``False`` — the leg holds a different protection;
@@ -679,6 +704,31 @@ class BrokerPlugin(LiveProviderPlugin[BrokerConfigT], ABC):
     judge that has no change time takes its first view after the resume as
     its new baseline, kept on a journal row so a process applying the resume
     again judges against it.
+    """
+
+    venue_clock_bound_ms: Callable[[int, int], int | None] | None = None
+    """Optional read hook: how far apart the local and the venue clock can be, proven.
+
+    The :class:`~pynecore.core.script_runner.ScriptRunner` wires this to
+    :meth:`~pynecore.core.broker.clock_guard.VenueClockGuard.bound`. Signature:
+    ``bound(from_ms, to_ms) -> int | None``, both local wall-clock epoch
+    milliseconds. It returns a bound ``B`` in milliseconds when every local
+    moment of ``[from_ms, to_ms]`` lies in a stretch the core proved by
+    measurement against :meth:`fetch_venue_time`: there the venue time of a
+    local moment ``t`` is within ``t ± B``. It returns ``None`` otherwise:
+    before the first proving measurement, after a measurement found the offset
+    beyond the bound (the run's new entries are then blocked), after the local
+    clock stepped, once the last proof is older than the freshness window, for
+    a span reaching past now (not proven yet), and for every plugin whose venue
+    gives no time. ``None`` means the plugin keeps
+    to its own wide bounds, the ones its venue's protocol proves.
+
+    Ask for the whole local span a judgement covers (a write's send to its
+    answer, the moment a row was written and released), never a single moment
+    of it. Answers are for this process only: a write an earlier process made
+    is judged with the wide bounds. The hook does no I/O and is thread-safe.
+    ``None`` when the runner has not wired it (state-only test paths); guard
+    accordingly.
     """
 
     native_cancel_all_expected_sink: Callable[..., None] | None = None
@@ -1366,6 +1416,31 @@ class BrokerPlugin(LiveProviderPlugin[BrokerConfigT], ABC):
         A plugin whose venue refuses a marketable limit order implements it as
         a fresh read, not a cached stream value. The default ``None`` means the
         quote is unknown: the engine then never sends such an entry at market.
+        """
+        return None
+
+    async def fetch_venue_time(self) -> 'VenueTime | None':
+        """Read the venue's clock once, fresh.
+
+        The core measures the local clock against it at startup and
+        periodically while the run lasts
+        (:class:`~pynecore.core.broker.clock_guard.VenueClockGuard`): a live bot
+        needs an NTP-synchronised clock, and a bot whose clock is off is refused
+        or kept from new entries. The core times the call itself and calls it
+        several times in a row (one uncounted warm-up read first, then the
+        counted ones), so make one request and return its answer: no cache, no
+        stream value, no retry, no write. Use an unsigned request where the
+        venue has one, so the read works with a skewed clock too. Set
+        :attr:`~VenueTime.resolution_ms` to the granularity the venue truncates
+        its time to (``1000`` for a seconds-only source); never round the time
+        yourself.
+
+        Raise :class:`~pynecore.core.broker.exceptions.ExchangeConnectionError`
+        for a transient fault (a startup that holds nothing on the venue waits
+        until the venue answers, one that holds something starts with its new
+        entries blocked); any other exception counts as a failed read. The default ``None`` means
+        the venue gives no time: the run starts with a WARNING that its clock is
+        not verified, and :attr:`venue_clock_bound_ms` always answers ``None``.
         """
         return None
 

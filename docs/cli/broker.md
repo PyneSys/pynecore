@@ -5,7 +5,7 @@ title: "Broker Run Management"
 description: "Manage quarantined live broker runs with the PyneCore CLI. Understand quarantine states, inspect what a bot continues to do and resume a run when appropriate."
 icon: "shield"
 date: "2026-10-14"
-lastmod: "2026-11-27"
+lastmod: "2026-11-30"
 draft: false
 toc: true
 categories: ["CLI"]
@@ -83,6 +83,7 @@ the strategy's next entry is dispatched.
 | Spot inventory: a fill another run booked too        | The measurement settled; the log names both runs, two runs trade one account and base           |
 | A plugin report, or a write fault it left raw        | A reconcile passed without another one and the venue holds what the book holds                  |
 | A broker plugin port that breaks its contract        | A port probe passes (the bot sends nothing until then; fix the plugin and restart it)           |
+| The local clock is more than 500 ms off the venue's  | A measurement proves it within 500 ms again; the bot measures every minute                      |
 
 While it holds, a close or a stop-and-reverse the strategy asks for still
 closes the position (a reversal's new side stays blocked). A defensive close
@@ -158,6 +159,34 @@ not log it again:
 ```
 sync engine quarantine 9f3a01bc further intervention: kind=external_intervention — ...
 ```
+
+## The clock: NTP is required
+
+A live bot needs a clock synchronised by NTP (`systemd-timesyncd`, `chrony`,
+or the operating system's automatic time setting). The broker plugin judges
+with the venue's timestamps which side of its own order update a venue event
+fell on, so the local clock has to agree with the venue's. When the broker
+plugin can read the venue's time, the bot measures the offset before its first
+bar and once a minute while it runs, and logs the result at startup:
+
+```
+venue clock: the local clock is 4 ms ahead of the Bybit clock (± 61 ms), within the 500 ms bound
+```
+
+| Situation                                              | What the bot does                                                                 |
+|--------------------------------------------------------|-----------------------------------------------------------------------------------|
+| Start, the clock within 500 ms                         | Starts                                                                            |
+| Start with nothing on the venue, the clock beyond it   | Does not start: `Error: R0056: ... enable NTP and start the bot again`, exit 1    |
+| Start with nothing on the venue, no venue time to read | Does not start, with the same error (a transient fault is retried first)          |
+| Restart into its own position or orders, clock beyond  | Starts as an `entry_block` quarantine (cause `clock_offset`); exits keep running  |
+| Restart into its own position or orders, no venue time | The same, within 10 s: its exits do not wait for the venue's clock                |
+| The measurement cannot decide (a slow, noisy network)  | Starts, with a WARNING                                                            |
+| The clock drifts or jumps beyond 500 ms while running  | WARNING and an `entry_block` quarantine; a measurement within 500 ms ends it      |
+| The venue time is unreadable while running             | Trading goes on; WARNING, then an ERROR every 10 minutes while it lasts           |
+| The broker plugin reads no venue time                  | Starts, with a WARNING that the clock is not verified                             |
+
+A restart after you fixed the clock measures again; an `entry_block` never
+survives a restart.
 
 ## `pyne broker resume`
 

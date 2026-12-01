@@ -1,4 +1,6 @@
-from typing import Iterable, Iterator, Generator, Callable, Sequence, TYPE_CHECKING, Any, cast
+from typing import (Iterable, Iterator, Generator, Callable, Sequence, TYPE_CHECKING, Any, TypeVar,
+                    cast)
+from collections.abc import Coroutine
 from types import ModuleType
 import asyncio
 import concurrent.futures
@@ -28,8 +30,13 @@ from pynecore.core import import_hook
 from pynecore import lib
 from pynecore.core import script as script_mod
 from pynecore.lib import timeframe as timeframe_lib
-from pynecore.lib.log import (broker_debug, broker_info, broker_warning, ohlcv_info, sim_info,
+from pynecore.lib.log import (broker_debug, broker_error, broker_info, broker_warning, ohlcv_info,
+                              sim_info,
                               logger)
+from pynecore.core.broker.clock_guard import (CLOCK_CHECK_INTERVAL_S, CLOCK_SAMPLE_TIMEOUT_S,
+                                              CLOCK_STARTUP_REMEASURES, CLOCK_STARTUP_SAMPLES,
+                                              ClockMeasurement, ClockVerdict, VenueClockGuard,
+                                              VenueTimeUnreadableError, describe_offset)
 from pynecore.core.broker.exceptions import ExchangeConnectionError
 from pynecore.types.ohlcv import OHLCV
 from pynecore.types.na import na_float, set_bool_na
@@ -42,7 +49,7 @@ from pynecore.errorcodes import (InvalidDataError, InvalidOptionError, InvalidTi
                             MissingFileError, NotAvailableError, ProviderUnavailableError,
                             LiveSecuritySymbolError, ResourceLimitError,
                             ScriptNotRunnableError, SecurityDataMissingError,
-                            SecurityTimeframeHigherError)
+                            SecurityTimeframeHigherError, VenueClockOffsetError)
 from pynecore.core.error_location import located
 from pynecore.core.errors import MAIN_MODULE, MODULE_ID, PyneError
 from pynecore.core.live_timing import is_catch_up, is_stale_update
@@ -104,6 +111,8 @@ once reports 2 when both fills land on node 2 and 3 when they land on node 1
 MAX_COOF_RE_EXECUTIONS below is the magnified path's fallback: there real
 sub-bars replace the assumed one, so there are no nodes to run out of.
 """
+
+_T = TypeVar('_T')
 
 STARTUP_RECONCILE_RETRY_BASE_S = 2.0
 """First wait before the startup reconcile retries a transient venue read fault."""
@@ -1280,6 +1289,7 @@ class ScriptRunner:
                  '_signal_rate_sources_fn', '_sec_begin_bar_fn', '_sec_end_bar_fn',
                  '_broker_plugin', '_order_sync_engine', '_broker_event_loop',
                  '_engine_event_stream_future', '_quarantine_resume_watch_future',
+                 '_clock_guard', '_clock_watch_future',
                  '_restart_settle_waited',
                  '_broker_stop_settle_s', 'broker_stop_settled', '_broker_stop_settle_ran',
                  '_broker_store_ctx', '_log_ohlcv', '_price_decimals',
@@ -1549,6 +1559,10 @@ class ScriptRunner:
         self._restart_settle_waited = False
         self._engine_event_stream_future: Any = None
         self._quarantine_resume_watch_future: Any = None
+        # Venue clock guard of a broker run (None in every other run), and its
+        # watcher on the broker loop
+        self._clock_guard: VenueClockGuard | None = None
+        self._clock_watch_future: Any = None
         self._broker_stop_settle_s = broker_stop_settle_s
         # Whether the stop wait saw every dispatched market order filled; None
         # when the run was not stopped (or has no broker, or no wait was asked)
@@ -1708,6 +1722,21 @@ class ScriptRunner:
                 cast('OrderSyncEngine', self._order_sync_engine).enqueue_native_cancel_all_expected
             )
 
+            # Venue clock guard: measures the local clock against the venue's
+            # (start_broker decides on it) and tells the plugin where in local
+            # time the offset is proven small. Wired unconditionally: a plugin
+            # whose venue gives no time keeps the default ``fetch_venue_time``
+            # and the hook then always answers ``None``. A duck-typed plugin
+            # without the method reads no venue time either.
+            clock_guard = VenueClockGuard(
+                getattr(broker_plugin, 'fetch_venue_time', None),
+                venue=self._broker_name(),
+                quarantine_sink=engine.record_quarantine,
+                release_sink=engine.end_quarantine_cause,
+            )
+            self._clock_guard = clock_guard
+            broker_plugin.venue_clock_bound_ms = clock_guard.bound
+
         self.ohlcv_iter = ohlcv_iter
         self.syminfo = syminfo
         self.update_syminfo_every_run = update_syminfo_every_run
@@ -1827,24 +1856,43 @@ class ScriptRunner:
     def start_broker(self) -> None:
         """Start broker-side I/O after construction.
 
-        Two side effects, both intentionally kept out of ``__init__`` so the
-        caller can finish ``Loading PyneCore`` (script import + runner setup)
-        before any broker logs appear:
+        Kept out of ``__init__`` so the caller can finish ``Loading PyneCore``
+        (script import + runner setup) before any broker logs appear:
 
         1. Schedule :meth:`OrderSyncEngine.run_event_stream` on the broker
            event loop. Without this task, fill events never reach
            :meth:`BrokerPosition.record_fill` and ``position.size`` stays
            at 0 — the script then keeps re-entering on every flat-only
            branch tick because it never sees its own already-open position.
-        2. Run the startup reconcile. Adopts the exchange's authoritative
+        2. Start measuring the local clock against the venue's on the broker
+           loop (:meth:`_start_venue_clock_probe`). The measurement runs beside
+           the replay and the reconcile, never ahead of them, and its result is
+           logged as soon as it is taken, so it shows before the reconcile's
+           own retries.
+        3. Replay the pending defensive closes and run the startup reconcile.
+           Adopts the exchange's authoritative
            state (``get_position`` → ``BrokerPosition.size``/``avg_price``,
            ``get_open_orders`` → ``_order_mapping``) before the first bar
            runs. Without this, a fresh process restart with an open
            exchange position would see ``position_size == 0`` in Pine and
            re-enter — opening a *second* position alongside the existing
            one.
+        4. Decide on the clock (:meth:`_decide_venue_clock`), now that the
+           run's venue state is known, and start the clock watcher. A run that
+           holds something on the venue waits for the measurement at most
+           :data:`CLOCK_SAMPLE_TIMEOUT_S` after it started, and without an
+           answer starts with its new entries blocked, so its exits do not wait
+           for the clock; a run that holds nothing waits until the venue
+           answers (:meth:`_measure_venue_clock`). A local clock that stepped
+           during or after the measurement is measured again first, at most
+           :data:`CLOCK_STARTUP_REMEASURES` times: the decision rests on the
+           clock the run starts with.
 
         No-op when not in broker mode.
+
+        :raises VenueClockOffsetError: When the clock is proven off the venue's,
+            or the venue time cannot be read, and the run holds nothing on the
+            venue; the broker tasks this call started are stopped first.
         """
         if self._order_sync_engine is None:
             return
@@ -1869,16 +1917,311 @@ class ScriptRunner:
                 engine.run_quarantine_resume_watch(),
                 loop,
             )
-        # Defensive-close pending markers from prior process instances
-        # must be re-armed (or dropped, if the FILL already settled)
-        # BEFORE the startup reconcile so the reconcile snapshot reflects
-        # the in-flight-close set the engine should preserve through
-        # ``_active_intents``. Without the replay a fresh process could
-        # treat a flat exchange as an external flatten and re-enter on
-        # the next bar against a position the previous instance was
-        # already closing defensively.
-        engine._replay_pending_defensive_closes()
-        self._startup_reconcile(engine)
+        clock = cast(VenueClockGuard, self._clock_guard)
+        # The clock is measured on the broker loop while the replay and the
+        # reconcile run: its result is logged as soon as it is taken, ahead of
+        # the reconcile's own retries, and a venue time that does not answer
+        # holds up neither of them
+        probe, probe_started_s = self._start_venue_clock_probe(clock)
+        try:
+            # Defensive-close pending markers from prior process instances
+            # must be re-armed (or dropped, if the FILL already settled)
+            # BEFORE the startup reconcile so the reconcile snapshot reflects
+            # the in-flight-close set the engine should preserve through
+            # ``_active_intents``. Without the replay a fresh process could
+            # treat a flat exchange as an external flatten and re-enter on
+            # the next bar against a position the previous instance was
+            # already closing defensively.
+            engine._replay_pending_defensive_closes()
+            self._startup_reconcile(engine)
+        except BaseException:
+            probe.cancel()
+            raise
+        measurement, unreadable = self._settle_venue_clock(
+            clock, probe, probe_started_s, engine.holds_venue_footprint())
+        if not self._decide_venue_clock(clock, engine, measurement, unreadable):
+            return
+        if loop is not None:
+            self._clock_watch_future = asyncio.run_coroutine_threadsafe(clock.run(), loop)
+
+    def _start_venue_clock_probe(
+            self, clock: VenueClockGuard,
+    ) -> tuple['concurrent.futures.Future[ClockMeasurement | None]', float]:
+        """Start the startup measurement of the venue clock on the broker loop.
+
+        Without a broker loop (tests, single-shot runs) it is taken at once, on
+        a loop of its own.
+
+        :param clock: The run's venue clock guard.
+        :return: The measurement's future, and the monotonic time it started.
+        """
+        started_s = time.monotonic()
+        loop = self._broker_event_loop
+        if loop is not None:
+            return asyncio.run_coroutine_threadsafe(self._probe_venue_clock(clock), loop), started_s
+        probe: concurrent.futures.Future[ClockMeasurement | None] = concurrent.futures.Future()
+        try:
+            probe.set_result(asyncio.run(self._probe_venue_clock(clock)))
+        except (ExchangeConnectionError, VenueTimeUnreadableError) as exc:
+            probe.set_exception(exc)
+        return probe, started_s
+
+    def _settle_venue_clock(
+            self, clock: VenueClockGuard,
+            probe: 'concurrent.futures.Future[ClockMeasurement | None]', started_s: float,
+            holds: bool,
+    ) -> tuple[ClockMeasurement | None, str | None]:
+        """Settle the startup measurement the clock decision rests on.
+
+        Takes the started measurement (:meth:`_venue_clock_probe_result`). One
+        the venue time did not answer in time leaves a run that holds something
+        unreadable, so its exits do not wait for the clock; a run that holds
+        nothing rides the fault out (:meth:`_measure_venue_clock`). Whichever
+        way a measurement was taken, one the local clock stepped during or after
+        is taken again, at most :data:`CLOCK_STARTUP_REMEASURES` times, and the
+        last one is voided (:meth:`~ClockMeasurement.voided`) when the clock is
+        still stepping: it proves nothing about the clock the run starts with.
+        The settled measurement is recorded (:meth:`VenueClockGuard.record`). A
+        measurement still running when the wait ends otherwise (an operator
+        interrupt) is cancelled.
+
+        :param clock: The run's venue clock guard.
+        :param probe: The started measurement (:meth:`_start_venue_clock_probe`).
+        :param started_s: The monotonic time it started.
+        :param holds: Whether the run holds anything on the venue.
+        :return: The measurement (``None`` when there is none), and why the
+            venue time cannot be read (``None`` when it could).
+        """
+        measurement: ClockMeasurement | None = None
+        try:
+            for remeasures_left in range(CLOCK_STARTUP_REMEASURES, -1, -1):
+                measurement, unreadable, unanswered = self._venue_clock_probe_result(
+                    probe, started_s, holds)
+                if unreadable is not None:
+                    return None, unreadable
+                if unanswered is not None:
+                    if holds:
+                        # The exits of what the run holds must not wait for the
+                        # venue's clock: the run starts with new entries blocked,
+                        # and the watcher keeps reading the clock and ends the block
+                        return None, unanswered
+                    try:
+                        measurement = self._measure_venue_clock(clock)
+                    except VenueTimeUnreadableError as exc:
+                        broker_error("venue clock: %s", exc)
+                        return None, str(exc)
+                if measurement is None or not clock.stepped_since(measurement):
+                    break
+                if not remeasures_left:
+                    broker_warning("venue clock not verified: the local clock kept stepping during "
+                                   "the startup measurements — entries go on; the %s clock is "
+                                   "measured again in %.0fs", self._broker_name(),
+                                   CLOCK_CHECK_INTERVAL_S)
+                    measurement = measurement.voided()
+                    break
+                # The decision must rest on the clock the run starts with
+                broker_warning("venue clock: the local clock stepped during or after the startup "
+                               "measurement — measuring the %s clock again", self._broker_name())
+                probe, started_s = self._start_venue_clock_probe(clock)
+        except BaseException:
+            probe.cancel()
+            raise
+        if measurement is not None:
+            clock.record(measurement)
+        return measurement, None
+
+    async def _probe_venue_clock(self, clock: VenueClockGuard) -> ClockMeasurement | None:
+        """Take one startup measurement and log it (:meth:`VenueClockGuard.report`).
+
+        :param clock: The run's venue clock guard.
+        :return: The measurement, or ``None`` when the plugin reads no venue time.
+        :raises ExchangeConnectionError: When every counted read failed with a
+            transient fault.
+        :raises VenueTimeUnreadableError: When the venue time cannot be read for
+            a reason other than a transient fault.
+        """
+        measurement = await clock.measure(CLOCK_STARTUP_SAMPLES)
+        if measurement is None:
+            broker_warning("venue clock not verified: the %s plugin reads no venue time — the "
+                           "bot cannot check that the local clock agrees with the venue's; keep "
+                           "it NTP-synchronised", self._broker_name())
+        else:
+            clock.report(measurement)
+        return measurement
+
+    def _venue_clock_probe_result(
+            self, probe: 'concurrent.futures.Future[ClockMeasurement | None]', started_s: float,
+            holds: bool,
+    ) -> tuple[ClockMeasurement | None, str | None, str | None]:
+        """Wait for a startup measurement, without riding out a transient fault.
+
+        A run that holds something on the venue waits no longer than
+        :data:`CLOCK_SAMPLE_TIMEOUT_S` after the measurement started: its exits
+        must not wait for a venue time that does not answer. A run that holds
+        nothing waits for the whole series. A measurement still running then is
+        cancelled and counts as a transient fault.
+
+        :param probe: The measurement's future (:meth:`_start_venue_clock_probe`).
+        :param started_s: The monotonic time the measurement started.
+        :param holds: Whether the run holds anything on the venue.
+        :return: The measurement (``None`` when there is none), why the venue
+            time cannot be read (``None`` when it could), and the transient
+            fault that kept it from answering (``None`` when it answered).
+        """
+        budget_s = (CLOCK_SAMPLE_TIMEOUT_S if holds
+                    else CLOCK_SAMPLE_TIMEOUT_S * (CLOCK_STARTUP_SAMPLES + 2))
+        concurrent.futures.wait([probe], timeout=max(0.0, started_s + budget_s - time.monotonic()))
+        if probe.cancel():
+            unanswered = f"the {self._broker_name()} time did not answer within {budget_s:g}s"
+            broker_info("venue clock could not be read yet (%s)", unanswered)
+            return None, None, unanswered
+        try:
+            measurement = probe.result()
+        except VenueTimeUnreadableError as exc:
+            broker_error("venue clock: %s", exc)
+            return None, str(exc), None
+        except ExchangeConnectionError as exc:
+            broker_info("venue clock could not be read yet (%s)", exc)
+            return None, None, str(exc)
+        return measurement, None, None
+
+    def _venue_clock_fault(self, exc: BaseException) -> str:
+        """Describe a transient fault of the startup measurement for the operator."""
+        if isinstance(exc, TimeoutError):
+            return (f"the {self._broker_name()} time did not answer within "
+                    f"{CLOCK_SAMPLE_TIMEOUT_S * (CLOCK_STARTUP_SAMPLES + 2):g}s")
+        return str(exc)
+
+    def _measure_venue_clock(self, clock: VenueClockGuard) -> ClockMeasurement | None:
+        """Take the startup measurement of the venue clock, riding out transient faults.
+
+        A transient fault of every counted read is retried with the startup
+        reconcile's doubling wait until the venue answers or the operator
+        interrupts; :meth:`start_broker` waits so only for a run that holds
+        nothing on the venue. The measurement is logged
+        (:meth:`VenueClockGuard.report`).
+
+        :param clock: The run's venue clock guard.
+        :return: The measurement, or ``None`` when the plugin reads no venue time.
+        :raises VenueTimeUnreadableError: When the venue time cannot be read for
+            a reason other than a transient fault.
+        """
+        delay = STARTUP_RECONCILE_RETRY_BASE_S
+        started = time.monotonic()
+        attempt = 0
+        while True:
+            try:
+                measurement = self._on_broker_loop(
+                    self._probe_venue_clock(clock),
+                    CLOCK_SAMPLE_TIMEOUT_S * (CLOCK_STARTUP_SAMPLES + 2))
+                break
+            except (ExchangeConnectionError, TimeoutError) as e:
+                attempt += 1
+                log = (broker_warning
+                       if time.monotonic() - started >= STARTUP_RECONCILE_QUIET_S
+                       else broker_info)
+                log("venue clock could not be read yet (%s) — retry #%d in %.0fs before the "
+                    "first bar", self._venue_clock_fault(e), attempt, delay)
+                delay = ScriptRunner._wait_before_retry(delay)
+        return measurement
+
+    def _decide_venue_clock(self, clock: VenueClockGuard, engine: 'OrderSyncEngine',
+                            measurement: ClockMeasurement | None,
+                            unreadable: str | None) -> bool:
+        """Decide on the startup measurement once the run's venue state is known.
+
+        A clock proven within the bound, or not proven either way, starts the
+        run (:meth:`VenueClockGuard.report` already warned about the latter). A
+        clock proven beyond it, and a venue time that cannot be read, refuse a
+        run that holds nothing on the venue
+        (:meth:`~OrderSyncEngine.holds_venue_footprint`): its broker tasks are
+        stopped and :class:`VenueClockOffsetError` is raised. A run that holds
+        something starts with its new entries blocked (:meth:`VenueClockGuard.latch`),
+        so its exits keep running.
+
+        :param clock: The run's venue clock guard.
+        :param engine: The run's sync engine, after the startup reconcile.
+        :param measurement: The startup measurement, ``None`` when there is
+            none.
+        :param unreadable: Why the venue time could not be read, ``None`` when
+            it could (or the plugin reads none).
+        :return: Whether the clock watcher has anything to watch (the plugin
+            reads a venue time).
+        :raises VenueClockOffsetError: When the run is refused.
+        """
+        if unreadable is not None:
+            why = unreadable
+            action = ("the bot cannot verify its clock without it: check the connection to "
+                      "the venue and start the bot again.")
+        elif measurement is None:
+            return False
+        elif measurement.verdict is ClockVerdict.VIOLATED:
+            why = describe_offset(measurement, self._broker_name())
+            action = ("a live bot needs an NTP-synchronised clock: enable NTP and start the "
+                      "bot again.")
+        else:
+            return True
+        if engine.holds_venue_footprint():
+            clock.latch(why)
+            return True
+        self._stop_broker_tasks()
+        raise VenueClockOffsetError(provider=self._broker_name(), why=why, action=action)
+
+    def _on_broker_loop(self, coro: Coroutine[Any, Any, _T], timeout: float) -> _T:
+        """Run a coroutine on the broker event loop and wait for its result.
+
+        Without a broker loop (tests, single-shot runs) the coroutine runs on
+        a loop of its own.
+
+        :param coro: The coroutine to run.
+        :param timeout: Seconds to wait for it on the broker loop.
+        :raises TimeoutError: When it did not finish in time; it is cancelled,
+            as it is when the wait ends otherwise (an operator interrupt).
+        """
+        loop = self._broker_event_loop
+        if loop is None:
+            return asyncio.run(coro)
+        future = asyncio.run_coroutine_threadsafe(coro, loop)
+        try:
+            return future.result(timeout=timeout)
+        except BaseException:
+            future.cancel()
+            raise
+
+    def _stop_broker_tasks(self) -> None:
+        """Cancel the broker loop tasks :meth:`start_broker` scheduled.
+
+        The event stream is cancelled once, by the engine's
+        :meth:`OrderSyncEngine.stop_event_stream`, which also awaits the task's
+        actual unwinding — without that join the caller would close the broker
+        store / HTTP client while a reconcile pass inside ``watch_orders`` is
+        still mid-flight on the broker loop. A second cancellation (the
+        concurrent future's ``cancel()`` before it) would land inside the
+        stream's own cleanup and cut it short, so the future is cancelled only
+        afterwards, which reaches only a task the join could not stop.
+        """
+        if self._clock_watch_future is not None:
+            self._clock_watch_future.cancel()
+            self._clock_watch_future = None
+        if self._quarantine_resume_watch_future is not None:
+            self._quarantine_resume_watch_future.cancel()
+            self._quarantine_resume_watch_future = None
+        if self._engine_event_stream_future is not None:
+            stream_future = self._engine_event_stream_future
+            self._engine_event_stream_future = None
+            loop = self._broker_event_loop
+            if (self._order_sync_engine is not None and loop is not None
+                    and loop.is_running()):
+                engine = cast('OrderSyncEngine', self._order_sync_engine)
+                join = asyncio.run_coroutine_threadsafe(
+                    engine.stop_event_stream(), loop)
+                try:
+                    join.result(timeout=10.0)
+                except (concurrent.futures.TimeoutError,
+                        concurrent.futures.CancelledError,
+                        RuntimeError):
+                    pass
+            stream_future.cancel()
 
     @staticmethod
     def _startup_reconcile(engine: 'OrderSyncEngine') -> None:
@@ -4724,32 +5067,10 @@ class ScriptRunner:
                 for _tmp_dir in sec_resample_dirs:
                     shutil.rmtree(_tmp_dir, ignore_errors=True)
 
-            # Cancel the broker event-stream task scheduled in __init__.
-            # Done before loop teardown so the watch_orders generator gets
-            # a chance to clean up its HTTP session. The concurrent future's
-            # cancel() only *requests* task cancellation on the broker loop;
-            # the engine's stop_event_stream() then awaits the task's actual
-            # unwinding — without that join the caller would close the
-            # broker store / HTTP client while a reconcile pass inside
-            # watch_orders is still mid-flight on the broker loop.
-            if self._quarantine_resume_watch_future is not None:
-                self._quarantine_resume_watch_future.cancel()
-                self._quarantine_resume_watch_future = None
-            if self._engine_event_stream_future is not None:
-                self._engine_event_stream_future.cancel()
-                self._engine_event_stream_future = None
-                loop = self._broker_event_loop
-                if (self._order_sync_engine is not None and loop is not None
-                        and loop.is_running()):
-                    engine = cast('OrderSyncEngine', self._order_sync_engine)
-                    join = asyncio.run_coroutine_threadsafe(
-                        engine.stop_event_stream(), loop)
-                    try:
-                        join.result(timeout=10.0)
-                    except (concurrent.futures.TimeoutError,
-                            concurrent.futures.CancelledError,
-                            RuntimeError):
-                        pass
+            # Cancel the broker tasks start_broker scheduled. Done before loop
+            # teardown so the watch_orders generator gets a chance to clean up
+            # its HTTP session.
+            self._stop_broker_tasks()
 
             # Finalize the viz writer: a full drawings snapshot, then the end
             # record. Drawing registries are still populated here (they are only

@@ -1490,6 +1490,16 @@ pub static LIVE_SECURITY_SYMBOL: super::Code = super::Code {
     fix: None,
 };
 
+/// R0056: Local clock off the venue clock
+pub static VENUE_CLOCK_OFFSET: super::Code = super::Code {
+    code: "R0056",
+    severity: super::Severity::Error,
+    title: "Local clock off the venue clock",
+    message: "`{provider}`: {why}; {action}",
+    params: &["provider", "why", "action"],
+    fix: None,
+};
+
 /// Every reported code, sorted by `code`.
 pub static ALL: &[&super::Code] = &[
     &EDGE_SYNTAX,
@@ -1641,6 +1651,7 @@ pub static ALL: &[&super::Code] = &[
     &EXPORT_MISUSE,
     &SECURITY_NOT_REWRITTEN,
     &LIVE_SECURITY_SYMBOL,
+    &VENUE_CLOCK_OFFSET,
 ];
 
 /// The codes a compiled script's run raises (`R`, `I`), sorted by `code`: a
@@ -1702,4 +1713,5 @@ pub static RUNTIME: &[&super::Code] = &[
     &EXPORT_MISUSE,
     &SECURITY_NOT_REWRITTEN,
     &LIVE_SECURITY_SYMBOL,
+    &VENUE_CLOCK_OFFSET,
 ];

@@ -983,6 +983,34 @@ the workdir's `config/symbol_map.toml`; a symbol neither maps is passed on as
 written. Map the symbol to the provider's own, or pass
 `ignore_invalid_symbol = true` to get `na` instead of this error.
 
+<a id="R0056"></a>
+
+## R0056: Local clock off the venue clock
+
+| Severity | PyneCore raises |
+|----------|-----------------|
+| error    | `RuntimeError`  |
+
+Message:
+
+```text
+`{provider}`: {why}; {action}
+```
+
+A live broker run measures the local clock against the venue's clock before it
+starts, and refuses to start when the two are proven more than 500 ms apart, or
+when the venue's time cannot be read at all, while the run holds nothing on the
+venue. The broker plugin judges with the venue's timestamps on which side of
+its own order update a venue event fell, so it needs a clock that agrees with
+the venue's. Enable time synchronisation (NTP: `systemd-timesyncd`, `chrony`,
+or the operating system's automatic time setting), wait until the clock is
+synchronised, and start the bot again. When the venue's time cannot be read,
+the clock is not known to be off: check the connection to the venue and the
+broker plugin, and start the bot again. A run that restarts into its own open
+position or orders is not refused: it starts with new entries blocked until a
+measurement proves the clock within the bound, while its exits and closes keep
+working.
+
 <a id="I0004"></a>
 
 ## I0004: Internal error

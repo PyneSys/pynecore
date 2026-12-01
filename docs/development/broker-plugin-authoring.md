@@ -5,7 +5,7 @@ title: "Broker Plugin Authoring Guide"
 description: "Implement a PyneCore BrokerPlugin using the documented contract for live order handling. Review persistence requirements and the behavior broker authors must test."
 icon: "account_balance"
 date: "2026-07-12"
-lastmod: "2026-11-27"
+lastmod: "2026-11-30"
 draft: false
 toc: true
 categories: ["Development"]
@@ -1035,7 +1035,11 @@ bare `ValueError` — is taken as a write of unknown outcome on every dispatch
 path, including the engine's own recovery writes. It never ends the run
 loop and is never sent again blindly. A rate limit on a write is therefore
 best reported as `ExchangeConnectionError` when the venue refused the request
-before acting on it.
+before acting on it. The one exception is `amend_bracket`, whose contract
+makes `ExchangeRateLimitError` a verdict that nothing was applied (see
+below): the engine takes it as a write that was not sent, honours its
+`retry_after` for its venue reads and sends the bracket again on a later
+sync, without the entry block.
 
 ### A parked dispatch must be released, not only promoted
 
@@ -1313,6 +1317,41 @@ matters only for the venue shape it names.
   close that remainder on its own. Override it when the venue has a
   minimum order size and you support pyramiding; it is called while a
   fill is booked, so it must not do I/O.
+- **`fetch_venue_time()`** — read the venue's clock once and return a
+  `VenueTime(server_ms, resolution_ms)`. A live bot needs an
+  NTP-synchronised clock, and the core checks it with this read: at
+  startup and once a minute while the run lasts. Make one fresh request
+  per call: no cache, no stream value, no retry, no write. The core times
+  the call itself and calls it several times in a row (one uncounted
+  warm-up read, then the counted samples), so do no work around it. Use
+  an unsigned request where the venue has one, so the read also works
+  while the clock is off. Set `resolution_ms` to the granularity the venue
+  truncates its time to: `1` for a millisecond stamp, `1000` for a
+  seconds-only source such as an HTTP `Date` header; never round the time
+  yourself. The core takes each sample's offset as an interval,
+  `[server_ms - local_after, server_ms + resolution_ms - local_before]`,
+  intersects the intervals of a series, and spaces the samples of a
+  coarse source across its resolution so they still narrow it. Raise
+  `ExchangeConnectionError` for a transient fault (a flat start waits
+  until the venue answers, a restart into the run's own venue state starts
+  with its new entries blocked); any other exception is a failed read,
+  which refuses a flat start like a clock proven off. Left undefined (`None`),
+  the run starts with a WARNING that its clock is not verified.
+- **`venue_clock_bound_ms(from_ms, to_ms)`** — set by the core, read by
+  you. When your plugin judges with venue timestamps on which side of its
+  own write a venue event fell, it has to allow for the offset of the two
+  clocks. Ask the hook for the whole local span the judgement covers (the
+  write's send to its answer, the moment a row was written and released;
+  both ends in local wall-clock epoch ms). It returns a bound `B` in ms
+  when the whole span lies in a stretch the core proved by measurement:
+  there the venue time of a local moment `t` is within `t ± B`. It returns
+  `None` before the first proving measurement, after one found the clock
+  beyond the bound, after the local clock stepped, once the last proof is
+  older than the freshness window, and always when `fetch_venue_time()` is
+  not implemented: keep to the wide bounds your venue's protocol proves
+  then. Answers hold for this process only; judge a write of an earlier
+  process with the wide bounds. The hook does no I/O and is thread-safe.
+  It is `None` on state-only test paths; guard for that.
 - **`operator_resume_ts_ms`** — after an operator resume, a change the
   venue made before this time is no intervention any more. The core
   applies the boundary to the protection guard and the disappearance
@@ -1362,7 +1401,18 @@ call is a correlation id only: a retry, the per-sync drain or a restart
 replay can send different levels under a coid used before, so never
 dedup or skip an amend by its coid, always write the levels you receive.
 A re-amend with the levels the leg already holds must be harmless. The
-optional
+core skips an amend whose levels equal the ones it last confirmed on the
+leg. A venue with one position per side reuses the leg id for its next
+position, which starts bare, and that position can open before any read
+shows the leg flat: whenever the leg's position may have closed or opened
+since the write that confirmed them started (a leg read shows the leg
+changed, the core sent a close of it, or a fill of the run was routed),
+the core asks `bracket_matches` before it skips. An amend whose answer
+does not confirm the requested levels on the leg id's current position
+(the leg already gone, an answer that may belong to a position that
+closed while it was out, a write the venue took without establishing the
+protection) returns `False` (see the outcome table below), so nothing is
+recorded for the leg id. The optional
 `supports_partial_leg_close = False` attribute makes the emulator close
 the whole leg wherever a plan would slice one, on venues whose position
 close is full-row only (Capital.com). The script asked to reduce risk, so
@@ -1488,16 +1538,41 @@ if a newer write went out in between, the late one replaces it and the
 position is left on an older stop. So the outcome of every
 `amend_bracket` call is part of the contract:
 
-| What happened                                                  | Raise                                                                    |
-|----------------------------------------------------------------|--------------------------------------------------------------------------|
-| The venue confirmed the write                                  | nothing (return)                                                         |
-| The venue answered and did not apply it                        | `ExchangeOrderRejectedError` (or a subclass), `ExchangeRateLimitError`   |
-| The request never left the client                              | `ExchangeConnectionError`                                                |
-| The request may have reached the venue and no answer came back | `OrderDispositionUnknownError`                                           |
+| What happened                                                                     | Raise                                                                  |
+|-----------------------------------------------------------------------------------|------------------------------------------------------------------------|
+| The venue confirmed the requested levels on the leg id's current position         | nothing (return)                                                       |
+| The answer does not confirm the requested levels on the leg id's current position | nothing (return `False`)                                               |
+| The venue answered and did not apply it                                           | `ExchangeOrderRejectedError` (or a subclass), `ExchangeRateLimitError` |
+| The request never left the client                                                 | `ExchangeConnectionError`                                              |
+| The request may have reached the venue and no answer came back                    | `OrderDispositionUnknownError`                                         |
 
 Never report the last case as a rejection, not even on an attach: the
 core treats a rejection as a verdict and may send the leg something else
 at once.
+
+`False` means the answer does not confirm that the requested levels now
+stand on the position the leg id holds. Typical cases:
+
+- the leg holds no position any more (a leg-already-gone race; nothing
+  was written);
+- the answer may be for a position that closed while the write was out
+  (a venue that reuses the leg id for its next position);
+- the venue took the write but did not establish the requested
+  protection: a trail-only bracket that needs a quote the plugin has not
+  seen yet, an anchor looser than the trailing stop the leg already
+  holds, a quote side missing.
+
+Nothing is cached on a `False`: the core records no protection on the leg
+id, and a software leg guard the write was to replace stays armed. The
+leg is re-driven on a later settle pass: a leg that has closed is
+dropped, and a leg still open is written the protection its exits ask
+for. Each settle pass writes such a leg at most once, so a `False` that
+persists costs one write per sync until a write is confirmed or the leg
+closes. A `False` on a write that retires a cancelled exit's levels
+(a clear, or the remaining owners' levels) leaves the retirement
+unfinished: the retired levels may still stand on the leg, so the core
+retries it on every sync until a write is confirmed or a read shows the
+leg closed. Return normally only when the answer confirms the write.
 
 After an unknown outcome (and while a call the engine stopped waiting for
 is still running) the emulator holds the leg: no different write goes
@@ -1514,7 +1589,9 @@ protection that write carries:
 - A trailing stop the venue has moved still matches: compare what
   identifies the write (the trailing flag or distance, the take-profit),
   not the stop price the venue trails.
-- A leg that is no longer open matches nothing: return `False`.
+- A leg that is no longer open matches nothing: return `False`. A leg
+  id your venue reused for a newer position is that position: compare
+  what it holds now.
 - When the venue does not report what tells the write from the leg's
   earlier protection, return `None` ("cannot tell"). The typical case is a
   trailing stop whose distance the venue does not return: an amend from
@@ -1542,6 +1619,16 @@ The same rule holds off the emulator: after an `execute_exit` or
 `modify_exit` that raised `OrderDispositionUnknownError`, the engine
 sends no further `modify_exit` for that exit until the parked dispatch
 is resolved or the same window has passed.
+
+Outside a settlement, the emulator asks `bracket_matches` before it skips
+an amend whose levels equal the ones it last confirmed on a leg whose
+position may have closed or opened since: a `False` sends the amend, and
+`True` or `None` (a protection whose every reported level agrees) keeps
+the skip. When the leg's position may have changed again while the read
+was out (a fill was routed, or another leg read showed the leg changed or
+flat), the answer stands for neither: nothing is sent, and the next
+settlement pass reads the leg again and protects it as its share asks
+for then.
 
 ### Protecting less than the whole leg
 
@@ -1844,8 +1931,25 @@ What runs, in order, when the user starts `pyne run --broker`:
    the script's `ScriptRequirements` (`validate_at_startup`) — scripts
    needing unsupported capabilities are refused.
 8. A one-shot `get_balance()` auth probe fails fast on bad credentials.
-9. The engine starts broker I/O: the `watch_orders()` stream task and the
-   startup reconcile (restart adoption of surviving broker state).
+9. The engine starts broker I/O: the `watch_orders()` stream task, then
+   the venue clock measurement through `fetch_venue_time()` on the broker
+   loop, and beside it the replay of pending defensive closes and the
+   startup reconcile (restart adoption of surviving broker state). The
+   measurement is logged as soon as it is taken; it never holds up the
+   reconcile, so `fetch_venue_time()` runs concurrently with the
+   reconcile's reads.
+10. The clock decision: a run that holds nothing on the venue waits for
+    the measurement and retries it while it only meets transient faults;
+    one that holds something waits for it at most 10 s after it started
+    and treats a missing answer like an unreadable venue time. A clock
+    proven within 500 ms of the venue's starts
+    the run, and so does one the measurement cannot decide (with a
+    WARNING). A clock proven beyond it, or a venue time that cannot be
+    read, refuses a run that holds nothing on the venue (error `R0056`,
+    "enable NTP and start the bot again"); a run that holds a position,
+    a live order or a send of unknown outcome starts with new entries
+    blocked (`entry_block`, cause `clock_offset`) and its exits running.
+    With a venue time, the clock watcher then starts on the broker loop.
 
 ## `validate_plugin_contract()` — what is enforced at startup
 

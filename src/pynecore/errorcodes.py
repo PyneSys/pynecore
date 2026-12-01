@@ -1082,6 +1082,13 @@ LIVE_SECURITY_SYMBOL = Code(
     '`{native}`: {why}.',
     ('symbol', 'provider', 'native', 'why'),
 )
+VENUE_CLOCK_OFFSET = Code(
+    'R0056',
+    'error',
+    'Local clock off the venue clock',
+    '`{provider}`: {why}; {action}',
+    ('provider', 'why', 'action'),
+)
 
 
 class EdgeSyntaxError(PyneSyntaxError):
@@ -2318,6 +2325,14 @@ class LiveSecuritySymbolError(PyneError, ValueError):
         super().__init__(symbol=symbol, provider=provider, native=native, why=why)
 
 
+class VenueClockOffsetError(PyneError, RuntimeError):
+    """R0056: Local clock off the venue clock"""
+    code = VENUE_CLOCK_OFFSET
+
+    def __init__(self, *, provider: object, why: object, action: object) -> None:
+        super().__init__(provider=provider, why=why, action=action)
+
+
 #: Every reported code by its code.
 ALL: dict[str, Code] = {c.code: c for c in (
     EDGE_SYNTAX, EDGE_PYTHON_BUILTIN, EDGE_LAMBDA, EDGE_ASSERT_MESSAGE, EDGE_SUBSCRIPT_ASSIGNMENT,
@@ -2356,7 +2371,7 @@ ALL: dict[str, Code] = {c.code: c for c in (
     ARGUMENT_ORDER, MATRIX_HOLDS_NA, INVALID_OPTION, NA_OBJECT_FIELD, NA_OBJECT_COPY,
     SYMINFO_MEMBER_MISSING, DATA_FILE_UNREADABLE, SCRIPT_NOT_RUNNABLE, FILE_NOT_FOUND,
     PROVIDER_UNAVAILABLE, CALL_ARGUMENTS, SERIES_SUBSCRIPT, ARGUMENT_OUT_OF_RANGE, EXPORT_MISUSE,
-    SECURITY_NOT_REWRITTEN, LIVE_SECURITY_SYMBOL,
+    SECURITY_NOT_REWRITTEN, LIVE_SECURITY_SYMBOL, VENUE_CLOCK_OFFSET,
 )}
 
 #: The exception class of every reported code, by its code.
@@ -2403,5 +2418,5 @@ EXCEPTIONS: dict[str, type[PyneError]] = {c.code.code: c for c in (
     InvalidOptionError, NaObjectFieldError, NaObjectCopyError, SyminfoMemberMissingError,
     DataFileUnreadableError, ScriptNotRunnableError, MissingFileError, ProviderUnavailableError,
     CallArgumentsError, SeriesSubscriptError, ArgumentOutOfRangeError, ExportMisuseError,
-    SecurityNotRewrittenError, LiveSecuritySymbolError,
+    SecurityNotRewrittenError, LiveSecuritySymbolError, VenueClockOffsetError,
 )}

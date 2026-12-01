@@ -16101,6 +16101,104 @@ def __test_active_one_way_bracket_not_orphan_swept__(tmp_path):
                    for r in iter_active_bracket_ownerships(ctx))  # still protected
 
 
+def __test_an_orphan_clear_that_keeps_failing_to_confirm_warns_once__(tmp_path, caplog):
+    """An orphan exit's clear the venue never confirms is retried every sync but warned once.
+
+    A retirement whose answer does not confirm the levels (``False``) keeps its
+    rows ``clearing``, so the orphan sweep re-clears the exit on every sync. A
+    venue can answer so for as long as the leg is open (a trailing stop the
+    venue ratcheted past the anchor of the remaining owner's re-assert), which
+    must not become one WARNING per sync. Once the clear confirms, a later
+    failure of the same exit is warned again.
+    """
+    from pynecore.core.broker.storage import BrokerStore
+    from pynecore.core.broker.store_helpers import iter_active_bracket_ownerships
+    with BrokerStore(tmp_path / "broker.sqlite", plugin_name="testbroker") as store:
+        ctx = store.open_run(_restart_identity(), script_source="src", script_path="t.py")
+        _persist_bracket_ownership(ctx)
+        b = MockBroker()
+        b.position_port = b
+        b.raw_legs = [_pleg("1", "buy", 2.0)]
+        confirm = [False]
+        real_amend = b.amend_bracket
+
+        async def amend_bracket(symbol, leg_id, *, side, tp_price, sl_price,
+                                trail_offset, qty, coid):
+            await real_amend(symbol, leg_id, side=side, tp_price=tp_price, sl_price=sl_price,
+                             trail_offset=trail_offset, qty=qty, coid=coid)
+            return None if confirm[0] else False
+
+        b.amend_bracket = amend_bracket  # type: ignore[method-assign]
+        engine = OrderSyncEngine(
+            broker=b, position=BrokerPosition(), symbol=SYMBOL,  # type: ignore[arg-type]
+            run_tag=RUN_TAG, mintick=1.0, store_ctx=ctx,
+        )
+
+        def orphan_warnings() -> int:
+            return sum(1 for record in caplog.records if record.levelno >= logging.WARNING)
+
+        with caplog.at_level(logging.WARNING, logger="pyne_core_logger"):
+            for _ in range(4):
+                sent = len(b.amend_calls)
+                engine._diff_and_dispatch([])  # Pine emits nothing -> the exit is orphan
+                assert len(b.amend_calls) > sent  # retried on every sync
+            assert any(r.intent_key == "X\0L" for r in iter_active_bracket_ownerships(ctx))
+            assert orphan_warnings() == 1  # the first failure stays visible
+
+            confirm[0] = True
+            _persist_bracket_ownership(ctx, leg_id="2")
+            b.raw_legs = [_pleg("1", "buy", 2.0), _pleg("2", "buy", 2.0)]
+            engine._diff_and_dispatch([])  # the clear confirms: rows released
+            assert list(iter_active_bracket_ownerships(ctx)) == []
+
+            confirm[0] = False
+            _persist_bracket_ownership(ctx, leg_id="3")
+            b.raw_legs = [_pleg("3", "buy", 2.0)]
+            engine._diff_and_dispatch([])
+            assert orphan_warnings() == 2  # a new failure after the recovery is warned
+
+
+def __test_a_throttled_one_way_bracket_write_is_retried_not_parked__(tmp_path):
+    """A venue throttle on a one-way bracket attach or modify is a write the venue did not apply.
+
+    ``PositionPort.amend_bracket`` reports a throttle as a verdict
+    (:class:`ExchangeRateLimitError`): nothing was written. The engine takes it
+    as a write that was not sent: the cycle parks, the venue's ``retry_after``
+    paces the reads, and the next sync sends the protection again. Before, the
+    dispatch bridge took it as an untranslated fault: the exit was parked for
+    unknown-order verification, new entries were blocked, and the leg stayed
+    unprotected after the throttle was over.
+    """
+    from pynecore.core.broker.storage import BrokerStore
+    with BrokerStore(tmp_path / "broker.sqlite", plugin_name="testbroker") as store:
+        ctx = store.open_run(_restart_identity(), script_source="src", script_path="t.py")
+        b = MockBroker()
+        b.position_port = b
+        b.raw_legs = [_pleg("1", "buy", 1.0)]
+        venue = _StopDistanceVenue(b, refusals=0)
+        b.amend_bracket = venue.amend_bracket  # type: ignore[method-assign]
+        engine = OrderSyncEngine(
+            broker=b, position=BrokerPosition(), symbol=SYMBOL,  # type: ignore[arg-type]
+            run_tag=RUN_TAG, mintick=1.0, store_ctx=ctx,
+        )
+        sl = ExitIntent(pine_id="SL", from_entry="L", symbol=SYMBOL, side="sell",
+                        qty=1.0, sl_price=99.0)
+        for intent in (sl, replace(sl, sl_price=98.0)):
+            venue.throttled = True
+            with pytest.raises(ExchangeConnectionError):
+                engine._diff_and_dispatch([intent])
+            assert 'untranslated_write_fault' not in engine._entry_block_causes  # type: ignore[attr-defined]
+            assert not engine.pending_verification
+            assert engine._read_backoff_until > time.monotonic()  # retry_after recorded
+            assert engine._active_intents.get(sl.intent_key) != intent
+
+            engine._read_backoff_until = 0.0
+            venue.throttled = False
+            engine._diff_and_dispatch([intent])  # the throttle is over: the write goes out
+            assert b.amend_calls[-1] == ("1", None, intent.sl_price)
+            assert engine._active_intents[sl.intent_key] == intent
+
+
 def __test_restart_reconstructs_one_way_bracket_and_adopts__(tmp_path):
     """A restart rebuilds a persisted one-way bracket the script no longer re-emits, and adopts it.
 

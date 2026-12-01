@@ -588,6 +588,20 @@ class LegSettleResult:
     refused: tuple[tuple[str, ExchangeOrderRejectedError], ...] = ()
 
 
+@dataclass
+class _SettleOutcomes:
+    """What the re-drives of settle passes over one symbol settled, not yet returned.
+
+    :ivar redriven: Intent keys of the exits owning a leg a re-drive wrote
+        (or found holding its protection); the pass that returns them
+        reports those whose every owned leg is confirmed then.
+    :ivar refused: Intent keys of the exits owning a leg whose re-drive the
+        venue definitively refused, with the refusal.
+    """
+    redriven: set[str] = field(default_factory=set)
+    refused: list[tuple[str, ExchangeOrderRejectedError]] = field(default_factory=list)
+
+
 @dataclass(frozen=True)
 class BracketReplayRefusal:
     """A bracket the venue definitively refused to re-assert on a restart.
@@ -828,6 +842,23 @@ class OneWayEmulator:
         #: finds it in effect, so it is absent after any ambiguous, rejected
         #: or interrupted amend and after a restart.
         self._venue_levels: dict[tuple[str, str], tuple[_LegLevels, float | None]] = {}
+        #: Legs (symbol, leg id) whose :attr:`~OneWayEmulator._venue_levels`
+        #: record may name an earlier position on the leg id: since the write
+        #: that confirmed it started, a leg read showed
+        #: the leg changed, this process sent a close of the leg, or a fill of
+        #: the run was routed. The skip rule of :meth:`_amend_leg` asks the
+        #: venue before it trusts such a record.
+        self._venue_levels_doubted: set[tuple[str, str]] = set()
+        #: Counts every doubt raised (:meth:`_doubt_venue_levels`,
+        #: :meth:`note_fill`), so a venue read behind the skip rule of
+        #: :meth:`_amend_leg` can tell that a doubt was raised again while it
+        #: was out (:attr:`~OneWayEmulator._venue_levels_doubted` is a set, a
+        #: second doubt of a doubted leg does not show in it).
+        self._doubt_epoch = 0
+        #: What the last leg read showed of each open leg (symbol, leg id):
+        #: side, quantity, venue quantity, entry price and open time
+        #: (:meth:`_read_live_legs`).
+        self._leg_views: dict[tuple[str, str], tuple[object, ...]] = {}
         #: The protection write of each leg (symbol, leg id) whose outcome is
         #: not known: still running, or ended without a verdict. While a leg
         #: has one, :meth:`_amend_leg` writes nothing to it;
@@ -849,6 +880,10 @@ class OneWayEmulator:
         #: protection :meth:`settle_leg_writes` still has to bring to what
         #: their ownership rows ask for.
         self._legs_to_redrive: set[tuple[str, str]] = set()
+        #: Per symbol, what the re-drives of :meth:`settle_leg_writes` settled
+        #: and the engine has not been handed yet: a pass that a later leg's
+        #: fault ends keeps them here, and the next pass returns them.
+        self._settle_outcomes: dict[str, _SettleOutcomes] = {}
 
     def iter_bracket_ownerships(self) -> 'Iterator[OrderRow]':
         """The live (``active`` or ``clearing``) bracket-ownership rows of this run.
@@ -924,7 +959,7 @@ class OneWayEmulator:
     ) -> CloseFanResult:
         """The body of :meth:`run_close`, run while the pass owns the symbol's closes."""
         parent_coid = envelope.client_order_id(KIND_CLOSE)
-        raw_legs = await _read_legs(port, intent.symbol)
+        raw_legs = await self._read_live_legs(port, intent.symbol)
         legs = await self._reserved_view(port, intent.symbol, raw_legs, own_parent=parent_coid)
         pos = aggregate_positions(intent.symbol, legs)
         if pos is None or pos.side == 'flat':
@@ -1097,7 +1132,7 @@ class OneWayEmulator:
     ) -> ReversalFanResult:
         """The market path of :meth:`run_reversal`, run while the pass owns the symbol's closes."""
         parent_coid = envelope.client_order_id(KIND_CLOSE)
-        raw_legs = await _read_legs(port, intent.symbol)
+        raw_legs = await self._read_live_legs(port, intent.symbol)
         legs = await self._reserved_view(port, intent.symbol, raw_legs, own_parent=parent_coid)
         plan = plan_reversal(intent.side, intent.qty, legs)
         # A port without a partial leg reduce closes the whole leg instead; a
@@ -1696,6 +1731,9 @@ class OneWayEmulator:
                             qty=pine_by_leg.get(leg_id, 0.0))
             except sqlite3.Error as exc:
                 raise JournalWriteError(f"{symbol} close of leg {leg_id}", exc) from exc
+            # The close can end the leg's position, and the venue can open
+            # the next one on the same leg id.
+            self._doubt_venue_levels(symbol, leg_id)
             self._close_rows_busy.add(leg_coid)
             try:
                 await port.close_leg(symbol, leg_id, volume, leg_coid)
@@ -1887,6 +1925,11 @@ class OneWayEmulator:
         under a fresh id, then the crossed-level close or the defensive close),
         never as an immediate flatten over a co-owner's unchanged level.
 
+        A venue throttle (:class:`ExchangeRateLimitError`) on a leg's amend
+        propagates unchanged and stops the fan: nothing was applied, the leg's
+        row stays as written, and the engine sends the exit again on a later
+        sync (a write that was not sent).
+
         :param envelope: The exit's dispatch envelope.
         :param port: The venue's position port.
         :param now: The caller's monotonic seconds, timing an incomplete-book
@@ -1913,7 +1956,7 @@ class OneWayEmulator:
                 intent.symbol, intent.pine_id, intent.trail_offset,
                 intent.trail_price,
             )
-        legs = await _read_legs(port, intent.symbol)
+        legs = await self._read_live_legs(port, intent.symbol)
         side, exposure = net_survivor_exposure(legs)
         on_side = [leg for leg, _surviving in exposure]
         by_leg = self._exposure_by_leg(legs)
@@ -2303,6 +2346,7 @@ class OneWayEmulator:
             self, port: 'PositionPort', leg: PositionLeg, surviving: float, side: str,
             levels: _LegLevels, coid: str, *, reassert: bool = False,
             venue_bracket_possible: bool | None = None,
+            require_confirmation: bool = False,
     ) -> None:
         """Make ``levels`` the whole protection of ``leg``, over its surviving quantity only.
 
@@ -2362,6 +2406,7 @@ class OneWayEmulator:
         :param reassert: Send a venue bracket even when it equals the
             confirmed one (the restart replay).
         :param venue_bracket_possible: The caller's own verdict, see above.
+        :param require_confirmation: Passed to :meth:`_amend_leg`.
         """
         key = (leg.symbol, leg.leg_id)
         mode, protected = self._protection_mode(port, leg, surviving)
@@ -2374,6 +2419,7 @@ class OneWayEmulator:
             await self._write_leg_protection(
                 port, leg, side, levels, coid, mode, protected,
                 reassert=reassert, venue_bracket_possible=venue_bracket_possible,
+                require_confirmation=require_confirmation,
             )
         except ExchangeOrderRejectedError:
             # A verdict: the refusal goes to the exit's own recovery, which
@@ -2398,7 +2444,7 @@ class OneWayEmulator:
     async def _write_leg_protection(
             self, port: 'PositionPort', leg: PositionLeg, side: str, levels: _LegLevels,
             coid: str, mode: str, protected: float, *, reassert: bool,
-            venue_bracket_possible: bool | None,
+            venue_bracket_possible: bool | None, require_confirmation: bool,
     ) -> None:
         """Send the writes of :meth:`_protect_leg` for the decided ``mode`` over ``protected``."""
         key = (leg.symbol, leg.leg_id)
@@ -2407,14 +2453,18 @@ class OneWayEmulator:
             whole = mode == 'whole'
             self._flag_leg_rows_software(leg.symbol, leg.leg_id, False)
             # A guard armed while the leg was shared keeps protecting it until
-            # the venue bracket is in place: dropped only once the write
-            # returned, never while its outcome is unknown or refused.
+            # the venue bracket is in place: dropped only once the write is
+            # confirmed (or skipped over a confirmed record), never while its
+            # outcome is unknown or refused, nor when its answer proved
+            # nothing of the position the leg id names now.
             await self._amend_leg(
                 port, leg.symbol, leg.leg_id, side, levels, coid,
                 qty=venue_qty if whole else protected,
                 sized_qty=None if whole else protected, reassert=reassert,
+                require_confirmation=require_confirmation,
             )
-            self._software_guards.pop(key, None)
+            if key in self._venue_levels:
+                self._software_guards.pop(key, None)
             return
         if mode == 'software' and levels != _LegLevels():
             # Armed BEFORE the venue bracket is cleared, so the run's own
@@ -2431,7 +2481,7 @@ class OneWayEmulator:
         if venue_bracket_possible:
             await self._amend_leg(
                 port, leg.symbol, leg.leg_id, side, _LegLevels(), coid,
-                qty=venue_qty, sized_qty=None,
+                qty=venue_qty, sized_qty=None, require_confirmation=require_confirmation,
             )
         if protected <= _QTY_EPS or levels == _LegLevels():
             return
@@ -2616,6 +2666,7 @@ class OneWayEmulator:
             self, port: 'PositionPort', symbol: str, leg_id: str, side: str,
             levels: _LegLevels, coid: str, *, qty: float,
             sized_qty: float | None, reassert: bool = False,
+            require_confirmation: bool = False,
     ) -> bool:
         """Send ``levels`` as the whole venue bracket of one leg, unless it already holds them.
 
@@ -2653,7 +2704,40 @@ class OneWayEmulator:
         unconditionally — the restart replay, whose purpose is to re-assert a
         venue state the process does not trust.
 
-        A skipped amend is no venue call at all: a venue may reject an amend
+        The record names a leg id, not a position: a venue with one position
+        per side reuses the leg id for its next position, which starts
+        without the protection, and the position can close and reopen
+        between two leg reads (a resting entry filling right after the stop
+        fired, or a close and a new entry in one sync). An amend whose
+        answer does not confirm the requested levels on the position the leg
+        holds now (the port returns ``False``: the leg was gone, the position
+        the write was sent for has closed since, or the venue took the write
+        without establishing the protection) records nothing, keeps a software guard
+        the write was to replace (:meth:`_write_leg_protection`), and queues
+        the leg for :meth:`settle_leg_writes`, which drops it once a read shows
+        it closed and otherwise writes the protection its owners ask for onto
+        the position the leg id names then. A record is doubted
+        (:attr:`~OneWayEmulator._venue_levels_doubted`) once anything since
+        the write that confirmed it started may have closed or opened the
+        leg's position, the time the write was out included: a leg read
+        showing the leg changed, a close of the leg this process sent, or a
+        routed fill of the run (:meth:`note_fill`). Before it skips over a
+        doubted record, the
+        emulator asks :meth:`PositionPort.bracket_matches` whether the leg
+        still holds the protection (:meth:`_leg_still_holds`): a ``False``
+        sends the amend. A doubt raised again while the read was out
+        (:attr:`~OneWayEmulator._doubt_epoch`; a leg read showing the leg
+        flat raises one too), or a record dropped or replaced meanwhile,
+        sends nothing: the read may
+        have shown the position the leg id named before, and the caller's
+        plan (whole or sized bracket, software guard, the quantity) was made
+        from a leg read older than the doubt. The leg is queued for
+        :meth:`settle_leg_writes`, which reads it again and protects it as
+        its share asks for then, and the call raises
+        :class:`~pynecore.core.broker.exceptions.OrderDispositionUnknownError`
+        like a held-back write.
+
+        A skipped amend writes nothing to the venue: a venue may reject an amend
         that changes nothing, and any re-send resets a trailing stop the venue
         has already moved. The caller's row bookkeeping (persist-first,
         release) proceeds exactly as if it had been sent.
@@ -2661,38 +2745,52 @@ class OneWayEmulator:
         :param qty: The quantity the bracket protects, as the port takes it.
         :param sized_qty: ``qty`` when the bracket is limited to less than the
             venue position, ``None`` for a whole-position bracket.
+        :param require_confirmation: Raise when the port's answer does not
+            confirm the levels (``False``), instead of returning. A
+            retirement passes it: the levels it removes may still stand on
+            the leg, so its ``clearing`` rows must stay live for the retry.
         :return: ``True`` when the amend was sent, ``False`` when skipped.
         :raises OrderDispositionUnknownError: When the leg's previous write is
-            unsettled (nothing is sent), or this write's outcome is unknown.
+            unsettled or the leg was doubted again while its protection was
+            read (nothing is sent), or this write's outcome is unknown, or
+            (with ``require_confirmation``) the answer did not confirm it.
+        :raises ExchangeConnectionError: When the read behind the skip rule
+            failed transiently (nothing is sent), or this write never left
+            the client.
         """
         key = (symbol, leg_id)
         protection = (levels, sized_qty)
-        unsettled = self._unsettled_writes.get(key)
-        if unsettled is not None and (
-                not unsettled.finished
-                or protection != (unsettled.levels, unsettled.sized_qty)):
-            if not unsettled.reported:
-                unsettled.reported = True
-                _blog_warning(
-                    "one-way bracket: the write of leg %s of %s (tp=%s sl=%s "
-                    "trail=%s) is held back — the leg's previous write (tp=%s "
-                    "sl=%s trail=%s) %s, and it could still replace a newer "
-                    "protection; the leg is written again once that is settled",
-                    leg_id, symbol, levels.tp_price, levels.sl_price,
-                    levels.trail_offset, unsettled.levels.tp_price,
-                    unsettled.levels.sl_price, unsettled.levels.trail_offset,
-                    ("ended without a verdict from the venue" if unsettled.finished
-                     else "is still in flight"),
-                )
-            self._legs_to_redrive.add(key)
-            raise OrderDispositionUnknownError(
-                f"protection write on leg {leg_id} of {symbol} held back: the "
-                f"leg's previous write has no known outcome yet",
-                client_order_id=coid,
-            )
+        unsettled = self._unsettled_write_admitting(key, levels, sized_qty, coid)
         if not reassert and self._venue_levels.get(key) == protection:
-            return False
+            if key not in self._venue_levels_doubted:
+                return False
+            epoch = self._doubt_epoch
+            held = await self._leg_still_holds(port, symbol, leg_id, side, levels, qty)
+            if self._doubt_epoch != epoch or self._venue_levels.get(key) != protection:
+                # The read may have shown the position the leg id named
+                # before (a doubt was raised again, or the record it was
+                # compared against was dropped or replaced meanwhile), and the
+                # write would follow a plan (mode, quantity) made from a leg
+                # read older than that.
+                self._legs_to_redrive.add(key)
+                raise OrderDispositionUnknownError(
+                    f"protection write on leg {leg_id} of {symbol} held back: "
+                    f"the leg may have changed while its protection was read",
+                    client_order_id=coid,
+                )
+            if held:
+                return False
+            _blog_info(
+                "one-way bracket: leg %s of %s is not shown to hold the "
+                "protection last confirmed on it any more (tp=%s sl=%s "
+                "trail=%s) — the position may have closed and the leg id been "
+                "reused, or the venue changed it; written again", leg_id, symbol,
+                levels.tp_price, levels.sl_price, levels.trail_offset,
+            )
+            # Another write of the leg may have started while it was read.
+            unsettled = self._unsettled_write_admitting(key, levels, sized_qty, coid)
         self._venue_levels.pop(key, None)
+        self._venue_levels_doubted.discard(key)
         if unsettled is None:
             write = _LegWrite(levels=levels, sized_qty=sized_qty, qty=qty, side=side, coid=coid)
             self._unsettled_writes[key] = write
@@ -2708,7 +2806,7 @@ class OneWayEmulator:
             write.finished = False
             write.generation += 1
         try:
-            await port.amend_bracket(
+            written = await port.amend_bracket(
                 symbol, leg_id, side=side,
                 tp_price=levels.tp_price, sl_price=levels.sl_price,
                 trail_offset=self._trail_price_distance(levels.trail_offset),
@@ -2731,8 +2829,133 @@ class OneWayEmulator:
             write.finished = True
         if unsettled is None:
             self._drop_write(key, write)
-        self._venue_levels[key] = protection
+        if written is False:
+            # The answer does not confirm the levels on the position the leg
+            # id names now: nothing is recorded, and the settle pass re-reads
+            # the leg and writes it again (once per pass) while it is open.
+            self._legs_to_redrive.add(key)
+            if require_confirmation:
+                raise OrderDispositionUnknownError(
+                    f"protection write on leg {leg_id} of {symbol} not confirmed: "
+                    f"the venue's answer does not show the levels on the leg's "
+                    f"current position",
+                    client_order_id=coid,
+                )
+        else:
+            self._venue_levels[key] = protection
         return True
+
+    def _doubt_venue_levels(self, symbol: str, leg_id: str) -> None:
+        """Make the skip rule of :meth:`_amend_leg` ask the venue before it trusts the leg's record.
+
+        Also for a record a write still out will confirm: its answer can
+        come after the leg's position closed and the leg id was reused.
+        """
+        key = (symbol, leg_id)
+        if key in self._venue_levels or key in self._unsettled_writes:
+            self._venue_levels_doubted.add(key)
+            self._doubt_epoch += 1
+
+    def note_fill(self) -> None:
+        """A fill of the run was routed: a leg may have closed or opened since the last read.
+
+        A leg id the venue reuses can name a newer position after a close and
+        an entry, even when no leg read showed it flat; until the venue shows
+        a leg still holds its confirmed protection, :meth:`_amend_leg` writes
+        it rather than skip.
+        """
+        self._venue_levels_doubted.update(self._venue_levels)
+        self._venue_levels_doubted.update(self._unsettled_writes)
+        self._doubt_epoch += 1
+
+    async def _read_live_legs(self, port: 'PositionPort', symbol: str) -> list[PositionLeg]:
+        """Read the raw legs of ``symbol`` (:func:`_read_legs`).
+
+        A leg the read shows other than the previous read did (side, quantity,
+        venue quantity, entry price or open time) may be a newer position on
+        a reused leg id, and a leg the previous read showed that this one does
+        not has closed: either way its confirmed protection is doubted
+        (:meth:`_doubt_venue_levels`), so a venue read behind the skip rule of
+        :meth:`_amend_leg` that was out meanwhile does not stand for the
+        position the leg id names after it.
+        """
+        legs = await _read_legs(port, symbol)
+        views: dict[tuple[str, str], tuple[object, ...]] = {}
+        for leg in legs:
+            key = (symbol, leg.leg_id)
+            views[key] = (leg.side, leg.qty, leg.venue_qty, leg.entry_price, leg.open_time)
+            if self._leg_views.get(key) != views[key]:
+                self._doubt_venue_levels(symbol, leg.leg_id)
+        for key in [key for key in self._leg_views if key[0] == symbol and key not in views]:
+            self._doubt_venue_levels(symbol, key[1])
+            del self._leg_views[key]
+        self._leg_views.update(views)
+        return legs
+
+    def _unsettled_write_admitting(
+            self, key: tuple[str, str], levels: _LegLevels, sized_qty: float | None,
+            coid: str,
+    ) -> '_LegWrite | None':
+        """The leg's unsettled write a new write of ``levels`` may repeat, or ``None``.
+
+        :return: The leg's unsettled write when it has ended and this write is
+            identical to it, ``None`` when the leg has none.
+        :raises OrderDispositionUnknownError: When the leg's unsettled write
+            holds this one back (see :meth:`_amend_leg`); the leg is queued
+            for :meth:`settle_leg_writes`.
+        """
+        unsettled = self._unsettled_writes.get(key)
+        if unsettled is None or (
+                unsettled.finished
+                and (levels, sized_qty) == (unsettled.levels, unsettled.sized_qty)):
+            return unsettled
+        symbol, leg_id = key
+        if not unsettled.reported:
+            unsettled.reported = True
+            _blog_warning(
+                "one-way bracket: the write of leg %s of %s (tp=%s sl=%s "
+                "trail=%s) is held back — the leg's previous write (tp=%s "
+                "sl=%s trail=%s) %s, and it could still replace a newer "
+                "protection; the leg is written again once that is settled",
+                leg_id, symbol, levels.tp_price, levels.sl_price,
+                levels.trail_offset, unsettled.levels.tp_price,
+                unsettled.levels.sl_price, unsettled.levels.trail_offset,
+                ("ended without a verdict from the venue" if unsettled.finished
+                 else "is still in flight"),
+            )
+        self._legs_to_redrive.add(key)
+        raise OrderDispositionUnknownError(
+            f"protection write on leg {leg_id} of {symbol} held back: the "
+            f"leg's previous write has no known outcome yet",
+            client_order_id=coid,
+        )
+
+    async def _leg_still_holds(
+            self, port: 'PositionPort', symbol: str, leg_id: str, side: str,
+            levels: _LegLevels, qty: float,
+    ) -> bool:
+        """Does the venue still show the protection last confirmed on ``leg_id``?
+
+        Asked before the skip rule of :meth:`_amend_leg` trusts a doubted
+        record: a venue can reuse a leg id for its next position (one position
+        per side), and that position starts without the protection the record
+        holds, even when no read in between showed the leg flat. A port that
+        cannot tell (``None``) has found a protection whose every reported
+        level agrees, which a newly opened position does not carry.
+
+        :raises ExchangeConnectionError: When the read failed transiently;
+            nothing was written.
+        """
+        try:
+            held = await port.bracket_matches(
+                symbol, leg_id, side=side,
+                tp_price=levels.tp_price, sl_price=levels.sl_price,
+                trail_offset=self._trail_price_distance(levels.trail_offset),
+                qty=qty,
+            )
+        except Exception as exc:
+            raise _translate_port_read_fault(exc) from exc
+        return held is not False
 
     def _drop_write(self, key: tuple[str, str], write: _LegWrite) -> None:
         """Forget ``write`` as the unsettled write of its leg, if it still is."""
@@ -2751,6 +2974,8 @@ class OneWayEmulator:
 
         for key in [key for key in self._venue_levels if gone(key)]:
             del self._venue_levels[key]
+        self._venue_levels_doubted.difference_update(
+            [key for key in self._venue_levels_doubted if gone(key)])
         for key in [key for key in self._software_guards if gone(key)]:
             del self._software_guards[key]
             self._software_guard_reported.discard(key)
@@ -2842,12 +3067,18 @@ class OneWayEmulator:
         (:meth:`_amend_leg`). The protection covers the leg's surviving
         quantity only (:meth:`_protect_leg`). Raises whatever the amend
         raises; the caller's ``clearing`` rows then stay live for the retry.
+        An answer that does not confirm the levels on the leg (the port
+        returns ``False``) raises
+        :class:`~pynecore.core.broker.exceptions.OrderDispositionUnknownError`
+        too: the retired levels may still stand on the leg, so the rows are
+        not released until a write is confirmed or a read shows the leg closed.
         """
         levels = self._merge_owner_levels(
             leg.symbol, leg.leg_id, side,
             self._active_owner_levels(leg.symbol, leg.leg_id),
         )
-        await self._protect_leg(port, leg, surviving, side, levels, coid)
+        await self._protect_leg(port, leg, surviving, side, levels, coid,
+                                require_confirmation=True)
 
     async def _clear_dropped_survivor_legs(
             self, envelope: 'DispatchEnvelope', intent: ExitIntent, *,
@@ -2983,7 +3214,8 @@ class OneWayEmulator:
         ``active`` owners keep theirs, since the amend carries them. A vanished
         leg's bracket is moot — release the rows. The amend is a full
         replacement, so a retirement that already landed is a broker no-op. A
-        timeout, a definitive refusal or a venue throttle leaves the rows
+        timeout, an answer that does not confirm the levels (the port's
+        ``False``), a definitive refusal or a venue throttle leaves the rows
         ``clearing`` for the next sync to retry rather than halting the bot; a
         refusal or throttle is reported once per leg and owner set
         (:meth:`_report_retirement_refusal`).
@@ -3005,7 +3237,7 @@ class OneWayEmulator:
         ]
         if not rows:
             return set()
-        legs = await _read_legs(port, symbol)
+        legs = await self._read_live_legs(port, symbol)
         live = self._exposure_by_leg(legs)
         self._forget_vanished_legs(symbol, set(live))
         by_leg: dict[str | None, list['OrderRow']] = {}
@@ -3086,7 +3318,8 @@ class OneWayEmulator:
 
     def needs_settling(self) -> bool:
         """Is there a leg :meth:`settle_leg_writes` has work on?"""
-        return bool(self._unsettled_writes) or bool(self._legs_to_redrive)
+        return (bool(self._unsettled_writes) or bool(self._legs_to_redrive)
+                or bool(self._settle_outcomes))
 
     def watches_leg_shares(self) -> bool:
         """Does :meth:`settle_leg_writes` have a protected leg whose share it must re-check?
@@ -3154,7 +3387,11 @@ class OneWayEmulator:
         refused exit has its full recovery.
 
         A read fault (:class:`ExchangeConnectionError`) propagates; nothing is
-        lost, the next sync repeats the pass.
+        lost, the next sync repeats the pass. What the re-drives before the
+        fault settled (a definitive refusal, a leg brought to its levels) is
+        kept (:attr:`~OneWayEmulator._settle_outcomes`) and returned by the
+        next pass that completes, the faulted leg and the ones after it are
+        re-driven by it.
 
         One pass per symbol runs at a time: the engine's bridge can stop
         waiting for a slow pass while it keeps running, and a second pass would
@@ -3190,8 +3427,8 @@ class OneWayEmulator:
         protected_legs = any(key[0] == symbol and key not in self._unsettled_writes
                              for key in self._protection_modes)
         if not finished and not redrive and not protected_legs:
-            return LegSettleResult()
-        live = self._exposure_by_leg(await _read_legs(port, symbol))
+            return self._hand_over_settle_outcomes(symbol)
+        live = self._exposure_by_leg(await self._read_live_legs(port, symbol))
         self._forget_vanished_legs(symbol, set(live))
         # A leg whose protection was decided on another share of its venue
         # position (it started or stopped sharing it with exposure the run
@@ -3274,8 +3511,6 @@ class OneWayEmulator:
             del self._unsettled_writes[key]
             self._legs_to_redrive.add(key)
             redrive.add(key)
-        redriven: set[str] = set()
-        refused: list[tuple[str, ExchangeOrderRejectedError]] = []
         for key in sorted(redrive):
             leg_id = key[1]
             held = self._unsettled_writes.get(key)
@@ -3297,6 +3532,10 @@ class OneWayEmulator:
                 continue
             leg, surviving = live[leg_id]
             newest = max(active, key=lambda owner: (owner.updated_ts_ms, owner.client_order_id))
+            # Taken off before the write: a write whose answer proves nothing
+            # of the leg's position queues it again (:meth:`_amend_leg`).
+            queued = key in self._legs_to_redrive
+            self._legs_to_redrive.discard(key)
             try:
                 await self._reassert_remaining_owners(
                     port, leg, surviving, newest.side,
@@ -3304,6 +3543,8 @@ class OneWayEmulator:
                     or newest.client_order_id,
                 )
             except OrderDispositionUnknownError:
+                if queued:
+                    self._legs_to_redrive.add(key)
                 continue
             except (MarketClosedError, ExchangeRateLimitError) as exc:
                 self._legs_to_redrive.add(key)
@@ -3317,14 +3558,35 @@ class OneWayEmulator:
                 continue
             except ExchangeOrderRejectedError as exc:
                 self._legs_to_redrive.discard(key)
-                refused.extend(
+                self._settle_outcomes.setdefault(symbol, _SettleOutcomes()).refused.extend(
                     (row.intent_key, exc) for row in active if row.intent_key is not None)
                 continue
-            self._legs_to_redrive.discard(key)
+            except BaseException:
+                # A read fault or an interrupted pass: the next pass re-drives it.
+                if queued:
+                    self._legs_to_redrive.add(key)
+                raise
             if key not in reshaped:
-                redriven.update(row.intent_key for row in active if row.intent_key is not None)
-        if not redriven:
-            return LegSettleResult(confirmed=frozenset(redriven), refused=tuple(refused))
+                self._settle_outcomes.setdefault(symbol, _SettleOutcomes()).redriven.update(
+                    row.intent_key for row in active if row.intent_key is not None)
+        return self._hand_over_settle_outcomes(symbol)
+
+    def _hand_over_settle_outcomes(self, symbol: str) -> LegSettleResult:
+        """Take the re-drive outcomes of ``symbol`` not yet returned off the emulator.
+
+        They are kept in :attr:`~OneWayEmulator._settle_outcomes` until the
+        result is ready, so a failed ownership read here leaves them for the
+        next pass. An exit counts as confirmed when every leg it owns carries
+        a confirmed protection now; one a later write or a pending re-drive
+        still holds is left out.
+        """
+        outcomes = self._settle_outcomes.get(symbol)
+        if outcomes is None:
+            return LegSettleResult()
+        refused = tuple(outcomes.refused)
+        if not outcomes.redriven:
+            del self._settle_outcomes[symbol]
+            return LegSettleResult(refused=refused)
         unconfirmed: set[str] = set()
         for row in iter_active_bracket_ownerships(self._ownership):
             leg_id = (row.extras or {}).get(EXTRAS_KEY_BRACKET_OWN_LEG_ID)
@@ -3334,8 +3596,9 @@ class OneWayEmulator:
             if (key in self._unsettled_writes or key in self._legs_to_redrive
                     or (key not in self._venue_levels and key not in self._software_guards)):
                 unconfirmed.add(row.intent_key)
+        del self._settle_outcomes[symbol]
         return LegSettleResult(
-            confirmed=frozenset(redriven - unconfirmed), refused=tuple(refused))
+            confirmed=frozenset(outcomes.redriven - unconfirmed), refused=refused)
 
     def _leg_rows(self, symbol: str, leg_id: str) -> list['OrderRow']:
         """Every live ownership row (``active`` or ``clearing``) of one leg."""
@@ -3902,7 +4165,7 @@ class OneWayEmulator:
         fill_side = row.side
         opposing_side = 'sell' if fill_side == 'buy' else 'buy'
         extras = dict(row.extras or {})
-        raw_legs = await _read_legs(port, symbol)
+        raw_legs = await self._read_live_legs(port, symbol)
         view = await self._reserved_view(port, symbol, raw_legs, own_parent=None)
         opposing = sum(leg.qty for leg in view if leg.side == opposing_side and leg.qty > 0.0)
         own_side = sum(leg.qty for leg in view if leg.side == fill_side and leg.qty > 0.0)
@@ -4128,7 +4391,7 @@ class OneWayEmulator:
                         extras_patch={EXTRAS_KEY_BRACKET_OWN_CLEAR_COID: cancel_coid},
                     )
         cleared: list[str] = []
-        live = self._exposure_by_leg(await _read_legs(port, intent.symbol)) if owned else {}
+        live = self._exposure_by_leg(await self._read_live_legs(port, intent.symbol)) if owned else {}
         for leg_id, leg_rows in owned.items():
             try:
                 if leg_id in live:
@@ -4353,7 +4616,7 @@ class OneWayEmulator:
         :return: ``True`` when every row of the symbol was settled.
         """
         settled = True
-        legs = await _read_legs(port, symbol)
+        legs = await self._read_live_legs(port, symbol)
         live_by_id = {leg.leg_id: leg for leg in legs}
         quantize = await _read_quantizer(port, symbol)
         # The budget is the net exposure less every close an earlier pass
@@ -4492,6 +4755,9 @@ class OneWayEmulator:
                 except sqlite3.Error as exc:
                     raise JournalWriteError(f"{symbol} close re-send of leg {leg_id}",
                                             exc) from exc
+                # The close can end the leg's position, and the venue can open
+                # the next one on the same leg id.
+                self._doubt_venue_levels(symbol, leg_id)
                 try:
                     await port.close_leg(symbol, leg_id, residual, attempt_coid)
                 except ExchangeConnectionError:
@@ -4729,7 +4995,7 @@ class OneWayEmulator:
         assert isinstance(bar_ts_ms, int)
         assert isinstance(retry_seq, int)
         opposing_side = 'sell' if row.side == 'buy' else 'buy'
-        live_legs = await _read_legs(port, row.symbol)
+        live_legs = await self._read_live_legs(port, row.symbol)
         parent_coid = row.client_order_id.removesuffix(':residual')
         # The closes still to send are planned on the read less what other
         # closes' sends may still take (:meth:`_reserved_view`); the open
@@ -5035,7 +5301,7 @@ class OneWayEmulator:
             ).append(row)
         complete = True
         for symbol, by_leg in by_symbol.items():
-            live = self._exposure_by_leg(await _read_legs(port, symbol))
+            live = self._exposure_by_leg(await self._read_live_legs(port, symbol))
             for leg_id, leg_rows in by_leg.items():
                 if not await self._replay_bracket_leg(
                         leg_rows, symbol, leg_id, live, port):
@@ -5077,6 +5343,7 @@ class OneWayEmulator:
         if leg_id is None or leg_id not in live:
             if leg_id is not None:
                 self._venue_levels.pop((symbol, leg_id), None)
+                self._venue_levels_doubted.discard((symbol, leg_id))
             for row in rows:
                 update_bracket_ownership_state(
                     self._ownership, coid=row.client_order_id,
@@ -5103,7 +5370,7 @@ class OneWayEmulator:
                     port, leg, surviving, side, levels,
                     (first.extras or {}).get(EXTRAS_KEY_BRACKET_OWN_CLEAR_COID)
                     or first.client_order_id,
-                    reassert=True,
+                    reassert=True, require_confirmation=True,
                 )
             except (OrderDispositionUnknownError, ExchangeOrderRejectedError,
                     ExchangeRateLimitError) as e:

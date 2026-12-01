@@ -1981,6 +1981,13 @@ class OrderSyncEngine:
         #: Monotonic timestamp of the last WARNING-level read-outage line
         #: (:meth:`_warn_read_outage`); ``0.0`` while the view is confirmed.
         self._read_outage_warned_at = 0.0
+        #: Intent keys of orphan one-way exits whose clear by the orphan sweep
+        #: of :meth:`_diff_and_dispatch` did not confirm on the last sync. Their
+        #: retry on the next sync logs at DEBUG: a venue can leave a clear
+        #: unconfirmed for as long as the leg is open, which would otherwise be
+        #: one WARNING per sync. A key leaves the set once its clear confirms or
+        #: the exit is no longer an orphan.
+        self._orphan_clears_unconfirmed: set[str] = set()
         #: Entry intent keys already reported as deferred in the current
         #: stretch of gated exposure. A sync retries on every market update, so
         #: an outage would otherwise repeat the same deferral line hundreds of
@@ -3721,6 +3728,42 @@ class OrderSyncEngine:
         for the judges the core does not run itself.
         """
         return self._operator_resume_ts_ms
+
+    def holds_venue_footprint(self) -> bool:
+        """Whether this run holds anything on the venue its exits must still manage.
+
+        Read after the startup reconcile, where the venue clock decision asks
+        it: a run that holds nothing is refused with a clock proven off, a run
+        that holds something starts with its new entries blocked so its exits
+        keep running. ``True`` when any of these holds:
+
+        - the book holds a position (a hedging account's legs are booked as the
+          one-way position the strategy sees; a spot run's position is its
+          inventory, and only a remainder below the plugin's dust threshold,
+          which no order can trade, counts as flat);
+        - an order is tracked (:attr:`~OrderSyncEngine._order_mapping`) or a
+          send of unknown outcome is parked
+          (:attr:`~OrderSyncEngine._persisted_pending_anchors`);
+        - a defensive close or a fill-time netting close is unfinished;
+        - the broker store holds a live order row of the run, an inherited one
+          of an earlier process included (a failed store read counts as one).
+        """
+        size = self._position.size
+        if size != 0.0:
+            spot_port = getattr(self._broker, 'spot_inventory_port', None)
+            dust_threshold: Decimal | None = getattr(spot_port, 'position_dust_threshold', None)
+            if dust_threshold is None or Decimal(str(abs(size))) >= dust_threshold:
+                return True
+        if (self._order_mapping or self._persisted_pending_anchors
+                or self._pending_defensive_close
+                or self._one_way_emulator.netting_in_flight()):
+            return True
+        if self._store_ctx is None:
+            return False
+        try:
+            return any(True for _ in self._store_ctx.iter_live_orders())
+        except sqlite3.Error:
+            return True
 
     def record_quarantine(
             self,
@@ -10677,6 +10720,10 @@ class OrderSyncEngine:
         if event.event_type == FEE_EVENT_TYPE:
             self._route_fee_event(event)
             return
+        if event.event_type in ('filled', 'partial') and (event.fill_qty or 0.0) > 0.0:
+            # A position on a leg id the venue reuses may have closed or
+            # opened: the emulator no longer trusts what it confirmed there.
+            self._one_way_emulator.note_fill()
         if self._park_close_awaiting_execution(event):
             return
         event = self._with_slice_fill_id(event)
@@ -23019,6 +23066,12 @@ class OrderSyncEngine:
         # cancellation diff, which iterates ``_active_intents``) is what clears the
         # live leg; (2) a ``clearing`` row is never reconstructed (the rebuild only
         # restores ACTIVE rows), so its re-clear retry lives here too.
+        #
+        # A clear the venue keeps leaving unconfirmed (an ambiguous answer, or
+        # the port's ``False`` for as long as the leg is open) is retried on
+        # every sync but reported once: the first failure of an exit's clear is
+        # a WARNING, the repeats are DEBUG until the clear confirms or the exit
+        # stops being an orphan (:attr:`~OrderSyncEngine._orphan_clears_unconfirmed`).
         one_way_port: PositionPort | None = getattr(self._broker, 'position_port', None)
         if one_way_port is not None:
             orphan_cancels: dict[str, CancelIntent] = {}
@@ -23035,11 +23088,14 @@ class OrderSyncEngine:
                     symbol=self._symbol,
                     from_entry=row.from_entry,
                 )
+            reported = self._orphan_clears_unconfirmed
+            self._orphan_clears_unconfirmed = set()
             for ikey, cancel in orphan_cancels.items():
-                _blog_info(
-                    "cancelling orphan one-way bracket for intent %r "
-                    "(not emitted by Pine after restart)", format_intent_key(ikey),
-                )
+                if ikey not in reported:
+                    _blog_info(
+                        "cancelling orphan one-way bracket for intent %r "
+                        "(not emitted by Pine after restart)", format_intent_key(ikey),
+                    )
                 try:
                     self._run_async_recovery(
                         self._one_way_emulator.run_exit_bracket_clear(
@@ -23053,7 +23109,8 @@ class OrderSyncEngine:
                     # The clear did not confirm; the persist-first ``clearing``
                     # row stays live so the next sync re-attempts it. Leave the
                     # mapping/envelope in place — do not declare it cleared.
-                    _blog_warning(
+                    self._orphan_clears_unconfirmed.add(ikey)
+                    (_blog_debug if ikey in reported else _blog_warning)(
                         "orphan one-way bracket clear for %r did not confirm "
                         "(%s) — retrying next sync", format_intent_key(ikey), e,
                     )
@@ -27259,7 +27316,7 @@ class OrderSyncEngine:
                         bracket = self._run_async_write(
                             self._one_way_emulator.run_exit_bracket(
                                 envelope, port, now=time.monotonic()),
-                            client_order_id=write_coid,
+                            client_order_id=write_coid, throttle_not_applied=True,
                         )
                         if bracket.skipped:
                             # Flat position (a close raced the exit) or an
@@ -31235,6 +31292,7 @@ class OrderSyncEngine:
                         self._one_way_emulator.run_exit_bracket(
                             new_env, port, now=time.monotonic()),
                         client_order_id=self._dispatch_coid(new_env),
+                        throttle_not_applied=True,
                     )
                     if bracket.skipped:
                         raise OrderSkippedByPlugin(
@@ -32364,6 +32422,7 @@ class OrderSyncEngine:
 
     def _run_async_write(
             self, coro: Coroutine[Any, Any, _T], *, client_order_id: str = '',
+            throttle_not_applied: bool = False,
     ) -> _T:
         """Run a disposition-ambiguous order dispatch, parking an untranslated fault.
 
@@ -32414,9 +32473,16 @@ class OrderSyncEngine:
         :param coro: A direct order-dispatch broker coroutine.
         :param client_order_id: The id the write goes out under, when the
             caller knows it: an untranslated fault is parked under it.
+        :param throttle_not_applied: The write's contract makes a venue throttle
+            (:class:`ExchangeRateLimitError`) a verdict that nothing was applied
+            (:meth:`~PositionPort.amend_bracket`, behind the one-way bracket
+            fan): it is raised as :class:`ExchangeConnectionError`, a write that
+            was not sent, and its ``retry_after`` paces the venue reads. Without
+            it a throttle is an untranslated fault like any other.
         :return: The coroutine's result.
         :raises OrderDispositionUnknownError: On any exception outside
             :data:`_CLASSIFIED_WRITE_ERRORS`.
+        :raises ExchangeConnectionError: On a throttle, with ``throttle_not_applied``.
         :raises VenueWritesQuarantinedError: While an external-intervention
             quarantine forbids venue writes (nothing is scheduled).
         """
@@ -32444,6 +32510,13 @@ class OrderSyncEngine:
                 )
         except _CLASSIFIED_WRITE_ERRORS:
             raise
+        except ExchangeRateLimitError as exc:
+            if not throttle_not_applied:
+                raise self._untranslated_dispatch_fault(exc, client_order_id) from exc
+            # The venue answered and applied nothing: a write that was not
+            # sent, whose ``retry_after`` paces the venue reads like a
+            # throttled read's (:meth:`_translate_read_fault`).
+            raise self._translate_read_fault(exc) from exc
         except Exception as exc:
             # Whatever the plugin let escape unclassified (a raw transport
             # fault, a TimeoutError, a ProviderError, a bug in its own code):
