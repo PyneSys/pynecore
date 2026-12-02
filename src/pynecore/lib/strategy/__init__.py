@@ -405,6 +405,7 @@ class Order:
         "mirror_levels",  # Exit levels to mirror around the entry fill, once it fills (_EntryFlip)
         "spawn_spent",  # A leg of this strategy.exit call fired: later adds inherit nothing
         "target_trade",  # The one open trade this close fills against (margin call under ANY)
+        "close_group",  # Bindings a strategy.close() of 2+ live entries was sized from (seqs)
     )
 
     def __init__(
@@ -449,6 +450,7 @@ class Order:
         self.reversal_leg = False
         self.placed_fill_seq = -1
         self.target_trade: Trade | None = None
+        self.close_group: tuple[int, ...] | None = None
         # Where this order stands among the orders triggering at one instant. A
         # fresh order takes the next slot when it reaches the book; a re-issue
         # that leaves the resting order's levels and quantity alone keeps that
@@ -1479,6 +1481,28 @@ class SimPosition(PositionBase):
                 bound[candidate.seq] -= take
                 qty -= take
         return sum(1 for left in bound.values() if _size_round(left) > 0.0)
+
+    def _close_group_spent(self, order: Order) -> bool:
+        """True if a ``strategy.close()`` sized from two or more entries lost them all.
+
+        Such a close dies once every entry it was sized from is spent before it
+        fills; a close sized from a single entry closes whatever is open under its
+        id. MEASURED on CAPITALCOM:BTCUSD 30m (pyramiding=5, 1000 cycles per probe):
+        with the id's entries closed by a reversal or by a ``strategy.order`` and
+        the id re-entered ahead of the close in the same body, the close sheds the
+        new entry when it was sized from ONE entry (one qty=2 entry included), and
+        leaves it open when it was sized from TWO (a binding whose trade row an
+        earlier FIFO close consumed counts as one); with only one of two spent, it
+        sheds its full quantity, the new entry included. The wild `20 years old
+        Turtles strategy` reference (BINANCE:BTCUSDT 30m) hits it on two bars.
+        """
+        group = order.close_group
+        if group is None:
+            return False
+        for seq in group:
+            if self._binding(seq) is not None:
+                return False
+        return True
 
     def _add_order(self, order: Order):
         """ Add an order to the strategy """
@@ -5157,6 +5181,9 @@ class SimPosition(PositionBase):
                         self._commit_leg(leg)
             if order.cancelled or order.detached:
                 continue
+            if self._close_group_spent(order):
+                self._remove_order(order)
+                continue
             if order.order_type == _order_type_entry:
                 if order.limit is None and order.stop is None:
                     # We need to check pyramiding and flip quantity here for market orders :-/
@@ -5994,6 +6021,9 @@ class SimPosition(PositionBase):
         def _apply_fill(order: Order, trigger: str) -> None:
             """Run the per-candidate fill, mirroring `_process_at_bar_open`."""
             if order.cancelled:
+                return
+            if self._close_group_spent(order):
+                self._remove_order(order)
                 return
             if order.order_type == _order_type_entry:
                 if order.limit is None and order.stop is None:
@@ -6939,6 +6969,12 @@ def close(id: str, comment: PyneStr = na_str, qty: PyneFloat = na_float,
         order.book_seq = (_CLOSE_BY_ID_SLOT if close_by_id
                           else _call_site if _call_site is not None
                           else _close_call_site(_sys._getframe(1)))
+        # A close sized from two or more live entries is bound to them as a group
+        # (see the market-order pass in SimPosition.process_orders).
+        # noinspection PyProtectedMember
+        group = tuple(b.seq for b in position._entry_book if b.entry_id == id)
+        if len(group) > 1:
+            order.close_group = group
 
     # Add order to position (this will handle orderbook and exit_orders)
     position._add_order(order)
