@@ -645,7 +645,8 @@ def ema(source: PyneFloat, length: int) -> PyneFloat:
 
     The average is seeded with :func:`sma` over the same length. na bars are skipped
     whole: the result is na there and the state does not advance, so the average always
-    sees the last ``length`` non-na values.
+    sees the last ``length`` non-na values. Length 1 is not the identity: it still runs the
+    step, so a source much smaller than the previous value comes back rounded.
 
     :param source: The source series
     :param length: The length of the EMA
@@ -657,11 +658,12 @@ def ema(source: PyneFloat, length: int) -> PyneFloat:
     # ``alpha * source + (1 - alpha) * prev`` drifts from TradingView on more than half
     # of the bars, and so does ``alpha * source + prev - alpha * prev``. The seed is the
     # na-compacted sma on the bar where that sma first exists.
+    # Length 1 runs the same step, it is NOT the identity: ``prev + 1.0 * (source - prev)``
+    # loses bits when ``|source|`` is much smaller than ``prev``, and TradingView keeps that
+    # loss (measured on CAPITALCOM:EURUSD 30: after 1e20 a source of 1.0 gives 0.0).
     if not length > 0:
         raise _ArgumentNotPositiveError(function='ta.ema', parameter='length', value=length)
     length = int(length)
-    if length == 1:  # Shortcut
-        return source
 
     if not (source == source):  # is_na_arg
         return na_float
