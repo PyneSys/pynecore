@@ -1134,6 +1134,14 @@ class PositionBase(ABC):
         """
         return self.sign
 
+    def _pyramid_count_for_entry(self) -> int:
+        """Entries the pyramiding gate counts when a new entry is placed.
+
+        The base implementation is the whole binding book; :class:`SimPosition`
+        settles the market closes already placed on this bar (see its override).
+        """
+        return self._pyramid_count()
+
     @abstractmethod
     def _add_order(self, order: 'Order') -> None:
         """Register an order with this position."""
@@ -1434,6 +1442,43 @@ class SimPosition(PositionBase):
         """
         size = self._size_flippable_by_entry()
         return 0.0 if size == 0.0 else 1.0 if size > 0.0 else -1.0
+
+    def _pyramid_count_for_entry(self) -> int:
+        """Entries the pyramiding gate counts when a new entry is placed.
+
+        Like the direction (see :meth:`_pyramid_sign_for_entry`), the count reads
+        the binding book as the market closes ALREADY PLACED on this bar leave it,
+        each settling the bindings it is bound to the way its fill will (see
+        :meth:`_settle_entry_book`): a ``strategy.close(id)`` ahead of the entry
+        frees that id's slots, one placed after it does not. MEASURED on the wild
+        `20 years old Turtles strategy` reference (BINANCE:BTCUSDT 30m,
+        ``pyramiding=5``), whose body closes "fast L" before it enters "slow L":
+        on a bar with five entries open, three of them "fast L", TradingView fills
+        the "slow L" entry at the very open the close fills at.
+        """
+        closes = [order for order in self.market_orders.values()
+                  if not order.cancelled and order.order_type is _order_type_close]
+        if not closes:
+            return len(self._entry_book)
+        bound = {binding.seq: binding.bound for binding in self._entry_book}
+        for order in closes:
+            qty = abs(order.size)
+            binding = self._binding(order.entry_seq)
+            if binding is not None:
+                candidates = [binding]
+            else:
+                bound_id = order.order_id
+                if order.target_trade is not None:
+                    bound_id = order.target_trade.entry_id
+                candidates = [b for b in self._entry_book
+                              if bound_id is None or b.entry_id == bound_id]
+            for candidate in candidates:
+                if qty <= 0.0:
+                    break
+                take = min(bound[candidate.seq], qty)
+                bound[candidate.seq] -= take
+                qty -= take
+        return sum(1 for left in bound.values() if _size_round(left) > 0.0)
 
     def _add_order(self, order: Order):
         """ Add an order to the strategy """
@@ -7753,7 +7798,8 @@ def entry(id: str, direction: direction.Direction, qty: int | PyneFloat = na_flo
     # Market orders are re-checked at processing time as well, for the entries
     # queued together in one body that only fill one after another.
     # What the gate reads is the position as the market orders already placed on
-    # this bar leave it (see _pyramid_sign_for_entry), not the raw position.
+    # this bar leave it (see _pyramid_sign_for_entry and _pyramid_count_for_entry),
+    # not the raw position.
     # A call that MODIFIES this bar's unfilled order under the same id (see
     # skip_flip) adds no entry, so the limit has nothing to judge -- rejecting it
     # would leave the order it was meant to rewrite standing. MEASURED on the wild
@@ -7774,7 +7820,7 @@ def entry(id: str, direction: direction.Direction, qty: int | PyneFloat = na_flo
     flip_extra = 0.0
     if not skip_flip and position._pyramid_sign_for_entry() == direction_sign:
         # Check pyramiding limit for entry orders adding to existing position
-        if lib._script.pyramiding <= position._pyramid_count():
+        if lib._script.pyramiding <= position._pyramid_count_for_entry():
             # Pyramiding limit reached - don't add the order
             if existing_entry is not None:
                 position._remove_order(existing_entry)
