@@ -20,9 +20,9 @@ and existing Pine Script is converted to Pyne code with [PyneComp](https://pynes
 API key.
 
 The results are validated against TradingView on <!--wild:scripts_total-->1,030<!--/wild--> published TradingView scripts:
-all <!--wild:tv_verified-->1,389<!--/wild--> comparable outputs match, <!--wild:bars_exact_pct-->99.816<!--/wild-->% of
-<!--wild:bars_compared_millions-->135<!--/wild--> million plotted values are bit-identical, and
-<!--wild:strategy_trades-->368,054<!--/wild--> strategy trades match TradingView's timing (snapshot
+all <!--wild:tv_verified-->1,391<!--/wild--> comparable outputs match, <!--wild:bars_exact_pct-->95.591<!--/wild-->% of
+<!--wild:bars_compared_millions-->136<!--/wild--> million plotted values are bit-identical, and
+<!--wild:strategy_trades-->367,716<!--/wild--> strategy trades match TradingView's timing (snapshot
 <!--wild:generated_at-->2026-12-02<!--/wild-->, [Pyne in the Wild](https://wild.pynesys.io/)). See
 [Compatibility](./overview/compatibility.md) for the status of each feature.
 

@@ -35,13 +35,13 @@ with PyneComp, run by PyneCore, and every comparable output is compared with Tra
 >   <!--wild:strategies-->513<!--/wild--> strategies; Pine Script v1: <!--wild:pine_v1-->15<!--/wild-->,
 >   v2: <!--wild:pine_v2-->10<!--/wild-->, v3: <!--wild:pine_v3-->3<!--/wild-->, v4: <!--wild:pine_v4-->329<!--/wild-->, v5: <!--wild:pine_v5-->365<!--/wild-->,
 >   v6: <!--wild:pine_v6-->308<!--/wild-->), all converted and run
-> - **<!--wild:tv_verified-->1,389<!--/wild--> / <!--wild:tv_comparable-->1,389<!--/wild-->** outputs comparable with
->   TradingView verified (<!--wild:plot_outputs-->909<!--/wild--> plot outputs, <!--wild:trade_outputs-->480<!--/wild--> strategy trade
+> - **<!--wild:tv_verified-->1,391<!--/wild--> / <!--wild:tv_comparable-->1,391<!--/wild-->** outputs comparable with
+>   TradingView verified (<!--wild:plot_outputs-->910<!--/wild--> plot outputs, <!--wild:trade_outputs-->481<!--/wild--> strategy trade
 >   lists)
-> - **<!--wild:bars_exact_pct-->99.816<!--/wild-->%** of <!--wild:bars_compared-->134,807,019<!--/wild--> plotted values identical to
->   TradingView to the bit; the largest relative gap anywhere is <!--wild:max_rel-->6.3 × 10⁻¹²<!--/wild--> (about
->   <!--wild:max_rel_sig_figures-->11<!--/wild--> significant figures)
-> - **<!--wild:strategy_trades-->368,054<!--/wild-->** strategy trades in <!--wild:strategies_compared-->480<!--/wild--> strategies:
+> - **<!--wild:bars_exact_pct-->95.591<!--/wild-->%** of <!--wild:bars_compared-->135,518,184<!--/wild--> plotted values identical to
+>   TradingView to the bit; the largest relative gap anywhere is <!--wild:max_rel-->1.0 × 10⁻⁶<!--/wild--> (about
+>   <!--wild:max_rel_sig_figures-->6<!--/wild--> significant figures)
+> - **<!--wild:strategy_trades-->367,716<!--/wild-->** strategy trades in <!--wild:strategies_compared-->481<!--/wild--> strategies:
 >   entry and exit timing and trade counts match
 > - Chart: <!--wild:symbol-->BINANCE:BTCUSDT<!--/wild-->, <!--wild:timeframe_min-->30<!--/wild-->-minute bars; per-script results and methodology are
 >   public
@@ -312,11 +312,11 @@ the quirk needs a rule of its own for `time_close()` on that single bar.
 What "matches TradingView" means, measured on the validation corpus (snapshot
 <!--wild:generated_at-->2026-12-02<!--/wild-->):
 
-- **Plotted values**: <!--wild:bars_exact_pct-->99.816<!--/wild-->% of <!--wild:bars_compared-->134,807,019<!--/wild--> values are identical to
-  TradingView to the bit. In <!--wild:scripts_bit_exact-->891<!--/wild--> of the <!--wild:scripts_fidelity_compared-->908<!--/wild--> compared plot
+- **Plotted values**: <!--wild:bars_exact_pct-->95.591<!--/wild-->% of <!--wild:bars_compared-->135,518,184<!--/wild--> values are identical to
+  TradingView to the bit. In <!--wild:scripts_bit_exact-->793<!--/wild--> of the <!--wild:scripts_fidelity_compared-->909<!--/wild--> compared plot
   outputs every single value is bit-identical. The largest relative gap anywhere is
-  <!--wild:max_rel-->6.3 × 10⁻¹²<!--/wild--> (about <!--wild:max_rel_sig_figures-->11<!--/wild--> significant figures).
-- **Strategy trades**: <!--wild:strategy_trades-->368,054<!--/wild--> trades in <!--wild:strategies_compared-->480<!--/wild--> strategies;
+  <!--wild:max_rel-->1.0 × 10⁻⁶<!--/wild--> (about <!--wild:max_rel_sig_figures-->6<!--/wild--> significant figures).
+- **Strategy trades**: <!--wild:strategy_trades-->367,716<!--/wild--> trades in <!--wild:strategies_compared-->481<!--/wild--> strategies;
   entry and exit timing and trade counts match TradingView in every one of them.
 - **OHLCV data**: the v2 `.ohlcv` format stores int64 millisecond timestamps, float64 open and
   volume, and high/low/close as float32 deltas from the open — promoted to float64 whenever a
@@ -328,7 +328,7 @@ What "matches TradingView" means, measured on the validation corpus (snapshot
 IEEE-754 leaves implementations free to differ on operation ordering and internal precision, so
 two correct implementations of the same formula can produce results that differ by a few ULPs.
 The values that are not bit-identical differ far below any price tick: the largest relative gap
-in the whole corpus is <!--wild:max_rel-->6.3 × 10⁻¹²<!--/wild-->, and typical disagreements are 1e-15 to 1e-12 absolute, adding up to
+in the whole corpus is <!--wild:max_rel-->1.0 × 10⁻⁶<!--/wild-->, and typical disagreements are 1e-15 to 1e-12 absolute, adding up to
 at most a fraction of a percent equity drift over thousands of trades.
 
 The disagreement is invisible in arithmetic but matters at **exact-equality comparisons**, where
