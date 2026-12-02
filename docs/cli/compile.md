@@ -97,10 +97,9 @@ pyne compile my_strategy.pine --usage
 
 ## Pine Script Version Support
 
-PyneComp compiles Pine Script v4, v5 and v6. Sources written for v1–v3, or without a
-`//@version` line, are converted too, on a best-effort basis. Older sources are migrated to v6
-automatically before compilation, so a script can be compiled exactly as it was published on
-TradingView.
+PyneComp compiles every Pine Script version, v1 to v6. A source without a `//@version` line is
+read as v1. Sources older than v6 are migrated to v6 automatically before compilation, so a
+script can be compiled exactly as it was published on TradingView.
 
 ## Usage Statistics
 
@@ -186,8 +185,8 @@ This error occurs when the API key is invalid or expired. Check:
 Error: Unsupported Pine Script version
 ```
 
-This error means the script's `//@version` could not be handled. PyneComp supports Pine Script v4,
-v5 and v6; v1–v3 sources are converted on a best-effort basis.
+This error means the script's `//@version` could not be handled. PyneComp supports Pine Script
+v1 to v6.
 
 ### File Not Found
 

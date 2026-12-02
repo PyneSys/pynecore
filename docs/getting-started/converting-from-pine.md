@@ -18,7 +18,7 @@ tags: ["conversion", "pine-script", "migration", "examples", "syntax", "translat
 If you have existing Pine Script that you want to use with PyneCore, you have two options:
 
 1. **Manual conversion**: Convert your Pine Script code to Pyne code by hand
-2. **Automatic conversion**: PyneComp, a separate PyneSys service (API key required), converts Pine Script v4, v5 and v6 (v1-v3 on a best-effort basis) to Pyne code. Use `pyne compile script.pine`, or just `pyne run script.pine data`, which compiles it first.
+2. **Automatic conversion**: PyneComp, a separate PyneSys service (API key required), converts every Pine Script version, v1 to v6, to Pyne code. Use `pyne compile script.pine`, or just `pyne run script.pine data`, which compiles it first.
 
 This guide explains both approaches and highlights the key differences you need to be aware of.
 
@@ -285,7 +285,7 @@ def main():
 
 ## Automatic Conversion with PyneComp
 
-For complex scripts, you can use the PyneComp compiler, a separate, closed source PyneSys service that needs an API key. It automatically converts Pine Script v4, v5 and v6 code to Pyne code; v1-v3 sources are converted on a best-effort basis.
+For complex scripts, you can use the PyneComp compiler, a separate, closed source PyneSys service that needs an API key. It automatically converts Pine Script v1 to v6 code to Pyne code.
 
 ```bash
 # Compile a Pine Script file to Pyne code (writes script.py next to it)

@@ -42,8 +42,8 @@ PyneCore is free and open source under the Apache 2.0 license. Learn more on the
 
 ## PyneComp (Pine Script Compiler)
 
-PyneComp converts Pine Script to Pyne code. It compiles Pine Script v4, v5 and v6, and converts v1 to v3 sources on
-a best-effort basis. It is a separate PyneSys service that needs an API key, available through:
+PyneComp converts Pine Script to Pyne code. It compiles every Pine Script version, v1 to v6. It is
+a separate PyneSys service that needs an API key, available through:
 
 - The [pynesys.io](https://pynesys.io/compiler) web interface
 - The PyneCore CLI (`pyne compile`, or `pyne run` on a `.pine` file) with an API key
@@ -62,10 +62,10 @@ subset, so tooling can rely on it. See [The `edge` Variant](/docs/reference/scri
 ## Pyne in the Wild (Validation Report)
 
 [Pyne in the Wild](https://wild.pynesys.io/) is a public, reproducible comparison with TradingView. It converts
-<!--wild:scripts_total-->1,020<!--/wild--> published TradingView scripts with PyneComp, runs them with PyneCore and
-compares every comparable output with TradingView's: all <!--wild:tv_verified-->1,379<!--/wild--> comparable outputs
-match, <!--wild:bars_exact_pct-->99.774<!--/wild-->% of <!--wild:bars_compared_millions-->133<!--/wild--> million plotted
-values are bit-identical, and <!--wild:strategy_trades-->361,899<!--/wild--> strategy trades match TradingView's timing
+<!--wild:scripts_total-->1,030<!--/wild--> published TradingView scripts with PyneComp, runs them with PyneCore and
+compares every comparable output with TradingView's: all <!--wild:tv_verified-->1,389<!--/wild--> comparable outputs
+match, <!--wild:bars_exact_pct-->99.816<!--/wild-->% of <!--wild:bars_compared_millions-->135<!--/wild--> million plotted
+values are bit-identical, and <!--wild:strategy_trades-->368,054<!--/wild--> strategy trades match TradingView's timing
 (snapshot <!--wild:generated_at-->2026-12-02<!--/wild-->). Each script's source is pinned by a SHA-256 hash, and its
 result is published individually. See [Compatibility](/docs/overview/compatibility/) for the feature status.
 
