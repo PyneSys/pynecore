@@ -563,8 +563,6 @@ def dev(source: Series[float], length: int, _mean: PyneFloat | None = None) -> P
     # below with the exact rolling-sum sma.
     if not length > 0:
         raise _ArgumentNotPositiveError(function='ta.dev', parameter='length', value=length)
-    if length == 1:
-        return 0.0
     length = int(length)
     capacity: Persistent[int] = _SeriesImpl.DEFAULT_MAX_BARS_BACK
     # The loop below reads ``source[length - 1]``; grow the buffer so that index
@@ -1221,8 +1219,6 @@ def linreg(source: Series[float], length: int, offset: int, _series_length: bool
     offset = int(offset)
     if not length > 0:
         raise _ArgumentNotPositiveError(function='ta.linreg', parameter='length', value=length)
-    if length == 1:
-        return source
     if _series_length:
         return _series_linreg(source, length, offset)
 
@@ -1545,9 +1541,6 @@ def median(source: Series[TFI], length: int) -> TFI:
                 if len(heap_low) < len(heap_high):
                     heapq.heappush(heap_low, -heapq.heappop(heap_high))
     prev_length = length
-
-    if length == 1:  # Shortcut
-        return source
 
     # Add new value and balance heaps
     value = source
@@ -2622,8 +2615,6 @@ def rma(source: PyneFloat, length: int) -> PyneFloat:
     if not length > 0:
         raise _ArgumentNotPositiveError(function='ta.rma', parameter='length', value=length)
     length = int(length)
-    if length == 1:  # Shortcut
-        return source
 
     if not (source == source):  # is_na_arg
         return na_float
@@ -3333,9 +3324,6 @@ def wpr(length: int) -> PyneFloat:
     if not length > 0:
         raise _ArgumentNotPositiveError(function='ta.wpr', parameter='length', value=length)
     length = int(length)
-
-    if length == 1:
-        return close
 
     hmax = highest(high, length)
     lmin = lowest(low, length)
