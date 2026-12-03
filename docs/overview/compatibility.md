@@ -35,13 +35,13 @@ with PyneComp, run by PyneCore, and every comparable output is compared with Tra
 >   <!--wild:strategies-->518<!--/wild--> strategies; Pine Script v1: <!--wild:pine_v1-->15<!--/wild-->,
 >   v2: <!--wild:pine_v2-->10<!--/wild-->, v3: <!--wild:pine_v3-->3<!--/wild-->, v4: <!--wild:pine_v4-->331<!--/wild-->, v5: <!--wild:pine_v5-->368<!--/wild-->,
 >   v6: <!--wild:pine_v6-->308<!--/wild-->), all converted and run
-> - **<!--wild:tv_verified-->1,401<!--/wild--> / <!--wild:tv_comparable-->1,401<!--/wild-->** outputs comparable with
->   TradingView verified (<!--wild:plot_outputs-->915<!--/wild--> plot outputs, <!--wild:trade_outputs-->486<!--/wild--> strategy trade
+> - **<!--wild:tv_verified-->1,400<!--/wild--> / <!--wild:tv_comparable-->1,400<!--/wild-->** outputs comparable with
+>   TradingView verified (<!--wild:plot_outputs-->914<!--/wild--> plot outputs, <!--wild:trade_outputs-->486<!--/wild--> strategy trade
 >   lists)
-> - **<!--wild:bars_exact_pct-->99.815<!--/wild-->%** of <!--wild:bars_compared-->140,534,428<!--/wild--> plotted values identical to
+> - **<!--wild:bars_exact_pct-->99.812<!--/wild-->%** of <!--wild:bars_compared-->140,725,403<!--/wild--> plotted values identical to
 >   TradingView to the bit; the largest relative gap anywhere is <!--wild:max_rel-->6.3 × 10⁻¹²<!--/wild--> (about
 >   <!--wild:max_rel_sig_figures-->11<!--/wild--> significant figures)
-> - **<!--wild:strategy_trades-->391,123<!--/wild-->** strategy trades in <!--wild:strategies_compared-->486<!--/wild--> strategies:
+> - **<!--wild:strategy_trades-->391,370<!--/wild-->** strategy trades in <!--wild:strategies_compared-->486<!--/wild--> strategies:
 >   entry and exit timing and trade counts match
 > - Chart: <!--wild:symbol-->BINANCE:BTCUSDT<!--/wild-->, <!--wild:timeframe_min-->30<!--/wild-->-minute bars; per-script results and methodology are
 >   public
@@ -312,11 +312,11 @@ the quirk needs a rule of its own for `time_close()` on that single bar.
 What "matches TradingView" means, measured on the validation corpus (snapshot
 <!--wild:generated_at-->2026-12-03<!--/wild-->):
 
-- **Plotted values**: <!--wild:bars_exact_pct-->99.815<!--/wild-->% of <!--wild:bars_compared-->140,534,428<!--/wild--> values are identical to
-  TradingView to the bit. In <!--wild:scripts_bit_exact-->905<!--/wild--> of the <!--wild:scripts_fidelity_compared-->914<!--/wild--> compared plot
+- **Plotted values**: <!--wild:bars_exact_pct-->99.812<!--/wild-->% of <!--wild:bars_compared-->140,725,403<!--/wild--> values are identical to
+  TradingView to the bit. In <!--wild:scripts_bit_exact-->906<!--/wild--> of the <!--wild:scripts_fidelity_compared-->913<!--/wild--> compared plot
   outputs every single value is bit-identical. The largest relative gap anywhere is
   <!--wild:max_rel-->6.3 × 10⁻¹²<!--/wild--> (about <!--wild:max_rel_sig_figures-->11<!--/wild--> significant figures).
-- **Strategy trades**: <!--wild:strategy_trades-->391,123<!--/wild--> trades in <!--wild:strategies_compared-->486<!--/wild--> strategies;
+- **Strategy trades**: <!--wild:strategy_trades-->391,370<!--/wild--> trades in <!--wild:strategies_compared-->486<!--/wild--> strategies;
   entry and exit timing and trade counts match TradingView in every one of them.
 - **OHLCV data**: the v2 `.ohlcv` format stores int64 millisecond timestamps, float64 open and
   volume, and high/low/close as float32 deltas from the open — promoted to float64 whenever a
