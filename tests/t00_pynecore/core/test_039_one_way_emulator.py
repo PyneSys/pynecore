@@ -3274,6 +3274,34 @@ def __test_consecutive_replay_passes_never_spend_one_net_budget_twice__(tmp_path
     store.close()
 
 
+def __test_an_executed_close_never_holds_a_newer_position_on_a_reused_leg_id__(
+        journal, monkeypatch):
+    """A whole-leg close the venue settled stops holding the leg once the read lag has passed.
+
+    A venue with one position per side reuses the leg id: the close of the
+    whole long executes, the long reopens under the same id at the same
+    size, and no read ever shows the leg shrunk by the old send. Inside the
+    read-lag bound the send still holds the leg back (the read may lag);
+    past it a close of the newer position goes out.
+    """
+    clock = [1_000 * 1_000_000_000]
+    monkeypatch.setattr(one_way_emulator_module, "time_ns", lambda: clock[0])
+    port = _FakePort([_leg("1", "buy", 1.0, open_time=0.0, price=1691.0)])
+    eng = journal.emulator()
+    _run(eng.run_close(_close_env("sell", 1.0), port))
+    assert _dispatched(port) == [("1", 1)]
+    port.executed_by_coid[port.closed[0][3]] = 1
+    port.set_legs([_leg("1", "buy", 1.0, open_time=0.0, price=1662.0)])
+    clock[0] += 5 * 1_000_000_000
+    held = _run(eng.run_close(_close_env("sell", 1.0, pine_id="Other"), port))
+    assert _dispatched(port) == [("1", 1)]
+    assert held.legs == ()
+    clock[0] += int(one_way_emulator_module.SETTLED_CLOSE_READ_LAG_S * 1_000_000_000)
+    freed = _run(eng.run_close(_close_env("sell", 1.0, pine_id="Third"), port))
+    assert _dispatched(port) == [("1", 1), ("1", 1)]
+    assert freed.dispatched_qty == 1.0
+
+
 def __test_a_close_the_venue_settles_as_unexecuted_frees_its_reservation__(journal):
     """A send the venue records as not executed no longer holds exposure back."""
     port = _FakePort([_leg("10", "buy", 3.0, open_time=0.0)])

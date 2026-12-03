@@ -241,6 +241,17 @@ BOOK_INCOMPLETE_GRACE_S = 30.0
 #: still apply a request.
 UNSETTLED_WRITE_WINDOW_S = 30.0
 
+#: Seconds after a close send went out that a leg read may still list what the
+#: venue's record says the send executed (:meth:`OneWayEmulator._reserved_view`).
+#: Past it the read is taken to show the send, and the send stops holding the
+#: leg back: a venue that reuses a leg id (one position per side) can hold a
+#: newer position of the same size under it, which no read ever shows shrunk
+#: by the old send. The value is the engine's external-flatten confirm grace
+#: (:data:`~pynecore.core.broker.sync_engine.EXTERNAL_FLATTEN_CONFIRM_GRACE_S`),
+#: the bound it already gives a venue position change and the fill explaining
+#: it to meet.
+SETTLED_CLOSE_READ_LAG_S = 120.0
+
 #: Pine-unit quantities below this are treated as nothing.
 _QTY_EPS = 1e-9
 
@@ -443,6 +454,7 @@ __all__ = [
     'SoftwareLegTrigger',
     'LegSettleResult',
     'OneWayEmulator',
+    'SETTLED_CLOSE_READ_LAG_S',
     'UNSETTLED_WRITE_WINDOW_S',
 ]
 
@@ -1356,8 +1368,16 @@ class OneWayEmulator:
         volume counts as gone from the leg until the leg shrank by it or
         vanished, or until the venue's record of the send
         (:meth:`PositionPort.close_leg_executed`) settles it, and then only
-        what the send executed and the read does not show yet counts. While
-        the venue cannot answer, the whole send counts.
+        what the send executed and the read does not show yet counts, for at
+        most :data:`SETTLED_CLOSE_READ_LAG_S` after the send. While the venue
+        cannot answer, the whole send counts.
+
+        The read-lag bound matters for a venue that reuses a leg id: a send
+        that closed the whole leg leaves it flat, the next position of the
+        side opens under the same id, and when it has the size the send saw
+        the read never shows the leg shrunk by it. Without the bound the send
+        would hold that newer position back for good, and every close of it
+        would find nothing to close.
 
         The reservations live on the close-leg rows
         (:data:`~pynecore.core.broker.store_helpers.EXTRAS_KEY_CLOSE_LEG_RESERVED`),
@@ -1391,6 +1411,8 @@ class OneWayEmulator:
         if not sends:
             return legs
         quantize = await _read_quantizer(port, symbol)
+        now_ns = time_ns()
+        read_lag_ns = int(SETTLED_CLOSE_READ_LAG_S * 1_000_000_000)
         live_by_id = {leg.leg_id: leg for leg in legs}
         outstanding: dict[str, int] = {}
         # Per leg: (pre_volume, credit) of the sends credited so far and
@@ -1422,7 +1444,8 @@ class OneWayEmulator:
                 raise _translate_port_read_fault(exc) from exc
             owed = held.volume if executed is None else min(int(executed), held.volume)
             left = owed - credit
-            if left <= 0 and executed is not None:
+            if executed is not None and (
+                    left <= 0 or now_ns - held.sent_ns >= read_lag_ns):
                 self._drop_reservation(held, credit, sends)
                 continue
             earlier.append((held.pre_volume, credit))
