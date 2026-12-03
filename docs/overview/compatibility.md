@@ -38,7 +38,7 @@ with PyneComp, run by PyneCore, and every comparable output is compared with Tra
 > - **<!--wild:tv_verified-->1,389<!--/wild--> / <!--wild:tv_comparable-->1,389<!--/wild-->** outputs comparable with
 >   TradingView verified (<!--wild:plot_outputs-->909<!--/wild--> plot outputs, <!--wild:trade_outputs-->480<!--/wild--> strategy trade
 >   lists)
-> - **<!--wild:bars_exact_pct-->99.819<!--/wild-->%** of <!--wild:bars_compared-->138,371,497<!--/wild--> plotted values identical to
+> - **<!--wild:bars_exact_pct-->99.819<!--/wild-->%** of <!--wild:bars_compared-->138,413,922<!--/wild--> plotted values identical to
 >   TradingView to the bit; the largest relative gap anywhere is <!--wild:max_rel-->6.3 × 10⁻¹²<!--/wild--> (about
 >   <!--wild:max_rel_sig_figures-->11<!--/wild--> significant figures)
 > - **<!--wild:strategy_trades-->370,186<!--/wild-->** strategy trades in <!--wild:strategies_compared-->480<!--/wild--> strategies:
@@ -312,8 +312,8 @@ the quirk needs a rule of its own for `time_close()` on that single bar.
 What "matches TradingView" means, measured on the validation corpus (snapshot
 <!--wild:generated_at-->2026-12-03<!--/wild-->):
 
-- **Plotted values**: <!--wild:bars_exact_pct-->99.819<!--/wild-->% of <!--wild:bars_compared-->138,371,497<!--/wild--> values are identical to
-  TradingView to the bit. In <!--wild:scripts_bit_exact-->892<!--/wild--> of the <!--wild:scripts_fidelity_compared-->908<!--/wild--> compared plot
+- **Plotted values**: <!--wild:bars_exact_pct-->99.819<!--/wild-->% of <!--wild:bars_compared-->138,413,922<!--/wild--> values are identical to
+  TradingView to the bit. In <!--wild:scripts_bit_exact-->900<!--/wild--> of the <!--wild:scripts_fidelity_compared-->908<!--/wild--> compared plot
   outputs every single value is bit-identical. The largest relative gap anywhere is
   <!--wild:max_rel-->6.3 × 10⁻¹²<!--/wild--> (about <!--wild:max_rel_sig_figures-->11<!--/wild--> significant figures).
 - **Strategy trades**: <!--wild:strategy_trades-->370,186<!--/wild--> trades in <!--wild:strategies_compared-->480<!--/wild--> strategies;

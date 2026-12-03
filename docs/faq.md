@@ -231,7 +231,7 @@ v3 (<!--wild:pine_v3-->3<!--/wild-->), v4 (<!--wild:pine_v4-->328<!--/wild-->), 
 - All <!--wild:scripts_total-->1,029<!--/wild--> scripts run.
 - All <!--wild:tv_verified-->1,389<!--/wild--> outputs that can be compared with TradingView are verified
   (<!--wild:plot_outputs-->909<!--/wild--> plot outputs and <!--wild:trade_outputs-->480<!--/wild--> strategy trade lists).
-- Of <!--wild:bars_compared-->138,371,497<!--/wild--> plotted values, <!--wild:bars_exact_pct-->99.819<!--/wild-->% are identical to
+- Of <!--wild:bars_compared-->138,413,922<!--/wild--> plotted values, <!--wild:bars_exact_pct-->99.819<!--/wild-->% are identical to
   TradingView to the bit; the rest are within the published band. The largest relative gap
   anywhere is <!--wild:max_rel-->6.3 × 10⁻¹²<!--/wild--> (about <!--wild:max_rel_sig_figures-->11<!--/wild--> significant figures).
 - In all <!--wild:strategies_compared-->480<!--/wild--> strategies with trades, the <!--wild:strategy_trades-->370,186<!--/wild--> trades
