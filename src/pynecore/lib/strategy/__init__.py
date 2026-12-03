@@ -1191,7 +1191,7 @@ class SimPosition(PositionBase):
         'risk_max_intraday_filled_orders', 'risk_max_intraday_filled_orders_alert',
         'risk_max_intraday_loss_value', 'risk_max_intraday_loss_type', 'risk_max_intraday_loss_alert',
         'risk_max_position_size',
-        'risk_cons_loss_days', 'risk_last_trading_day', 'risk_last_day_equity',
+        'risk_cons_loss_days', 'risk_last_trading_day', 'risk_last_day_equity', '_dd_halt_price',
         'risk_intraday_filled_orders', 'risk_intraday_start_equity',
         '_deferred_margin_call', '_mc_stage2', '_mc_ghosts', '_bar_start_size', '_bar_start_equity',
         '_fill_counter', '_last_fill_price', '_partial_close_bar',
@@ -1297,6 +1297,10 @@ class SimPosition(PositionBase):
         self.risk_intraday_start_equity: float = 0.0
         self.risk_halt_trading: bool = False
         self.risk_halt_day: int = -1
+        # Close price of a ``max_drawdown`` halt a strategy fill triggered and the
+        # walk has not carried out yet: the price of the path node that fill's
+        # leg runs to (see :meth:`_check_drawdown_at_fill`).
+        self._dd_halt_price: float | None = None
 
         # Deferred margin call (mc_size==1 and AF@C<0: fire after script runs)
         self._deferred_margin_call: tuple[float, bool] | None = None
@@ -2459,6 +2463,25 @@ class SimPosition(PositionBase):
         """
         Fill an order
 
+        A fill that closes trades is the moment ``strategy.risk.max_drawdown`` is
+        judged (see :meth:`_check_drawdown_at_fill`).
+
+        :param order: The order to fill
+        :param price: The price to fill at, on the bid side of the bar
+        :return: True if the side of the position has changed
+        """
+        if self.risk_max_drawdown_value is None:
+            return self._fill_strategy_order(order, price)
+        closed_before = len(self.new_closed_trades)
+        flipped = self._fill_strategy_order(order, price)
+        if len(self.new_closed_trades) > closed_before:
+            self._check_drawdown_at_fill()
+        return flipped
+
+    def _fill_strategy_order(self, order: Order, price: float) -> bool:
+        """
+        Fill an order of the script, applying the pre-fill risk gates
+
         :param order: The order to fill
         :param price: The price to fill at, on the bid side of the bar
         :return: True if the side of the position has changed
@@ -2634,27 +2657,89 @@ class SimPosition(PositionBase):
             return initial
         return max(initial, float(self.max_realized_equity))
 
-    def _is_max_drawdown_breached(self) -> bool:
+    def _is_max_drawdown_breached(self, equity: float | None = None) -> bool:
         """Sim ``max_drawdown`` breach test: realized-peak reference, mark-to-market drop.
 
         The drawdown is ``realized_peak - mark_to_market_equity`` — the numerator
         includes the open position's floating loss, but the peak is realized-only
-        (see :meth:`_max_drawdown_reference`). Enforcement is gated on close fills
-        in :meth:`_enforce_post_bar_risk`, so this predicate only runs on a bar
-        that booked realized P&L. Measured against TV on ``BINANCE:BTCUSDT`` 30m:
-        a single long carried to a 50% floating drawdown never halts (no close
+        (see :meth:`_max_drawdown_reference`), and it already holds what the fills
+        of this bar realized so far. Enforcement is gated on close fills in
+        :meth:`_check_drawdown_at_fill`. Measured against TV on ``BINANCE:BTCUSDT``
+        30m: a single long carried to a 50% floating drawdown never halts (no close
         order), while the same position force-closes the instant any reducing
         order fills while the drop is past the threshold.
+
+        :param equity: Mark-to-market equity to test; defaults to the current
+            equity. A fill passes the equity marked at its own price.
         """
         if self.risk_max_drawdown_value is None:
             return False
-        peak = self._max_drawdown_reference()
+        peak = max(self._max_drawdown_reference(),
+                   float(lib._script.initial_capital) + self.netprofit)
         if self.risk_max_drawdown_type == percent_of_equity:
             threshold = peak * self.risk_max_drawdown_value * 0.01
         else:
             threshold = float(self.risk_max_drawdown_value)
-        drawdown = peak - float(self.equity)
+        drawdown = peak - float(self.equity if equity is None else equity)
         return drawdown >= threshold > 0.0
+
+    def _equity_at(self, price: float) -> float:
+        """Equity with the open position marked at ``price``.
+
+        :param price: Price to mark the open position to.
+        :return: Initial capital plus net profit plus the open profit at ``price``.
+        """
+        if not self.open_trades:
+            return lib._script.initial_capital + self.netprofit
+        # Account-currency value of a 1.0-point move on 1 contract — same
+        # identity latch the margin-call checkpoint uses.
+        pv = (syminfo.pointvalue if _conv_identity_script is lib._script
+              else _account_point_value())
+        open_profit = (price - self.avg_price) * abs(self.size) * pv
+        if self.sign < 0:
+            open_profit = -open_profit
+        return lib._script.initial_capital + self.netprofit + open_profit
+
+    def _check_drawdown_at_fill(self) -> None:
+        """Judge ``strategy.risk.max_drawdown`` at a strategy fill that closed trades.
+
+        MEASURED on TradingView (CAPITALCOM:EURUSD 60m, 2026-12-03 probes, a 50000
+        unit long, no commission): the rule is judged the moment a closing fill
+        books, with the equity marked at that FILL price, and the forced close is a
+        market order that executes at the next node of the bar's assumed path — the
+        node the fill's leg runs to:
+
+        - A 2500-unit limit exit at 1.11805 on the low -> high leg of a bar
+          (O 1.11711, L 1.11705, H 1.11901, C 1.11868) fired a 50 cash limit on a
+          55.00 drop and closed the rest at the high 1.11901. Marked at the high
+          (9.40) or at the close (25.08) the drop would not have fired it.
+        - A 2500-unit limit exit at 1.10149 on an open -> high leg did not fire on
+          its 40.00 drop, though the bar close marked the account 55.20 down.
+        - A limit exit filling at 1.08878 on an open -> high leg closed the rest
+          at the high 1.08915, neither at its own price nor at the open or close.
+        - A market close filling at the bar open closes the rest at the open (wild
+          `RSI-VWAP Indicator %`, BINANCE:BTCUSDT 30m, 2025-11-19 04:00).
+
+        The halt itself is carried out by :meth:`_apply_drawdown_halt`, at the
+        node the walk reaches next.
+        """
+        if self.risk_halt_trading or self._dd_halt_price is not None:
+            return
+        if not self._is_max_drawdown_breached(self._equity_at(self._last_fill_price)):
+            return
+        self._dd_halt_price = self.c if self._spread_at_close else self._path_price(self._walk_node)
+
+    def _apply_drawdown_halt(self) -> bool:
+        """Carry out the ``max_drawdown`` halt a fill triggered, at its node's price.
+
+        :return: True when a halt was carried out.
+        """
+        price = self._dd_halt_price
+        if price is None:
+            return False
+        self._dd_halt_price = None
+        self._trigger_risk_halt("Max drawdown reached", price)
+        return True
 
     def _trigger_risk_halt(self, reason: str, price: float, *,
                            until_day_end: bool = False) -> None:
@@ -2733,25 +2818,23 @@ class SimPosition(PositionBase):
         """Run the post-bar ``strategy.risk.*`` checks that depend on bar-end P&L.
 
         ``max_intraday_filled_orders`` is enforced inline in :meth:`fill_order`
-        because it is fill-count driven; the rules below need the finalised
-        bar P&L (``max_drawdown``) or daily realised equity
-        (``max_intraday_loss``, ``max_cons_loss_days``) and therefore run after
-        :meth:`_finalize_bar_pnl`. The first triggered rule wins — subsequent
+        because it is fill-count driven, and ``max_drawdown`` is judged at the
+        closing fills (:meth:`_check_drawdown_at_fill`); a drawdown halt still
+        pending here is carried out first. The rules below need daily realised
+        equity (``max_intraday_loss``, ``max_cons_loss_days``) and therefore run
+        after :meth:`_finalize_bar_pnl`. The first triggered rule wins — subsequent
         checks are skipped, since a halt closes all positions and clears
         pending orders.
         """
         if self.risk_halt_trading:
             return
+        # ``max_drawdown`` is judged at the fills themselves (see
+        # ``_check_drawdown_at_fill``); a halt one of them triggered is carried out
+        # by the walk, this only catches a pass that has no walk after the fill.
+        if self._apply_drawdown_halt():
+            return
         # Use the bar-close price for the synthetic close — the bar is over.
         price, h, l = self.c, self.h, self.l
-        # ``max_drawdown`` is evaluated only on a bar that booked realized P&L
-        # (a close/reduce fill). TV never halts on open-position paper drawdown
-        # alone: a long carried to a 50% floating drawdown with no closing order
-        # keeps riding, and force-closes the instant a reducing order fills while
-        # past the threshold — see ``_is_max_drawdown_breached``.
-        if self.new_closed_trades and self._is_max_drawdown_breached():
-            self._trigger_risk_halt("Max drawdown reached", price)
-            return
         if self._is_max_intraday_loss_breached():
             self._trigger_risk_halt("Max intraday loss reached", price, until_day_end=True)
             return
@@ -4996,6 +5079,8 @@ class SimPosition(PositionBase):
             self._process_at_bar_open(ohlc)
             # A ``calc_on_every_history_tick`` pass walks its own leg again
             self._process_limit_stop_orders(ohlc, first_leg=cursor if cursor > 1 else 1)
+        # A halt a fill on the closing leg triggered closes at the close
+        self._apply_drawdown_halt()
         self._cancel_unaffordable_entries()
         self._finalize_bar_pnl()
         if (self.risk_max_drawdown_value is not None
@@ -5560,6 +5645,11 @@ class SimPosition(PositionBase):
         # TV fires at the adverse extreme (verified against a TV export where
         # a partial 'Margin call' at the high preceded the trailing exit
         # filling near the low of the same bar).
+        # A closing fill at the open (or at the node a re-execution stands on) that
+        # triggered a ``max_drawdown`` halt closes the rest right there, before
+        # anything further along the path can fill.
+        if self._apply_drawdown_halt():
+            return
         trail_close_leg: list[Order] = []
         # Trailing legs still waiting for their entry cannot be walked here: a
         # tick-based one has no ``trail_price`` to be indexed at yet, and an
@@ -5629,6 +5719,9 @@ class SimPosition(PositionBase):
                                activated=activated)
                 if coof and self._fill_counter != fills:
                     last_leg = 1
+            # A ``max_drawdown`` halt a fill of this leg triggered closes at the high
+            if self._apply_drawdown_halt():
+                return
 
             mc_deferred = self.sign < 0 and self._check_margin_call(self.h, for_short=True)
             if not mc_deferred:
@@ -5674,6 +5767,8 @@ class SimPosition(PositionBase):
                                    activated=activated)
                     if coof and self._fill_counter != fills:
                         last_leg = 2
+                if self._apply_drawdown_halt():
+                    return
 
                 if self.sign > 0:
                     self._check_margin_call(self.l, for_short=False, can_defer=False)
@@ -5723,6 +5818,9 @@ class SimPosition(PositionBase):
                                activated=activated)
                 if coof and self._fill_counter != fills:
                     last_leg = 1
+            # A ``max_drawdown`` halt a fill of this leg triggered closes at the low
+            if self._apply_drawdown_halt():
+                return
 
             mc_deferred = self.sign > 0 and self._check_margin_call(self.l, for_short=False)
             if not mc_deferred:
@@ -5761,6 +5859,8 @@ class SimPosition(PositionBase):
                                    activated=activated)
                     if coof and self._fill_counter != fills:
                         last_leg = 2
+                if self._apply_drawdown_halt():
+                    return
 
                 if self.sign < 0:
                     self._check_margin_call(self.h, for_short=True, can_defer=False)
@@ -6110,6 +6210,9 @@ class SimPosition(PositionBase):
                 if trigger2 is not None:
                     seen.add(oid)
                     _apply_fill(order, trigger2)
+            # A closing fill of this pass that triggered ``max_drawdown`` closes
+            # the rest at the close
+            self._apply_drawdown_halt()
         finally:
             self._spread_at_close = False
 
@@ -6269,6 +6372,8 @@ class SimPosition(PositionBase):
             self._set_bar_spread(sub_bar.ask)
             ohlc = self.h - self.o < self.o - self.l
             self._process_limit_stop_orders(ohlc)
+        # A halt a fill on the last sub-bar's closing leg triggered closes at its close
+        self._apply_drawdown_halt()
 
         # Phase 3: P&L update using aggregated bar values
         self.h = int(aggregated.high / mintick + 0.5) * minmove / pricescale
