@@ -23,12 +23,12 @@ Pyne uses Python syntax and defines bar-by-bar execution, series history, and
 persistent state. PyneCore implements those language rules in Python and provides
 a Pine Script-compatible calculation and strategy library.
 
-PyneCore is validated against TradingView on <!--wild:scripts_total-->1,035<!--/wild--> published
+PyneCore is validated against TradingView on <!--wild:scripts_total-->1,045<!--/wild--> published
 TradingView scripts (Pine Script v1–v6, converted to Pyne code with [PyneComp](https://pynesys.io/compiler)):
-all <!--wild:tv_verified-->1,400<!--/wild--> comparable outputs match,
-<!--wild:bars_exact_pct-->99.812<!--/wild-->% of
-<!--wild:bars_compared_millions-->141<!--/wild--> million plotted values are bit-identical, and
-<!--wild:strategy_trades-->391,370<!--/wild--> strategy trades match TradingView's timing
+all <!--wild:tv_verified-->1,415<!--/wild--> comparable outputs match,
+<!--wild:bars_exact_pct-->99.814<!--/wild-->% of
+<!--wild:bars_compared_millions-->142<!--/wild--> million plotted values are bit-identical, and
+<!--wild:strategy_trades-->397,175<!--/wild--> strategy trades match TradingView's timing
 (snapshot <!--wild:generated_at-->2026-12-03<!--/wild-->, [Pyne in the
 Wild](https://wild.pynesys.io/)). See [Compatibility](./compatibility.md) for details.
 
@@ -46,7 +46,7 @@ Trading strategies and technical indicators are usually implemented in one of tw
 PyneCore was built with several ambitious goals in mind:
 
 - **Results that match TradingView**: Indicator values and strategy trades match TradingView,
-  measured on a public corpus of <!--wild:scripts_total-->1,035<!--/wild--> published TradingView scripts
+  measured on a public corpus of <!--wild:scripts_total-->1,045<!--/wild--> published TradingView scripts
 - **Zero mandatory dependencies**: The core system operates without external libraries, ensuring portability and reliability
 - **Maximum performance**: Designed from the ground up for speed and efficiency
 - **Clean, well-documented code**: The source code prioritizes readability and proper documentation
@@ -150,8 +150,8 @@ Learn more about the NA system in the [Core Concepts](./core-concepts.md#5-na-no
 - **Extensible**: Leverage Python's vast ecosystem alongside PyneCore's capabilities
 - **Open Source**: Core functionality is open source and free to use (Apache 2.0 license)
 - **Modern**: Type hints, error handling, and comprehensive documentation (always improving)
-- **Precise**: All <!--wild:tv_verified-->1,400<!--/wild--> comparable outputs of <!--wild:scripts_total-->1,035<!--/wild--> published TradingView scripts
-  match TradingView; <!--wild:bars_exact_pct-->99.812<!--/wild-->% of <!--wild:bars_compared_millions-->141<!--/wild--> million plotted values are
+- **Precise**: All <!--wild:tv_verified-->1,415<!--/wild--> comparable outputs of <!--wild:scripts_total-->1,045<!--/wild--> published TradingView scripts
+  match TradingView; <!--wild:bars_exact_pct-->99.814<!--/wild-->% of <!--wild:bars_compared_millions-->142<!--/wild--> million plotted values are
   bit-identical, and the largest relative gap anywhere is <!--wild:max_rel-->6.3 × 10⁻¹²<!--/wild-->
 
 ## Who Is PyneCore For?
