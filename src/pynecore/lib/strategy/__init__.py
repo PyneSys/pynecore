@@ -5088,6 +5088,7 @@ class SimPosition(PositionBase):
         # it is carried over to the market loop instead of being re-derived there.
         gap_triggers: dict[_MarketOrderKey, Literal['stop', 'limit']] = {}
         gap_batch: list[Order] = []
+        gap_places: dict[int, tuple[float, int]] = {}
         # Everything already in the dict was queued on an EARLIER bar; the scan
         # below appends this bar's gap batch behind it (see the arming point in
         # the market loop).
@@ -5124,15 +5125,26 @@ class SimPosition(PositionBase):
                         continue
 
                 gap_triggers[_market_order_key(order)] = gap_trigger
+                # The triggered leg's level is set: the gap check just read it.
+                level = (order.stop if gap_trigger == 'stop' else order.limit) or 0.0
+                gap_places[id(order)] = (
+                    level, self.orderbook.orders_at_price.get(level, []).index(order))
                 gap_batch.append(order)
 
         # The batch fills entries first, exits after -- MEASURED on TradingView
         # (BINANCE:BTCUSDT 30m, 12/12 events): a stop entry that reverses the
         # position closes the old one whatever the two levels are, above the exit
-        # stop or below it, and whichever of the two the script placed first. The
-        # sort is stable, so the order book's own price walk still orders each
-        # group internally.
-        gap_batch.sort(key=lambda o: o.order_type == _order_type_close)
+        # stop or below it, and whichever of the two the script placed first.
+        # Inside each group the book walk orders the batch, each order at the
+        # level the gap TRIGGERED and in its place in that level's queue. The scan
+        # meets a two-level exit at whichever of its levels comes first, so that
+        # alone would rank it by its other leg: MEASURED on TradingView
+        # (BINANCE:BTCUSDT 240, 2022-05-26 16:00, SSL Hybrid + QQE Strategy) three
+        # short exits gapping through one shared stop fill in that stop's queue
+        # order, each closing its own entry under FIFO, although their limits lie
+        # in the reverse order.
+        gap_batch.sort(key=lambda o: (o.order_type == _order_type_close,
+                                      gap_places[id(o)]))
         for order in gap_batch:
             # Convert to market order
             order.is_market_order = True
