@@ -1,20 +1,16 @@
 """
 @pyne
 
-``ta.highest`` / ``ta.lowest`` / ``ta.highestbars`` / ``ta.lowestbars`` run on two
-machines, chosen by the qualifier of ``length``.
+``ta.highest`` / ``ta.lowest`` / ``ta.highestbars`` / ``ta.lowestbars`` keep a window of
+the non-na values their CALLS received, one entry per chart bar.
 
-MEASURED on TradingView (BINANCE:BTCUSDT 30m, probes ``qual`` and ``late``, 30657
-bars, every value matched; the reference here is their first 450 bars):
-
-- a const / input / simple length runs the ``length + 1`` ring addressed by the chart
-  bar. A never-written slot holds 0.0, so a call skipping most bars returns 0.0 while
-  its window still reaches one (``c_lo_g2``); the rescan stops at a slot an na call
-  wrote (``c_hna``); a site whose first call is na still takes its length, so the
-  next call does not rescan as a growth from 0 (``lo_na5``);
-- a ``series`` length forward-fills the bars a conditional call skips (``s_*``
-  columns), even when its value never changes: ``ser8`` is 8 on every bar, but it
-  reads ``bar_index``, so it is series.
+MEASURED on TradingView (BINANCE:BTCUSDT 1D from bar 0, 2026-12-03; the reference here is
+its first 450 bars): the window is the last ``length`` entries of the call site, whether
+``length`` is const, input or series. A bar that skips the call adds nothing
+(``c_lo_g1``, ``c_lo_g2``, ``*_alt``), an na call adds nothing and answers the window it
+already has (``c_hna``, ``lo_na5``), and the bars form counts chart bars back to the
+newest entry holding the extreme (``c_hb_alt``, ``lob_late``). Before ``bar_index``
+reaches ``length - 1`` the result is na.
 """
 from pynecore.lib import script, ta, high, low, bar_index, na, plot
 
@@ -74,7 +70,7 @@ def main():
 
 # noinspection PyShadowingNames
 def __test_window_extreme_machines__(csv_reader, runner, dict_comparator, log):
-    """ Ring refinements and the series machine, bit-exact """
+    """ The call-window machine, bit-exact """
     with csv_reader('window_extreme_machines.csv', subdir="data") as cr:
         for candle, plot in runner(cr).run_iter():
             dict_comparator(plot, candle.extra_fields, abs_tol=0.0, rel_tol=0.0)

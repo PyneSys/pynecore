@@ -721,96 +721,76 @@ _SERIES_WINDOW_HISTORY = 100_000
 # The IDE findings here are ``@pyne`` transform artifacts: ``Persistent`` writes
 # look unused because they are read on the NEXT call.
 # noinspection PyUnusedLocal
-def _series_window_extreme(source: float, length: int, is_max: bool, _bars: bool, _tuple: bool,
-                           _check_eq: bool) -> PyneFloat:
+def _series_window_extreme(source: float, length: int, is_max: bool, _bars: bool,
+                           _tuple: bool) -> PyneFloat:
     """
-    The ``ta.highest`` / ``ta.lowest`` machine for a ``series`` length.
+    The machine behind ``ta.highest`` / ``ta.lowest`` / ``ta.highestbars`` / ``ta.lowestbars``.
 
-    MEASURED LAW (BINANCE:BTCUSDT 30m, probes over 30657 bars, every value matched):
-    TradingView sizes the ``length + 1`` ring of ``highest``/``lowest`` only when the
-    length is known before the first bar -- a const, input or simple value. A
-    ``series`` length takes the generic series path instead: one slot per chart
-    bar, a bar that skips the call FORWARD-FILLS the value of the last call, and the
-    whole history stays readable, so a length growing from 10 to 10000 on bar 25000
-    answers over the true 10000 bars. The qualifier is the switch, not the value: a
-    series length that is 8 on every bar still forward-fills. An na input resets the
-    window exactly like the ring machine does.
+    MEASURED LAW (TradingView, BINANCE:BTCUSDT 30m and 1D, probes of 2026-12-03; every
+    value of every probe column matched): each call site keeps the history of the
+    non-na values its calls received, ONE entry per chart bar. A later call on the same
+    bar (a loop) rewrites that bar's entry; an na call writes nothing and answers the
+    window it already has. The window is the last ``length`` entries, whatever the
+    qualifier of ``length`` (const, input or series) and however the length moves;
+    the bars form is the chart-bar distance to the NEWEST entry holding the extreme.
+    Before ``bar_index`` reaches ``length - 1`` the result is na; from there on a
+    window with fewer than ``length`` entries answers over the entries it has.
+
+    TradingView changed this: references fetched before 2026-12 follow a
+    ``length + 1`` ring addressed by the chart bar (stale slots, 0.0 in never-written
+    ones, an na call resetting the window) and pick the OLDEST of equal extremes.
 
     :param source: The value of this call
     :param length: The window length
     :param is_max: True for ``highest``, False for ``lowest``
     :param _bars: Return the bar offset of the extreme instead of its value
     :param _tuple: Return ``(value, offset)``
-    :param _check_eq: Keep the NEWEST of equal extremes (pivot detection)
     :return: The extreme, its offset, or both
     """
     bi = int(bar_index)
-    history: Persistent[list[float]] = []
-    first_bar: Persistent[int] = 0
-    last_bar: Persistent[int] = -1
-    reset_bar: Persistent[int] = -1
+    values: Persistent[list[float]] = []
+    bars: Persistent[list[int]] = []
     kept: Persistent[float] = na_float
-    kept_bar: Persistent[int] = -1
+    kept_pos: Persistent[int] = -1
     prev_length: Persistent[int] = 0
 
-    if last_bar < 0:
-        first_bar = bi
-        history.append(source)
-    elif bi > last_bar:
-        carried = history[-1]
-        for _ in builtins.range(bi - last_bar - 1):
-            history.append(carried)
-        history.append(source)
-        if len(history) > 2 * _SERIES_WINDOW_HISTORY:
-            dropped = len(history) - _SERIES_WINDOW_HISTORY
-            del history[:dropped]
-            first_bar += dropped
-    else:
-        # Another call on the same bar (a loop) rewrites the bar's slot
-        history[-1] = source
-    last_bar = bi
+    if source == source:
+        last = len(bars) - 1
+        if last >= 0 and bars[last] == bi:
+            # Another call on the same bar (a loop) rewrites the bar's entry
+            values[last] = source
+            kept_pos = -1
+        else:
+            values.append(source)
+            bars.append(bi)
+            if len(values) > 2 * _SERIES_WINDOW_HISTORY:
+                dropped = len(values) - _SERIES_WINDOW_HISTORY
+                del values[:dropped]
+                del bars[:dropped]
+                kept_pos -= dropped
+            # Equal extremes: the newest one is kept
+            if kept_pos >= 0 and (source >= kept if is_max else source <= kept):
+                kept = source
+                kept_pos = len(values) - 1
 
-    if not (source == source):
-        reset_bar = bi
+    count = len(values)
+    oldest = count - length if count > length else 0
+    if kept_pos < oldest or length > prev_length:
         kept = na_float
-        kept_bar = -1
-        if bi < length - 1:
-            return na_float if not _tuple else (na_float, na_float)  # type: ignore[return-value]
-        if _bars:
-            return 0.0
-        if _tuple:
-            return na_float, 0.0  # type: ignore[return-value]
-        return na_float
-
-    if (not (kept == kept) or (source > kept if is_max else source < kept)
-            or (_check_eq and kept == source)):
-        kept = source
-        kept_bar = bi
-
-    oldest = bi - length + 1
-    if oldest <= reset_bar:
-        oldest = reset_bar + 1
-    if oldest < first_bar:
-        oldest = first_bar
-    grown = length > prev_length
-    prev_length = length
-    if kept_bar < oldest or grown:
-        kept = source
-        kept_bar = bi
-        for b in builtins.range(bi - 1, oldest - 1, -1):
-            s = history[b - first_bar]
-            if s > kept if is_max else s < kept:
+        kept_pos = -1
+        for j in builtins.range(count - 1, oldest - 1, -1):
+            s = values[j]
+            if kept_pos < 0 or (s > kept if is_max else s < kept):
                 kept = s
-                kept_bar = b
-            elif not _check_eq and s == kept:
-                kept_bar = b
+                kept_pos = j
+    prev_length = length
 
-    if bi < length - 1:
+    if bi < length - 1 or kept_pos < 0:
         return na_float if not _tuple else (na_float, na_float)  # type: ignore[return-value]
     if _bars:
-        return float(kept_bar - bi)
+        return float(bars[kept_pos] - bi)
     if _tuple:
-        return kept, float(kept_bar - bi)  # type: ignore[return-value]
+        return kept, float(bars[kept_pos] - bi)  # type: ignore[return-value]
     return kept
 
 
@@ -826,11 +806,8 @@ def highest(source: Series[float], length: int, _bars: bool = False, _tuple: boo
     :param _bars: If true, return the number of bars since the highest value, internal use only
     :param _tuple: If true, return a tuple of the highest value and the number of bars since the highest value,
                    internal use only
-    :param _check_eq: If true, check for equality too, internal use only
-    :param _series_length: True when ``length`` is a ``series`` value (passed by the
-                           type pass from its qualifier), which selects ``_series_window_extreme``;
-                           False or None (the entry of an instance created with no vector,
-                           e.g. through a cross-module call) runs the ring
+    :param _check_eq: Unused: every call keeps the newest of equal extremes
+    :param _series_length: Unused: the qualifier of ``length`` selects no machine
     :return: The highest value of the source series
     """
     # An int-typed Pine value can still carry a fraction (``int / int``); the
@@ -838,136 +815,7 @@ def highest(source: Series[float], length: int, _bars: bool = False, _tuple: boo
     length = int(length)
     if not length > 0:
         raise _ArgumentNotPositiveError(function='ta.highest', parameter='length', value=length)
-    if _series_length:
-        return _series_window_extreme(source, length, True, _bars, _tuple, _check_eq)
-    # The bar clock addresses the ring: a Python int inside the machine
-    bi = int(bar_index)
-    capacity: Persistent[int] = 0
-    window: Persistent[list[float]] = []
-    # MEASURED LAW — every CALL SITE owns a window buffer of ``length + 1`` slots
-    # addressed by the CHART BAR (``bi % capacity``) and written only on the
-    # bars the call actually runs. A bar that skips the call leaves its slot holding
-    # what was written a whole capacity earlier, and the extreme is then taken over
-    # that stale value; a bar that calls it many times rewrites one slot. Probed on
-    # the wild-corpus script "Twin Range Filter Algo", whose ``ta.lowest(low, 10)``
-    # sits behind a position-state ``if``: over 28827 bars (BINANCE:BTCUSDT 30m)
-    # this addressing reproduces every value TradingView returns, while reading the
-    # source's own bar history misses 872 of them. This is the machine of a length
-    # known before the first bar (const, input, simple); a ``series`` length runs
-    # ``_series_window_extreme`` instead. A slot no call has written yet holds 0.0,
-    # not na: a ``ta.lowest(low, 6)`` called on 5 bars out of every 37 returns 0.0
-    # on the calls whose window still reaches such a slot (probe ``qual``,
-    # BINANCE:BTCUSDT 30m). The buffer only grows, and a growth remaps each slot
-    # onto the bar it was written on so a stale value keeps its age. The resize
-    # runs before this bar's write, so every slot still holds a bar BEFORE ``bi``
-    # -- the one sharing ``bi``'s slot is ``bi - capacity``.
-    if length >= capacity:
-        new_capacity = length + 1
-        new_window: list[float] = [0.0] * new_capacity
-        for j in builtins.range(capacity):
-            b = bi - 1 - ((bi - 1 - j) % capacity)
-            new_window[b % new_capacity] = window[j]
-        window = new_window
-        capacity = new_capacity
-
-    last_max: Persistent[float] = na_float
-    last_max_index: Persistent[int] = 0
-    last_bar: Persistent[int] = -1
-    avail: Persistent[int] = 0
-    prev_length: Persistent[int] = 0
-
-    # The kept extreme ages in BARS, not in calls. A conditionally called window only
-    # takes a stale slot into account when its rescan fires, so both halves of the
-    # measurement have to hold together: with the bar-aged index over a ``length + 1``
-    # ring, ``ta.lowest(low, 40)`` inside the else branch of the wild-corpus script
-    # "Leledc levels (IS)" reproduces TradingView on all 28302 bars it runs on, while
-    # call-aging misses 257 of them. The same law binds the opposite case — a window
-    # read from inside a ``for`` loop, called many times on ONE bar (probe
-    # ``hiloop_probe``, BINANCE:BTCUSDT 30m): the age advances once per bar no matter
-    # how many calls land on it, and each call merely rewrites the newest ring slot.
-    # Aging per call instead misses 5991 of 143815 returned values there.
-    # ``avail`` moves with the same bar clock: it counts how many older slots the
-    # window may trust — everything before the last na reset is out of bounds.
-    gap = bi - last_bar
-    if last_bar >= 0 and gap > 0:
-        last_max_index += gap
-        avail += gap
-        # Bounded by the RING, not by the current length: slots the ring still holds
-        # stay trustworthy across a dip in a varying length, so the rescan below can
-        # reach the whole window the very bar the length grows back. With a fixed
-        # length ``capacity - 1`` IS ``length``, so nothing else moves.
-        if avail > capacity - 1:
-            avail = capacity - 1
-    last_bar = bi
-    window[bi % capacity] = source
-
-    # A na input RESETS the machine: the window and the kept extreme are forgotten,
-    # and the next non-na call starts a fresh window (probes ``hina_probe`` and
-    # ``hina2_probe``, BINANCE:BTCUSDT 30m, 28775 bars: the reset model matches
-    # TradingView on every bar for loop AND straight-line sites, while skipping na
-    # or keeping the window diverges from the first na on). The value form returns
-    # na on the na bar; the bars form returns 0 (measured, subject to the same
-    # warmup gate as any other bar). The na call still takes its length: a site
-    # whose first call is na must not read the next call as a growth from 0 and
-    # rescan the never-written slots (probe ``late``, BINANCE:BTCUSDT 30m).
-    if not (source == source):
-        last_max = na_float
-        last_max_index = 0
-        avail = 0
-        prev_length = length
-        if bi < length - 1:
-            return na_float if not _tuple else (na_float, na_float)  # type: ignore[return-value]
-        if _bars:
-            return 0.0
-        if _tuple:
-            return na_float, 0.0  # type: ignore[return-value]
-        return na_float
-
-    if last_max < source or not (last_max == last_max) or (_check_eq and last_max == source):
-        last_max = source
-        last_max_index = 0
-
-    # MEASURED LAW — a GROWING length re-reads the whole window. The kept extreme
-    # only expires on age, so a value evicted while the length was short would stay
-    # forgotten once the length reaches back over it again; TradingView returns it.
-    # Probed on the wild script "Ichimoku Kinko hyo" (BINANCE:BTCUSDT 30m), whose
-    # adaptive Senkou length dips to 50 and climbs back: rescanning on every growth
-    # reproduces all 29075 bars of both its ``ta.highest`` and ``ta.lowest``, 24 and
-    # 154 of which the age-only rescan missed. A SHRINKING length needs nothing --
-    # an extreme still inside the smaller window is the extreme of that subset too.
-    grown = length > prev_length
-    prev_length = length
-    if last_max_index >= length or grown:
-        last_max = source
-        last_max_index = 0
-        for i in builtins.range(1, length if avail >= length else avail + 1):
-            s = window[(bi - i) % capacity]
-            # MEASURED LAW — the rescan stops at the slot an na call wrote: that is
-            # where the reset started the window. A skipped bar can leave that slot
-            # INSIDE the bar-counted reach, and walking past it reads values from
-            # before the reset (probe ``qual``, BINANCE:BTCUSDT 30m: a
-            # ``ta.highest(na-or-high, 7)`` called on two bars of every three matches
-            # TradingView on all 20438 calls this way, 818 differ without the stop).
-            if not (s == s):
-                break
-            if s > last_max:
-                last_max = s
-                last_max_index = i
-            elif not _check_eq and s == last_max:
-                # For normal highest: update index for equal values
-                last_max_index = i
-            # For pivot detection (_check_eq=True): don't update index for equal values
-
-    max_index = last_max_index
-
-    if bi < length - 1:
-        return na_float if not _tuple else (na_float, na_float)  # type: ignore[return-value]
-
-    if _bars:
-        return float(-max_index)
-    if _tuple:
-        return last_max, float(-max_index)  # type: ignore[return-value]
-    return last_max
+    return _series_window_extreme(source, length, True, _bars, _tuple)
 
 
 @overload
@@ -975,15 +823,10 @@ def highest(length: int, _series_length: bool | None = False) -> PyneFloat:
     return highest(high, length, _series_length=_series_length)
 
 
-# The kept extreme advances once per CALL on TradingView — a loop iteration
-# that writes a lower value into the newest slot still reads the higher
-# extreme an earlier iteration of the same bar established, while the index
-# ages once per bar (probe ``hiloop_probe``, BINANCE:BTCUSDT 30m: this
-# machine with no same-bar rollback reproduces all 143815 loop-read values
-# bit-exactly; a bar-start rollback misses 43746 of them). The flag shields
-# it from the shared loop site's rollback; the layouts are reached through
-# the dispatcher's registered implementations, because the dispatcher itself
-# carries no layout.
+# A loop iteration rewrites the bar's entry of the window (see
+# ``_series_window_extreme``), so the machine runs per call: the flag shields it from
+# the shared loop site's rollback. The layouts are reached through the dispatcher's
+# registered implementations, because the dispatcher itself carries no layout.
 for _impl in getattr(highest, '__pyne_impls__'):
     getattr(_impl.func, '__pyne_layout__')['per_call'] = True
 
@@ -995,8 +838,7 @@ def highestbars(source: Series[float], length: int, _series_length: bool | None 
 
     :param source: The source series
     :param length: The length of the highest value
-    :param _series_length: True when ``length`` is a ``series`` value, False or None for the
-                           ring, internal use only
+    :param _series_length: Unused: the qualifier of ``length`` selects no machine
     :return: The number of bars since the highest value of the source series
     """
     # The bars form of ``highest`` yields the offset, an int; the annotation
@@ -1275,11 +1117,8 @@ def lowest(source: Series[float], length: int,
     :param _bars: If true, return the number of bars since the lowest value, internal use only
     :param _tuple: If true, return a tuple of the lowest value and the number of bars since the lowest value,
                    Internal use only
-    :param _check_eq: If true, check for equality too, internal use only
-    :param _series_length: True when ``length`` is a ``series`` value (passed by the
-                           type pass from its qualifier), which selects ``_series_window_extreme``;
-                           False or None (the entry of an instance created with no vector,
-                           e.g. through a cross-module call) runs the ring
+    :param _check_eq: Unused: every call keeps the newest of equal extremes
+    :param _series_length: Unused: the qualifier of ``length`` selects no machine
     :return: The lowest value of the source series
     """
     # An int-typed Pine value can still carry a fraction (``int / int``); the
@@ -1287,95 +1126,7 @@ def lowest(source: Series[float], length: int,
     length = int(length)
     if not length > 0:
         raise _ArgumentNotPositiveError(function='ta.lowest', parameter='length', value=length)
-    if _series_length:
-        return _series_window_extreme(source, length, False, _bars, _tuple, _check_eq)
-    # The bar clock addresses the ring: a Python int inside the machine
-    bi = int(bar_index)
-    capacity: Persistent[int] = 0
-    window: Persistent[list[float]] = []
-    # See ``highest`` for the measured window law: a per-call-site buffer of
-    # ``length + 1`` slots addressed by the chart bar, written only when the call
-    # runs, so a skipped bar serves the value from one capacity back.
-    if length >= capacity:
-        new_capacity = length + 1
-        new_window: list[float] = [0.0] * new_capacity
-        for j in builtins.range(capacity):
-            b = bi - 1 - ((bi - 1 - j) % capacity)
-            new_window[b % new_capacity] = window[j]
-        window = new_window
-        capacity = new_capacity
-
-    last_min: Persistent[float] = na_float
-    last_min_index: Persistent[int] = 0
-    last_bar: Persistent[int] = -1
-    avail: Persistent[int] = 0
-    prev_length: Persistent[int] = 0
-
-    # The kept extreme ages in BARS, not in calls: a bar that skips the call still
-    # moves the window on, and a bar that calls it many times moves it only once, so
-    # the rescan that lets a stale slot in fires on the same bar TradingView fires it
-    # (see ``highest``). ``avail`` bounds the rescan to the slots since the last na
-    # reset, on the same bar clock.
-    gap = bi - last_bar
-    if last_bar >= 0 and gap > 0:
-        last_min_index += gap
-        avail += gap
-        # See ``highest``: the ring's own reach bounds this, so a length that grows
-        # back after a dip answers over the whole window immediately.
-        if avail > capacity - 1:
-            avail = capacity - 1
-    last_bar = bi
-    window[bi % capacity] = source
-
-    # A na input resets the machine — window forgotten, next non-na call starts
-    # fresh (see ``highest`` for the measured law).
-    if not (source == source):
-        last_min = na_float
-        last_min_index = 0
-        avail = 0
-        prev_length = length
-        if bi < length - 1:
-            return na_float if not _tuple else (na_float, na_float)  # type: ignore[return-value]
-        if _bars:
-            return 0.0
-        if _tuple:
-            return na_float, 0.0  # type: ignore[return-value]
-        return na_float
-
-    if last_min > source or not (last_min == last_min) or (_check_eq and last_min == source):
-        last_min = source
-        last_min_index = 0
-
-    # See ``highest``: a growing length re-reads the whole window, a shrinking one
-    # keeps its extreme.
-    grown = length > prev_length
-    prev_length = length
-    if last_min_index >= length or grown:
-        last_min = source
-        last_min_index = 0
-        for i in builtins.range(1, length if avail >= length else avail + 1):
-            s = window[(bi - i) % capacity]
-            # See ``highest``: the rescan stops at the slot an na call wrote
-            if not (s == s):
-                break
-            if s < last_min:
-                last_min = s
-                last_min_index = i
-            elif not _check_eq and s == last_min:
-                # For normal lowest: update index for equal values
-                last_min_index = i
-            # For pivot detection (_check_eq=True): don't update index for equal values
-
-    min_index = last_min_index
-
-    if bi < length - 1:
-        return na_float if not _tuple else (na_float, na_float)  # type: ignore[return-value]
-
-    if _bars:
-        return float(-min_index)
-    if _tuple:
-        return last_min, float(-min_index)  # type: ignore[return-value]
-    return last_min
+    return _series_window_extreme(source, length, False, _bars, _tuple)
 
 
 @overload
@@ -1383,7 +1134,7 @@ def lowest(length: int, _series_length: bool | None = False) -> PyneFloat:
     return lowest(low, length, _series_length=_series_length)
 
 
-# Per-call machine like ``highest`` (same measured law, opposite extreme).
+# Per-call machine like ``highest`` (the same machine, opposite extreme).
 for _impl in getattr(lowest, '__pyne_impls__'):
     getattr(_impl.func, '__pyne_layout__')['per_call'] = True
 
@@ -1395,8 +1146,7 @@ def lowestbars(source: Series[float], length: int, _series_length: bool | None =
 
     :param source: The source series
     :param length: The length of the lowest value
-    :param _series_length: True when ``length`` is a ``series`` value, False or None for the
-                           ring, internal use only
+    :param _series_length: Unused: the qualifier of ``length`` selects no machine
     :return: The number of bars since the lowest value of the source series
     """
     return cast(PyneInt, lowest(source, length, _bars=True, _series_length=_series_length))

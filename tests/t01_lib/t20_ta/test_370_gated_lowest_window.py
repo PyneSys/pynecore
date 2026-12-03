@@ -1,20 +1,18 @@
 """
 @pyne
 
-A gated ``ta.lowest`` serves the stale slot of its own per-call-site window.
+A gated ``ta.lowest`` answers over the values of its own last calls, not the last bars.
 
-MEASURED on TradingView (wild-corpus script "Twin Range Filter Algo",
-BINANCE:BTCUSDT 30m, 28827 bars): a ``ta.lowest(low, 10)`` sitting inside a
-position-state ``if`` does NOT return the lowest of the last 10 chart bars. Every
-call site owns a window buffer of ``length + 1`` slots addressed by the CHART BAR
-(``bar_index % (length + 1)``) and written only on the bars the call runs, so a
-skipped bar leaves its slot holding the value written a whole capacity earlier and
-the extreme is taken over that stale value. Reading the source's own bar history
-instead misses 872 of those 28827 values; with this addressing all of them match.
+MEASURED on TradingView (BINANCE:BTCUSDT 30m and 1D, 2026-12-03): every call site keeps
+the values its calls received, one entry per chart bar, and the window is the last
+``length`` of them. A bar that skips the call adds nothing, so after a gap longer than
+the window the first calls still see the values from before it -- values a plain
+``length``-bar window could never return. (References fetched before 2026-12 follow
+TradingView's earlier ``length + 1`` ring addressed by the chart bar instead, the law
+the wild-corpus script "Twin Range Filter Algo" was measured on.)
 
-The synthetic feed here reproduces the same shape: the call is skipped for a run of
-bars longer than the window, and the first calls after the gap must serve values
-from before it -- values a plain 10-bar window could never return.
+The synthetic feed here has that shape: the call is skipped for a run of bars longer
+than the window, and the first calls after the gap must serve values from before it.
 """
 from pynecore.lib import script, ta, bar_index, low
 
@@ -26,7 +24,6 @@ __test_helper_LOWS = [100.0 - bar for bar in range(12)] + [200.0 + bar for bar i
 SKIPPED = (12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23)  # a literal, so main() stays Edge code
 
 LENGTH = 4
-__test_helper_CAPACITY = LENGTH + 1
 
 
 @script.indicator(title="Gated lowest")
@@ -49,24 +46,22 @@ def __test_helper_rows():
 
 def __test_helper_expected_gated() -> list[float]:
     """The measured machine, spelled out independently of the implementation."""
-    window = [float("nan")] * __test_helper_CAPACITY
+    calls: list[float] = []
     out: list[float] = []
     for bar, lo in enumerate(__test_helper_LOWS):
         if bar in SKIPPED:
             out.append(-1.0)
             continue
-        window[bar % __test_helper_CAPACITY] = lo
+        calls.append(lo)
         if bar < LENGTH - 1:
             out.append(float("nan"))
             continue
-        # ``avail`` counts bars since the site's first call, capped at the window
-        seen = min(bar + 1, LENGTH)
-        out.append(min(window[(bar - i) % __test_helper_CAPACITY] for i in range(seen)))
+        out.append(min(calls[-LENGTH:]))
     return out
 
 
-def __test_gated_lowest_reads_its_own_stale_window__(runner):
-    """ After the gap the window still holds the pre-gap lows, one capacity apart """
+def __test_gated_lowest_reads_its_last_calls__(runner):
+    """ After the gap the window still holds the lows of the last calls before it """
     expected = __test_helper_expected_gated()
     for bar, (_candle, plot) in enumerate(runner(iter(__test_helper_rows())).run_iter()):
         value = plot["gated"]
@@ -78,7 +73,7 @@ def __test_gated_lowest_reads_its_own_stale_window__(runner):
 
 
 def __test_gap_serves_values_no_plain_window_could__(runner):
-    """ The stale slots are the whole point: the ungated call never sees them """
+    """ The pre-gap calls are the whole point: the ungated call never sees them """
     differed = 0
     for bar, (_candle, plot) in enumerate(runner(iter(__test_helper_rows())).run_iter()):
         if bar in SKIPPED:
@@ -86,7 +81,7 @@ def __test_gap_serves_values_no_plain_window_could__(runner):
         gated, free = plot["gated"], plot["free"]
         if gated == gated and free == free and gated != free:
             differed += 1
-            assert gated < free, f"bar {bar}: a stale slot can only be lower here"
+            assert gated < free, f"bar {bar}: a pre-gap low can only be lower here"
     assert differed >= LENGTH - 1, f"the gap must colour at least the next window ({differed})"
 
 
