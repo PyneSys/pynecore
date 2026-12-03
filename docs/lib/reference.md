@@ -106,10 +106,10 @@ can also be used, keeping code readability and personal preferences in mind.
 ## Pine Script Compatibility
 
 The PyneCore library implements the Pine Script API while leveraging Python's strengths. PyneCore is validated against
-TradingView on <!--wild:scripts_total-->1,065<!--/wild--> published TradingView scripts (Pine Script v1–v6, converted to
-Pyne code with [PyneComp](https://pynesys.io/compiler)): all <!--wild:tv_verified-->1,442<!--/wild--> comparable outputs
-match, <!--wild:bars_exact_pct-->99.817<!--/wild-->% of <!--wild:bars_compared_millions-->144<!--/wild--> million
-plotted values are bit-identical, and <!--wild:strategy_trades-->409,790<!--/wild--> strategy trades match
+TradingView on <!--wild:scripts_total-->1,075<!--/wild--> published TradingView scripts (Pine Script v1–v6, converted to
+Pyne code with [PyneComp](https://pynesys.io/compiler)): all <!--wild:tv_verified-->1,453<!--/wild--> comparable outputs
+match, <!--wild:bars_exact_pct-->99.819<!--/wild-->% of <!--wild:bars_compared_millions-->146<!--/wild--> million
+plotted values are bit-identical, and <!--wild:strategy_trades-->412,954<!--/wild--> strategy trades match
 TradingView's timing (snapshot <!--wild:generated_at-->2026-12-04<!--/wild-->, [Pyne in the
 Wild](https://wild.pynesys.io/)). See [Compatibility](/docs/overview/compatibility/) for details.
 
