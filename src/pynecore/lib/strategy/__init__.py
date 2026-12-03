@@ -1179,7 +1179,7 @@ class SimPosition(PositionBase):
         'entry_orders', 'exit_orders', 'market_orders', 'orderbook',
         'open_trades', 'closed_trades', 'new_closed_trades',
         'closed_trades_count', '_closed_trade_stats', 'wintrades', 'eventrades', 'losstrades',
-        'size', 'sign', 'avg_price', 'cum_profit',
+        'size', 'sign', 'avg_price',
         'min_equity', 'max_realized_equity',
         'drawdown_summ', 'runup_summ', 'max_drawdown', 'max_drawdown_percent',
         'max_runup', 'max_runup_percent',
@@ -1260,7 +1260,6 @@ class SimPosition(PositionBase):
         self.size: float = 0.0
         self.sign: float = 0.0
         self.avg_price: PyneFloat = na_float
-        self.cum_profit: PyneFloat = 0.0
         self.min_equity: PyneFloat = float("inf")
         self.max_realized_equity: PyneFloat = -float("inf")
         self.drawdown_summ: float = 0.0
@@ -2186,6 +2185,16 @@ class SimPosition(PositionBase):
                             self.losstrades += 1
                             self.grossloss -= closed_trade.profit
                             self.sum_loss_profit_ratio += profit_ratio
+                        # TV's trade list reports the ledger netprofit at the exit
+                        # instant as the cumulative profit, so the entry commission of
+                        # every trade still open at that moment is in it, while an
+                        # entry this same fill opens afterwards (a reversal) is not.
+                        # Measured on the wild (IK) Grid Script (pyramiding 14, 0.1%
+                        # commission, currency USD on BINANCE:DOGEUSDT 30m): after every
+                        # one of its 68 closes, TV's cumulative equals the closed-profit
+                        # sum minus the converted entry commission of each trade still
+                        # open, back to the plain sum whenever the position is flat.
+                        closed_trade.cum_profit = self.netprofit
 
                     # Average entry price
                     self._recalc_avg_price()
@@ -2285,6 +2294,8 @@ class SimPosition(PositionBase):
                             self.losstrades += 1
                             self.grossloss -= trade.profit
                             self.sum_loss_profit_ratio += profit_ratio
+                        # The ledger netprofit at the exit instant, as in the fill loop.
+                        trade.cum_profit = self.netprofit
 
             self.new_closed_trades.extend(new_closed_trades)
             for closed_trade in new_closed_trades:
@@ -4387,8 +4398,6 @@ class SimPosition(PositionBase):
 
         initial_capital = lib._script.initial_capital
         for closed_trade in self.new_closed_trades[prev_count:]:
-            self.cum_profit += closed_trade.profit
-            closed_trade.cum_profit = self.cum_profit
             try:
                 closed_trade.cum_profit_percent = (
                                                           closed_trade.cum_profit / initial_capital) * 100.0
@@ -5920,16 +5929,14 @@ class SimPosition(PositionBase):
         :meth:`_enforce_post_bar_risk` — otherwise a synthetic close
         emitted by a risk-rule halt would be appended to
         ``new_closed_trades`` after this loop has finished, ship out with
-        default ``cum_profit`` / ``cum_max_drawdown`` / ``cum_max_runup``
-        / ``cum_profit_percent`` values, and never be revisited.
+        default ``cum_max_drawdown`` / ``cum_max_runup`` / ``cum_profit_percent``
+        values, and never be revisited. (``cum_profit`` itself is set at the
+        fill, see :meth:`_fill_order`.)
         """
         if not self.new_closed_trades:
             return
         initial_capital = lib._script.initial_capital
         for closed_trade in self.new_closed_trades:
-            # Incrementally add each trade's profit to cumulative total
-            self.cum_profit += closed_trade.profit
-            closed_trade.cum_profit = self.cum_profit
             closed_trade.cum_max_drawdown = self.max_drawdown
             closed_trade.cum_max_runup = self.max_runup
 
@@ -5964,7 +5971,7 @@ class SimPosition(PositionBase):
         triggering order so `_fill_order` can attach the right exit comment.
 
         Bookkeeping note: `_finalize_bar_pnl()` already ran in `process_orders()` for the
-        same bar. Re-running it here would double-count `cum_profit` for already-settled
+        same bar. Re-running it here would re-roll the cumulative stats of already-settled
         `new_closed_trades`. Instead, we only settle cumulative stats for trades that
         close DURING this pass (`_settle_close_pass_trades`). For positions opened right
         at the close, the bar has no remaining H/L range — their per-trade `profit` /
@@ -6115,7 +6122,7 @@ class SimPosition(PositionBase):
         """
         Apply cumulative bookkeeping for trades that closed during `process_orders_at_close`.
 
-        Mirrors the per-closed-trade cum_profit update tail of `_finalize_bar_pnl()`,
+        Mirrors the per-closed-trade cumulative-stats tail of `_finalize_bar_pnl()`,
         but only for new_closed_trades appended after the close pass started — the
         earlier entries were already settled when `process_orders()` ran for this same
         bar. Position-level max_drawdown / max_runup is intentionally NOT re-rolled
@@ -6125,8 +6132,6 @@ class SimPosition(PositionBase):
         """
         initial_capital = lib._script.initial_capital
         for closed_trade in self.new_closed_trades[closed_before:]:
-            self.cum_profit += closed_trade.profit
-            closed_trade.cum_profit = self.cum_profit
             closed_trade.cum_max_drawdown = self.max_drawdown
             closed_trade.cum_max_runup = self.max_runup
             try:
