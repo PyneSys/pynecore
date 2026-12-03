@@ -32,7 +32,7 @@ from ..core.pine_compare import EPSILON as _EPSILON
 # is a runner internal, like ``_time`` or ``_script``.
 # noinspection PyProtectedMember
 from pynecore.lib import (open, high, low, close, volume, hl2, hlc3, bar_index, array, session,
-                          max_bars_back, math as lib_math, _last_close)
+                          timeframe, max_bars_back, math as lib_math, _last_close)
 
 TFIB = TypeVar('TFIB', float, int, bool)
 TFI = TypeVar('TFI', float, int)
@@ -2938,10 +2938,19 @@ def vwap(source: Series[float] | None = None, anchor: bool | None = None,
     had_anchor: Persistent[bool] = False
 
     if anchor is None:
-        anchor = session.isfirstbar
+        # The default anchor is ``timeframe.change("1D")`` (Pine reference). MEASURED on
+        # TradingView (BINANCE:BTCUSDT 240 and its "60" context, 2026-12-03): it holds on
+        # the very first bar, also when that bar is not a session open, and on the first
+        # bar of a trading day whose opening bars are missing (2018-02-09 08:00, after an
+        # exchange outage). ``session.isfirstbar`` keeps a chart of a day or longer
+        # resetting on every bar, where ``timeframe.change("1D")`` never fires.
+        new_day = timeframe.change("1D")
+        reset = new_day or session.isfirstbar or int(bar_index) == 0
+    else:
+        reset = anchor
 
     # Reset calculations if anchor condition is met
-    if anchor is not None and anchor:
+    if reset:
         sum_vol = volume
         sum_pv = src * volume
         sum_ppv = 0.0
