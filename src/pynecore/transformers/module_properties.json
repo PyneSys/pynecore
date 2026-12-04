@@ -3305,6 +3305,9 @@
     "swma": {
       "type": "variable"
     },
+    "timeframe": {
+      "type": "variable"
+    },
     "tr": {
       "type": "property"
     },
