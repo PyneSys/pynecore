@@ -3625,6 +3625,7 @@ class ScriptRunner:
                             and (not plain_ltf)
                             and (not is_same_symbol)
                             and sec_state.lookahead is Lookahead.ON
+                            and not ALLOW_LOOKAHEAD
                     )
                     # OHLCV source and syminfo were resolved above; prepare the
                     # context (or mark it as no-process when the symbol was

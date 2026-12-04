@@ -789,6 +789,16 @@ def _get_confirmed_time(state: SecurityState, chart_time: int,
                 state.session_opening_hours)
         return resampler.get_bar_time(chart_time, state.tz)
 
+    if (ALLOW_LOOKAHEAD and state.lookahead is Lookahead.ON
+            and state.resampler is not None and state.bar_opens):
+        # ``PYNE_ALLOW_LOOKAHEAD`` only, cross-symbol HTF (no aggregator): the
+        # period containing the chart bar is the context's last FEED bar opening
+        # at or before it — its own series is its feed's bars (#100). A chart bar
+        # outside the context's session (a 24/7 chart on an exchange symbol)
+        # therefore reads the last session's bar, as TradingView does.
+        idx = bisect_right(state.bar_opens, chart_time) - 1
+        return state.bar_opens[idx] if idx >= 0 else state.last_confirmed
+
     asof = chart_asof(state, chart_time, next_chart_time, round_tick)
 
     opens = state.bar_opens
@@ -1785,6 +1795,7 @@ def create_chart_protocol(
                 and not state.same_timeframe
                 and state.htf_aggregator is None
                 and state.lookahead is Lookahead.ON
+                and not ALLOW_LOOKAHEAD
             )
         if deferred_resolve_fn is not None and symbol is not None:
             deferred_resolve_fn(sec_id, symbol, timeframe)
@@ -5037,8 +5048,9 @@ def setup_security_states(
                     # chart bar inside an open HTF period — backtest never
                     # silently exposes a value live could not produce, and
                     # the ``close[1]`` idiom keeps working at the period
-                    # boundary.
-                    na_on_developing = True
+                    # boundary. ``PYNE_ALLOW_LOOKAHEAD`` reads the containing
+                    # period's complete feed bar instead (``_get_confirmed_time``).
+                    na_on_developing = not ALLOW_LOOKAHEAD
 
         state = SecurityState(
             sec_id=sec_id,
