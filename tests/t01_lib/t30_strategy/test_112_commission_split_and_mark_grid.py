@@ -125,7 +125,7 @@ def __test_closing_leg_is_priced_over_the_whole_order__(script_path, module_key)
     """A 1000-lot close inside a 15000-lot order pays its fifteenth, not its own rounding."""
     plots = _run(script_path, module_key)
 
-    assert plots[4]["comm2"] == 0.0014491699496999993, plots[4]["comm2"]
+    assert plots[4]["comm2"] == 0.000724584975 + 0.0007245849747, plots[4]["comm2"]
 
 
 # noinspection PyShadowingNames

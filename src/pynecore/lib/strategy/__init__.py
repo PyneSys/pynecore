@@ -2083,10 +2083,13 @@ class SimPosition(PositionBase):
                     closed_trade = copy(trade)
 
                     size_ratio = 1 + size / closed_trade.size
+                    # The closed part takes its share of the entry fee on the cash
+                    # grid, and the open remainder keeps the decimal difference (see
+                    # _commission_share).
+                    closed_trade.commission = _commission_share(
+                        trade.commission, abs(size), abs(trade.size))
+                    trade.commission = _cash_sub(trade.commission, closed_trade.commission)
                     if closed_trade.size != -size:
-                        # Modify commission
-                        trade.commission *= size_ratio
-                        closed_trade.commission *= (1 - size_ratio)
                         # Modify drawdown and runup
                         trade.max_drawdown *= size_ratio
                         trade.max_runup *= size_ratio
@@ -2489,10 +2492,18 @@ class SimPosition(PositionBase):
 
         # If position has just closed
         if not self.open_trades:
-            # Reset position variables
+            # Reset position variables. ``open_commission`` is NOT one of them:
+            # TradingView never clears that accumulator, so what the share
+            # roundings of the closed trades left in it (see _commission_share)
+            # stays in the published grossloss and netprofit for the rest of the
+            # run. Measured on the wild "Acrypto - Weighted Strategy"
+            # (currency=USD on BINANCE:BTCUSDT 30m, 666 trades): with the
+            # accumulator kept, grossprofit, grossloss and netprofit reproduce on
+            # 33679 of 33679 bars; cleared here, grossloss runs 3e-11 short from
+            # the 2025-10-21 close on, and folded into grossloss first, 965 bars
+            # land one ULP off (the sum rounds differently on near-ties).
             self.avg_price = na_float
             self.openprofit = 0.0
-            self.open_commission = 0.0
             self._entry_book.clear()
 
             # Cancel all exit orders when position is closed (TradingView behavior)
@@ -6656,26 +6667,33 @@ def _book_commission(booking: list, qty: float, price: float,
     booking[2].append(qty)
     qty_total = booking[3] or float(booking[0])
     if is_percent:
-        # The account-currency conversion happens on the PRICE, as a plain
-        # double multiply, and the cash rounding lands on the double of the
-        # decimal price*pct product (CommProbe5, currency.USD on
-        # BINANCE:BTCUSDT: 2829/2829 reversal + 2830/2830 single orders
-        # reproduce both per-trade commission fields bit-exactly). Rate-level
-        # decimal fx placements fail on the exact repr ties the float price
-        # conversion breaks the other way (4 orders in the probe corpus).
-        # Without conversion the raw double rate is the measured law, so the
-        # extra rounding is skipped.
+        # The account-currency conversion happens on the PRICE, and a converted
+        # rate is plain double arithmetic: ``price * fx * (pct / 100)``, rounded
+        # to the cash grid. Measured on the wild "Acrypto - Weighted Strategy"
+        # (currency=USD on BINANCE:BTCUSDT 30m): the commission each of its 686
+        # order bars takes out of TV's plotted netprofit is this law on 686 of
+        # 686. Its 2026-08-01 20:00 order pins the doubles: 62529.82 * 0.999 *
+        # 0.00075 is the exact decimal tie 46.850467635, the double chain lands
+        # on 46.850467635 and rounds half-up to 46.85046764, while a decimal
+        # product over the converted price's repr (62467.290179999996) falls
+        # under the tie and books 1e-10 less. Decimal placements of the rate
+        # (over the price, or over price and fx) miss one or two orders, and
+        # ``price * fx * pct / 100`` misses four.
+        # Without conversion the rate is the double of the exact decimal
+        # price*pct product and takes no rounding of its own (CommProbe1/3/4).
         # The caller sampled pv on this bar, but a non-converting run takes the
         # identity latch in _account_point_value and never refreshes _conv_safe --
         # in a process running several scripts that global can still hold the rate
         # another, converting script sampled. The latch itself is the authority:
         # when it holds this script, this run does not convert and fx IS 1.0.
         fx = 1.0 if _conv_identity_script is lib._script else _conv_safe
-        base = price * fx if fx != 1.0 else price
-        try:
-            rate = float(Decimal(repr(base)) * Decimal(repr(commission_value)) * _DEC_CENT)
-        except _InvalidOperation:
-            raise _decimal_error('_book_commission', _WHY_INFINITY_TIMES_ZERO) from None
+        if fx != 1.0:
+            rate = price * fx * (commission_value / 100.0)
+        else:
+            try:
+                rate = float(Decimal(repr(price)) * Decimal(repr(commission_value)) * _DEC_CENT)
+            except _InvalidOperation:
+                raise _decimal_error('_book_commission', _WHY_INFINITY_TIMES_ZERO) from None
         pointvalue = syminfo.pointvalue
         if pointvalue != 1.0:
             rate *= pointvalue
@@ -6761,20 +6779,68 @@ def _apply_booking(booking: list, total: float, qty_total: float) -> float:
         # order distinguishes the two).
         total_dec = Decimal(repr(total))
         legs_dec, qty_dec = _split_lots(booking[2], qty_total)
-        target = 0.0
+        target_dec = Decimal(0)
         for leg_dec in legs_dec:
             try:
                 share = _SPLIT_CTX.multiply(total_dec, leg_dec)
             except _InvalidOperation:
                 raise _decimal_error('_apply_booking', _WHY_INFINITY_TIMES_ZERO) from None
             try:
-                target += float(_CASH_CTX.divide(share, qty_dec))
+                target_dec += _CASH_CTX.divide(share, qty_dec)
             except (_DivisionByZero, _InvalidOperation):
                 raise _decimal_error('_apply_booking', _WHY_DIVISION_BY_ZERO if qty_dec.is_zero()
                                      else _WHY_SPECIAL) from None
-    amount = target - booking[1]
+        target = float(target_dec)
+    # The increment is a decimal difference: a double one leaves dirt past the
+    # cash grid (0.7487854999000001) that the next share rounding trips over.
+    amount = _cash_sub(target, booking[1])
     booking[1] = target
     return amount
+
+
+def _cash_sub(amount: float, part: float) -> float:
+    """
+    Subtract one booked cash amount from another in exact decimal arithmetic.
+
+    :param amount: The amount to take from
+    :param part: The amount to take
+    :return: The decimal difference as a double
+    """
+    if not (math.isfinite(amount) and math.isfinite(part)):
+        return amount - part
+    return float(Decimal(repr(amount)) - Decimal(repr(part)))
+
+
+def _commission_share(entry_fee: float, qty: float, qty_total: float) -> float:
+    """
+    The part of an open trade's entry commission that a close realizes.
+
+    :param entry_fee: The entry commission the open trade still carries
+    :param qty: The absolute quantity being closed
+    :param qty_total: The absolute quantity of the open trade before the close
+    :return: The closed part's share, on the cash grid
+    """
+    # TV rounds the entry fee a closed trade reports to the cash grid, half-up,
+    # over the exact lot counts, and the open remainder keeps the DECIMAL
+    # difference. A remainder can therefore carry an eleventh digit, which its
+    # own close rounds again; the rounding error is never handed to another
+    # trade and stays in ``open_commission``. Measured on the wild "Acrypto -
+    # Weighted Strategy" (currency=USD on BINANCE:BTCUSDT 30m, partial
+    # take-profits): its 2025-01-17 15:00 take-profit moves exactly
+    # 0.1020872538 out of the published grossloss where the plain proportion
+    # is 0.10208725384629, and on 2026-03-04 a remainder of 0.42822377985
+    # closes as 0.4282237799. With these shares TV's plotted grossprofit
+    # reproduces on 33679 of 33679 bars; a double proportion matches 13744.
+    legs_dec, qty_dec = _split_lots([qty], qty_total)
+    try:
+        share = _SPLIT_CTX.multiply(Decimal(repr(entry_fee)), legs_dec[0])
+    except _InvalidOperation:
+        raise _decimal_error('_commission_share', _WHY_INFINITY_TIMES_ZERO) from None
+    try:
+        return float(_CASH_CTX.divide(share, qty_dec))
+    except (_DivisionByZero, _InvalidOperation):
+        raise _decimal_error('_commission_share', _WHY_DIVISION_BY_ZERO if qty_dec.is_zero()
+                             else _WHY_SPECIAL) from None
 
 
 def _tick_snap(price: float) -> float:
