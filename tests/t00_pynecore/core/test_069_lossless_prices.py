@@ -109,6 +109,30 @@ def __test_gridless_v2_open_one_ulp_above_its_high_is_snapped__(tmp_path: Path):
     assert stored.close == 39.75123
 
 
+def __test_gridless_v2_keeps_an_exact_price_one_ulp_off_its_tick__(tmp_path: Path):
+    """An exact price and a zero delta on it read back bit for bit, even one ulp off a tick.
+
+    A request.security field export of a spread (``ECONOMICS:TWM2*FX_IDC:TWDUSD``, tick
+    0.01) is the raw f64 product, ``1389102265079.9998`` against the grid point
+    ``1389102265080.0``, and TradingView sums exactly that inside the study. Snapping it
+    within f64 dust put Global M2 1-2 ulp off TradingView on 92 of 3396 bars.
+    """
+    price = 1389102265079.9998
+    path = tmp_path / "spread.ohlcv"
+    with OHLCVWriter(path, "1D", truncate=True) as writer:
+        writer.write(_candle(price))
+        writer.write(OHLCV(timestamp=1735776000000, open=price, high=1389102265100.0,
+                           low=1389102265000.0, close=1389102265050.0, volume=1000.0))
+    _write_sibling_toml(path, "0.01", 100)
+
+    with OHLCVReader(path) as reader:
+        flat, bar = list(reader)
+    assert (flat.open, flat.high, flat.low, flat.close) == (price, price, price, price)
+    assert bar.open == price
+    assert (bar.high, bar.low, bar.close) == (1389102265100.0, 1389102265000.0,
+                                              1389102265050.0)
+
+
 def __test_gridless_v2_ask_is_cleaned_with_its_bid__(tmp_path: Path):
     """An ask follows the clean-up of its bid field, so a zero spread stays zero.
 

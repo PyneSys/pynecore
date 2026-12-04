@@ -696,15 +696,21 @@ def _stored_price_noise(price: float, base_price: float, base_noise: float,
     :param base_noise: The base's own storage noise, which a delta inherits.
     :param storage: The price's storage mode (``_PRICE_EXACT``, ``_PRICE_DELTA`` or
         ``_PRICE_LOSSY``).
-    :return: The error bound: f64 dust for an exact price, plus the f32 noise of the
-        delta and of its base for a delta, unbounded for any other lossy price.
+    :return: The error bound: zero for an exact price and for a zero delta, which reads
+        back as its base bit for bit (beyond the base's own noise); f64 dust plus the
+        f32 noise of the delta and of its base for any other delta; unbounded for any
+        other lossy price.
     """
     if storage == _PRICE_LOSSY:
         return math.inf
-    noise = abs(price) * _F64_SNAP_REL
-    if storage == _PRICE_DELTA:
-        noise += base_noise + abs(price - base_price) * _F32_SNAP_REL
-    return noise
+    # An exact price is the feed's value, however close to a tick it sits: a spread or
+    # converted series is the raw f64 product (``1389102265079.9998`` on a 0.01 tick),
+    # and TradingView's own request.security reads that, not the grid point
+    if storage == _PRICE_EXACT:
+        return 0.0
+    if price == base_price:
+        return base_noise
+    return base_noise + abs(price) * _F64_SNAP_REL + abs(price - base_price) * _F32_SNAP_REL
 
 
 def _restore_stored_price(price: float, noise: float, tick_decimals: int | None) -> float:
@@ -712,9 +718,9 @@ def _restore_stored_price(price: float, noise: float, tick_decimals: int | None)
 
     :func:`restore_f32_price` truncates a value that kept its precision, so it is
     accepted only within the error the price's storage really adds (see
-    :func:`_stored_price_noise`): a feed open one ulp above its own high snaps to the
-    high, while a real digit beyond the noise, like a split-adjusted ``70.90875`` low
-    stored as a zero delta on its open, is kept.
+    :func:`_stored_price_noise`): f32 delta noise is cleaned, while a real digit beyond
+    the noise, like a split-adjusted ``70.90875`` low stored as a zero delta on its
+    open, is kept.
 
     :param price: Price as the concrete reader decoded it.
     :param noise: The price's storage error bound.
@@ -3548,12 +3554,23 @@ class OHLCVReader:
                         ask.low, low, low_noise, ask_low_storage), decimals),
                     _restore_stored_price(ask.close, _stored_price_noise(
                         ask.close, close, close_noise, ask_close_storage), decimals))
-            candle = candle._replace(
-                open=_restore_stored_price(open_price, open_noise, decimals),
-                high=_restore_stored_price(high, high_noise, decimals),
-                low=_restore_stored_price(low, low_noise, decimals),
-                close=_restore_stored_price(close, close_noise, decimals),
-                ask=ask)
+            prices = [_restore_stored_price(open_price, open_noise, decimals),
+                      _restore_stored_price(high, high_noise, decimals),
+                      _restore_stored_price(low, low_noise, decimals),
+                      _restore_stored_price(close, close_noise, decimals)]
+            if (prices[1] < max(prices[0], prices[3])
+                    or prices[2] > min(prices[0], prices[3])):
+                # A feed can answer the four prices one f64 ulp apart (USDTRY@30: an
+                # exact open 39.796440000000004 over a delta high cleaned to 39.79644).
+                # Left as stored, such an exact price reads back outside its own bar,
+                # so only then is it cleaned within f64 dust, as on a grid
+                for index, storage in enumerate(self._price_storage):
+                    if storage == _PRICE_EXACT:
+                        price = (open_price, high, low, close)[index]
+                        prices[index] = _restore_stored_price(
+                            price, abs(price) * _F64_SNAP_REL, decimals)
+            candle = candle._replace(open=prices[0], high=prices[1], low=prices[2],
+                                     close=prices[3], ask=ask)
         if self._clean_volume:
             candle = candle._replace(volume=restore_f32_volume(candle.volume))
         return candle
