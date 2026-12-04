@@ -104,6 +104,62 @@ def main():
     log.info("alias bail-out OK")
 
 
+def __test_pine_method_clones__(log):
+    """A Pine method is instantiated per call site like any function: the
+    ``method`` marker returns the function itself, so the clone keeps it.
+
+    Measured on TradingView (Wild "Daily Weekly Monthly Yearly Opens"): a
+    ``method request(string tf) => request.security(..., tf, ...)`` called for
+    1D, 1W, 1M and 12M serves four contexts; a shared one served the first
+    timeframe's values four times (29% of the bars).
+    """
+    source = """
+def main():
+    @method
+    def request(tf):
+        return lib.request.security(lib.syminfo.tickerid, tf, lib.open)
+    @pine_method.method
+    def request_ltf(tf):
+        return lib.request.security_lower_tf(lib.syminfo.tickerid, tf, lib.open)
+    a = request("1D")
+    b = request("1W")
+    c = request_ltf("1")
+    d = request_ltf("5")
+"""
+    result = _transform(source)
+    assert result.count('def request(') == 1
+    assert result.count('def request__pyne_inst') == 1
+    assert result.count('def request_ltf(') == 1
+    assert result.count('def request_ltf__pyne_inst') == 1
+    assert result.count('@method') == 2
+    assert result.count('@pine_method.method') == 2
+    assert "b = request__pyne_inst" in result
+    assert "d = request_ltf__pyne_inst" in result
+    log.info("Pine method instantiation OK")
+
+
+def __test_other_decorator_bails__(log):
+    """Any other decorator keeps the shared context: the name holds the
+    decorator's return value, which a clone of the def would not be."""
+    source = """
+def main():
+    @functools.cache
+    def f(tf):
+        return lib.request.security(lib.syminfo.tickerid, tf, lib.close)
+    @method
+    @functools.cache
+    def g(tf):
+        return lib.request.security(lib.syminfo.tickerid, tf, lib.close)
+    a = f("5")
+    b = f("15")
+    c = g("5")
+    d = g("15")
+"""
+    result = _transform(source)
+    assert '__pyne_inst' not in result
+    log.info("other decorator bail-out OK")
+
+
 def __test_security_lower_tf_clones_too__(log):
     """``request.security_lower_tf`` marks a function security-bearing the
     same way as plain ``request.security``."""

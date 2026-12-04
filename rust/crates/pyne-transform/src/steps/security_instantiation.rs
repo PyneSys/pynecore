@@ -7,8 +7,8 @@
 //! further call site of a bearer gets a deep copy of it, inserted after the
 //! original, until no bearer with more than one call site is left; then every
 //! bearer with a single call site gets that site's static arguments pinned at the
-//! top of its body. Recursive, decorated, shadowed and otherwise referenced
-//! functions are left alone, as in the Python step.
+//! top of its body. Recursive, decorated (other than the Pine `method` marker),
+//! shadowed and otherwise referenced functions are left alone, as in the Python step.
 
 use std::collections::{HashMap, HashSet};
 
@@ -60,6 +60,20 @@ fn function_name(ast: &Ast, function: NodeId) -> &str {
     match ast.kind(function) {
         Kind::FunctionDef { name, .. } | Kind::AsyncFunctionDef { name, .. } => name,
         _ => unreachable!(),
+    }
+}
+
+/// Whether a decorator is the Pine `method` marker (`method`, `pine_method.method`):
+/// it only tags the function and returns it, so a clone carries the same tag and a
+/// Pine method is instantiated like any function (`_is_method_marker`).
+fn is_method_marker(ast: &Ast, decorator: NodeId) -> bool {
+    match ast.kind(decorator) {
+        Kind::Name { id, .. } => id == "method",
+        Kind::Attribute { value, attr, .. } => {
+            attr == "method"
+                && matches!(ast.kind(*value), Kind::Name { id, .. } if id == "pine_method")
+        }
+        _ => false,
     }
 }
 
@@ -310,7 +324,9 @@ fn candidates(ast: &Ast, module: NodeId) -> Vec<Candidate> {
         }
         let decorated = match ast.kind(info.node) {
             Kind::FunctionDef { decorator_list, .. }
-            | Kind::AsyncFunctionDef { decorator_list, .. } => !decorator_list.is_empty(),
+            | Kind::AsyncFunctionDef { decorator_list, .. } => {
+                !decorator_list.iter().all(|&decorator| is_method_marker(ast, decorator))
+            }
             _ => unreachable!(),
         };
         if decorated {

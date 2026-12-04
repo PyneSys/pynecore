@@ -23,6 +23,7 @@ Bail-outs — the affected function keeps the legacy shared-context behavior:
 
 - recursive functions (any name-level call-graph cycle),
 - decorated functions (the runtime value is the decorator's return value),
+  except the Pine ``method`` marker, which returns the function itself,
 - functions whose name is referenced outside a direct-call position
   (aliases, callbacks, stores) or rebound in their scope region (parameters,
   imports, class, ``except`` and ``match`` names),
@@ -144,6 +145,23 @@ class SecurityInstantiationTransformer:
     # --- collection ---
 
     @staticmethod
+    def _is_method_marker(decorator: ast.expr) -> bool:
+        """Whether ``decorator`` is the Pine ``method`` marker.
+
+        :func:`~pynecore.core.pine_method.method` only tags the function and
+        returns it, so the name still holds the function itself and a clone
+        carries the same tag: a Pine method is instantiated like any function.
+
+        :param decorator: One entry of a function's decorator list
+        :return: True for ``method`` and ``pine_method.method``
+        """
+        if isinstance(decorator, ast.Name):
+            return decorator.id == 'method'
+        return (isinstance(decorator, ast.Attribute) and decorator.attr == 'method'
+                and isinstance(decorator.value, ast.Name)
+                and decorator.value.id == 'pine_method')
+
+    @staticmethod
     def _is_security_call(node: ast.AST) -> bool:
         return isinstance(node, ast.Call) and (is_security_call(node)
                                                or is_security_lower_tf_call(node))
@@ -250,7 +268,7 @@ class SecurityInstantiationTransformer:
                 continue
             if len(by_name[name]) > 1:  # shadowing / duplicate defs
                 continue
-            if info.node.decorator_list:
+            if not all(self._is_method_marker(d) for d in info.node.decorator_list):
                 continue
             index = regions.get(id(info.region))
             if index is None:
