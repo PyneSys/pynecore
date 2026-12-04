@@ -7961,7 +7961,16 @@ def entry(id: str, direction: direction.Direction, qty: int | PyneFloat = na_flo
     # TradingView rule: ``default_qty_value`` is a const float that rejects na at
     # compile time (CE10034 on a TV probe), so a compiled script cannot reach
     # this state -- hand-written Pyne code can.
-    if not (0.0 < qty < math.inf):  # unsizable_qty
+    # An explicit qty of exactly 0 is NOT dropped here: TradingView treats it as
+    # a quantity that snaps to zero lots (see below), so it still reverses an
+    # opposite position and still removes the pending order of the same id.
+    # MEASURED on CAPITALCOM:EURUSD 60m (102 cycles per case): a stop entry
+    # re-issued from flat with qty 0 never fills; with a long open, a qty 0
+    # short closes the long and opens nothing. A live broker has no zero order
+    # to send, so it keeps dropping the call.
+    if not (0.0 <= qty < math.inf):  # unsizable_qty
+        return
+    if qty == 0.0 and not isinstance(position, SimPosition):
         return
 
     size = qty * direction_sign
@@ -8396,8 +8405,9 @@ def _exit_leg(position: PositionBase, exit_id: str, from_entry: str,
     # frozen at its first size and stops tracking the stop level the script
     # keeps moving.
     # A leg restored by ``BrokerPosition.reconstruct_exit_order`` after a restart
-    # carries no basis at all (``bound_size`` stays 0.0, which no issued leg can
-    # have -- a zero bound reserves nothing and returns above). It still holds a
+    # carries no basis at all (``bound_size`` stays 0.0; an issued leg with a zero
+    # bound waits on a pending entry and reserves nothing, so counting it adds
+    # nothing). It still holds a
     # real live broker reservation, so it counts until the script re-issues it
     # and stamps its own basis; skipping it would let the reissued sibling
     # reserve the whole entry and protect more exposure than the script allocated.
@@ -8436,7 +8446,20 @@ def _exit_leg(position: PositionBase, exit_id: str, from_entry: str,
             reserved = _qty_percent_round(reserved, unreserved)
         else:
             reserved = _size_round(reserved)
-    if reserved <= 0.0:
+    # A no-qty leg waiting on a PENDING entry is issued even when that order has
+    # nothing bindable yet -- a reversal re-issued with qty 0 only closes, but the
+    # part of its frozen flip that finds nothing left to close still opens under
+    # the entry's id. The leg holds no slice until then; ``_bind_entry`` sizes it
+    # to the whole fill. MEASURED on CAPITALCOM:EURUSD 60m (127-128 cycles per
+    # case; long 1 closed by a market close at the open, short stop entry filling
+    # right after it and opening 1): a stop leg issued only while the entry had
+    # qty 0 fires on the entry's fill bar; a leg first issued at a level that
+    # triggers at once and re-issued at a far level while the entry had qty 0
+    # does NOT fire there (the re-issue moved it), and the reverse order fires.
+    pending_rest = entry_seq is None and is_rest_leg and isinstance(position, SimPosition)
+    if pending_rest:
+        reserved = max(reserved, 0.0)
+    elif reserved <= 0.0:
         # The level-less replacement still cancels the resting leg even when its
         # own slice rounds to nothing.
         if dormant and existing is not None:
@@ -8572,6 +8595,11 @@ def _exit_leg(position: PositionBase, exit_id: str, from_entry: str,
         alert_loss=_alert_loss,
         alert_trailing=_alert_trailing
     )
+    if size == 0.0:
+        # A zero-sized pending leg still closes in its own direction once its
+        # entry fills and ``_bind_entry`` grows it; the constructor reads no sign
+        # off a zero size.
+        order.sign = -direction
     if dormant:
         # No level to index it at and no market fill: it only holds its slice.
         order.is_market_order = False
@@ -8967,9 +8995,12 @@ def order(id: str, direction: direction.Direction, qty: int | PyneFloat = na_flo
             market_sizing_price = exec_price
         qty = _default_entry_qty(exec_price)
 
-    # qty must be a positive finite number; an unsizable NaN or infinite qty is
-    # dropped with the non-positive ones (see strategy.entry)
-    if not (0.0 < qty < math.inf):  # unsizable_qty
+    # qty must be a non-negative finite number; an unsizable NaN or infinite qty
+    # is dropped with the negative ones. An explicit 0 goes on as a zero-lot
+    # order, which removes the pending order of the same id (see strategy.entry).
+    if not (0.0 <= qty < math.inf):  # unsizable_qty
+        return
+    if qty == 0.0 and not isinstance(position, SimPosition):
         return
 
     size = qty * direction_sign
