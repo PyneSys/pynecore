@@ -155,32 +155,58 @@ class InputTransformer(ast_walk.NodeVisitor):
         # Process function arguments and body
         self.generic_visit(node)
 
-        # Add getattr for each source input of this function
+        # Rebind each source input of this function to the series it names
         for var_name in source_vars:
-            # Create: var_name = __pyne_getattr__(lib, var_name, lib.na)
-            # A reserved module-level alias of the builtin is used instead of a
-            # bare ``getattr``: a script variable named ``getattr`` would shadow
-            # the builtin in the function scope and break this resolution (same
-            # class of bug as a ``len`` input shadowing the loop-guard length).
             assign = ast.Assign(
                 targets=[ast.Name(id=var_name, ctx=ast.Store())],
-                value=ast.Call(
-                    func=ast.Name(id='__pyne_getattr__', ctx=ast.Load()),
-                    args=[
-                        ast.Name(id='lib', ctx=ast.Load()),
-                        ast.Name(id=var_name, ctx=ast.Load()),
-                        ast.Attribute(
-                            value=ast.Name(id='lib', ctx=ast.Load()),
-                            attr='na',
-                            ctx=ast.Load()
-                        )
-                    ],
-                    keywords=[]
-                )
+                value=self._source_value(var_name),
             )
             node.body.insert(ast_walk.docstring_end(node.body), assign)
 
         return node
+
+    @staticmethod
+    def _source_value(var_name: str) -> ast.expr:
+        """The series a source input names, read from ``lib`` on every bar
+
+        Emits ``(lib.high + lib.low + lib.close + lib.close) / 4.0 if var_name == 'hlcc4'
+        else __pyne_getattr__(lib, var_name, lib.na)``.
+
+        TradingView hands a source input set to ``hlcc4`` the sum ``high + low + close +
+        close`` over 4, while a direct ``hlcc4`` read is ``(high + low + 2 * close) / 4``
+        (measured on v5 and v6, CAPITALCOM:EURUSD 60: each matches on all 378 bars where
+        the two differ). The other derived sources are the same both ways.
+
+        A reserved module-level alias of the builtin is used instead of a bare
+        ``getattr``: a script variable named ``getattr`` would shadow the builtin in the
+        function scope and break this resolution (same class of bug as a ``len`` input
+        shadowing the loop-guard length).
+
+        :param var_name: The source input's parameter, holding the source's name
+        :return: The expression to rebind the parameter to
+        """
+
+        def lib_attr(attr: str) -> ast.Attribute:
+            return ast.Attribute(value=ast.Name(id='lib', ctx=ast.Load()), attr=attr,
+                                 ctx=ast.Load())
+
+        hlcc4 = ast.BinOp(
+            left=ast.BinOp(
+                left=ast.BinOp(
+                    left=ast.BinOp(left=lib_attr('high'), op=ast.Add(), right=lib_attr('low')),
+                    op=ast.Add(), right=lib_attr('close')),
+                op=ast.Add(), right=lib_attr('close')),
+            op=ast.Div(), right=ast.Constant(value=4.0))
+        by_name = ast.Call(
+            func=ast.Name(id='__pyne_getattr__', ctx=ast.Load()),
+            args=[ast.Name(id='lib', ctx=ast.Load()), ast.Name(id=var_name, ctx=ast.Load()),
+                  lib_attr('na')],
+            keywords=[])
+        return ast.IfExp(
+            test=ast.Compare(left=ast.Name(id=var_name, ctx=ast.Load()), ops=[ast.Eq()],
+                             comparators=[ast.Constant(value='hlcc4')]),
+            body=hlcc4,
+            orelse=by_name)
 
     def visit_Module(self, node: ast.Module) -> ast.Module:
         """Add required imports if not present"""

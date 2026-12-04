@@ -1,14 +1,15 @@
 //! Port of `transformers/input_transformer.py`: an input call that is a parameter
 //! default of module-level `main()` (or of one of its generated clones) gets the
 //! parameter's name as its `_id`; a source input's parameter is rebound at the top of
-//! its function to the series it names (`x = __pyne_getattr__(lib, x, lib.na)`), the
-//! reserved alias imported once. Any other input call rejects the module.
+//! its function to the series it names (`x = __pyne_getattr__(lib, x, lib.na)`, or the
+//! input-side `hlcc4` sum when it names `hlcc4`), the reserved alias imported once. Any
+//! other input call rejects the module.
 
 use std::collections::HashSet;
 
 use indexmap::IndexSet;
 use pyne_ast::walk::{children, docstring_end, future_end};
-use pyne_ast::{Ast, Constant, ExprContext, Int, Kind, NodeId};
+use pyne_ast::{Ast, CmpOperator, Constant, ExprContext, Int, Kind, NodeId, Operator};
 
 use crate::resolver::is_pipeline_name;
 use crate::{Context, Error, Raised};
@@ -154,17 +155,7 @@ impl Input {
         self.generic_visit(ast, node)?;
         for var_name in source_vars {
             let target = ast.add(Kind::Name { id: var_name.clone(), ctx: ExprContext::Store });
-            let func = ast.add(Kind::Name { id: GETATTR_ALIAS.into(), ctx: ExprContext::Load });
-            let lib = ast.add(Kind::Name { id: "lib".into(), ctx: ExprContext::Load });
-            let read = ast.add(Kind::Name { id: var_name, ctx: ExprContext::Load });
-            let owner = ast.add(Kind::Name { id: "lib".into(), ctx: ExprContext::Load });
-            let na = ast.add(Kind::Attribute {
-                value: owner,
-                attr: "na".into(),
-                ctx: ExprContext::Load,
-            });
-            let value =
-                ast.add(Kind::Call { func, args: vec![lib, read, na], keywords: Vec::new() });
+            let value = source_value(ast, &var_name);
             let assign = ast.add(Kind::Assign { targets: vec![target], value, type_comment: None });
             let Kind::FunctionDef { body, .. } = ast.kind(node) else { unreachable!() };
             let at = docstring_end(ast, body);
@@ -201,6 +192,41 @@ impl Input {
             _ => self.generic_visit(ast, node),
         }
     }
+}
+
+fn lib_attr(ast: &mut Ast, attr: &str) -> NodeId {
+    let owner = ast.add(Kind::Name { id: "lib".into(), ctx: ExprContext::Load });
+    ast.add(Kind::Attribute { value: owner, attr: attr.into(), ctx: ExprContext::Load })
+}
+
+/// The series a source input names, read from `lib` on every bar:
+/// `(lib.high + lib.low + lib.close + lib.close) / 4.0 if x == 'hlcc4' else
+/// __pyne_getattr__(lib, x, lib.na)`. TradingView hands a source input set to `hlcc4`
+/// the sum `high + low + close + close` over 4, a direct `hlcc4` read is
+/// `(high + low + 2 * close) / 4` (`InputTransformer._source_value`).
+fn source_value(ast: &mut Ast, var_name: &str) -> NodeId {
+    let mut sum = lib_attr(ast, "high");
+    for attr in ["low", "close", "close"] {
+        let right = lib_attr(ast, attr);
+        sum = ast.add(Kind::BinOp { left: sum, op: Operator::Add, right });
+    }
+    let four = ast.add(Kind::Constant { value: Constant::Float(4.0), kind: None });
+    let hlcc4 = ast.add(Kind::BinOp { left: sum, op: Operator::Div, right: four });
+
+    let func = ast.add(Kind::Name { id: GETATTR_ALIAS.into(), ctx: ExprContext::Load });
+    let lib = ast.add(Kind::Name { id: "lib".into(), ctx: ExprContext::Load });
+    let read = ast.add(Kind::Name { id: var_name.into(), ctx: ExprContext::Load });
+    let na = lib_attr(ast, "na");
+    let by_name = ast.add(Kind::Call { func, args: vec![lib, read, na], keywords: Vec::new() });
+
+    let name = ast.add(Kind::Name { id: var_name.into(), ctx: ExprContext::Load });
+    let literal = ast.add(Kind::Constant { value: Constant::Str("hlcc4".into()), kind: None });
+    let test = ast.add(Kind::Compare {
+        left: name,
+        ops: vec![CmpOperator::Eq],
+        comparators: vec![literal],
+    });
+    ast.add(Kind::IfExp { test, body: hlcc4, orelse: by_name })
 }
 
 pub fn run(ast: &mut Ast, module: NodeId, _ctx: &Context<'_>) -> Result<NodeId, Error> {

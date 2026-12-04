@@ -59,7 +59,8 @@ def __test_builtin_source_defval_is_resolved__():
         'def main(src=lib.input(lib.close)):\n'
         '    return src\n'
     )
-    assert 'src = __pyne_getattr__(lib, src, lib.na)' in dump
+    assert ("src = (lib.high + lib.low + lib.close + lib.close) / 4.0 if src == 'hlcc4' "
+            "else __pyne_getattr__(lib, src, lib.na)") in dump
     assert ns['main']('close') == 42.0
 
 
@@ -70,4 +71,5 @@ def __test_source_call_resolves_any_defval__():
         'def main(src=lib.input.source(MY_SRC)):\n'
         '    return src\n'
     )
-    assert 'src = __pyne_getattr__(lib, src, lib.na)' in dump
+    assert ("src = (lib.high + lib.low + lib.close + lib.close) / 4.0 if src == 'hlcc4' "
+            "else __pyne_getattr__(lib, src, lib.na)") in dump

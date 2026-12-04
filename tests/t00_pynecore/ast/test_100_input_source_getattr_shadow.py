@@ -48,7 +48,8 @@ def __test_source_resolution_uses_builtin_alias__():
         '    return src\n'
     )
     assert 'from builtins import getattr as __pyne_getattr__' in dump
-    assert 'src = __pyne_getattr__(lib, src, lib.na)' in dump
+    assert ("src = (lib.high + lib.low + lib.close + lib.close) / 4.0 if src == 'hlcc4' "
+            "else __pyne_getattr__(lib, src, lib.na)") in dump
     assert 'getattr(lib, src' not in dump  # no bare, shadowable builtin call
 
 

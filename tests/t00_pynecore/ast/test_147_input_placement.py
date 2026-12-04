@@ -170,9 +170,11 @@ def __test_source_rebinding_stays_in_its_main__(backend, tmp_path, monkeypatch):
                  if isinstance(stmt, ast.FunctionDef) and stmt is not outer)
 
     def rebinds(function: ast.FunctionDef) -> bool:
-        return any(isinstance(stmt, ast.Assign) and isinstance(stmt.value, ast.Call)
-                   and isinstance(stmt.value.func, ast.Name)
-                   and stmt.value.func.id == '__pyne_getattr__' for stmt in function.body)
+        return any(isinstance(stmt, ast.Assign)
+                   and any(isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                           and node.func.id == '__pyne_getattr__'
+                           for node in ast.walk(stmt.value))
+                   for stmt in function.body)
 
     assert rebinds(outer)
     assert not rebinds(inner)
