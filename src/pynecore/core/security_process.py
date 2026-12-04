@@ -1466,6 +1466,9 @@ def security_process_main(
     # bar_index) from "another tick within the same dev period" (re-run
     # against the saved baseline).
     last_dev_period_start: int | None = None
+    # The feed's open of that period, or None when the feed has no bar for it
+    # (a live period past the file's end): the developing bar's open.
+    dev_feed_open: float | None = None
 
     def _feed_bar_at(time_ms: int) -> 'OHLCV | None':
         """The context's own bar opening at ``time_ms``, from its feed file.
@@ -2152,6 +2155,12 @@ def security_process_main(
                             current_bar += 1
                         seen_live_bar = True
                         last_dev_period_start = dev_time_ms
+                        # The period's open is its first tick, past data from the
+                        # period start on. The feed's bar carries it even where the
+                        # chart's fold does not: a chart starting or missing bars
+                        # after the period start folds a later price.
+                        feed_bar = _feed_bar_at(dev_time_ms)
+                        dev_feed_open = None if feed_bar is None else feed_bar.open
                     else:
                         # Same dev period: restore var globals AND the function
                         # instances to the period baseline (saved either after the
@@ -2161,6 +2170,8 @@ def security_process_main(
                         if snap is not None:
                             snap.restore()
                         _ensure_child_snapshot().restore()
+                    if dev_feed_open is not None:
+                        ohlcv = ohlcv._replace(open=dev_feed_open)
 
                     _set_lib_properties(_ha_apply(ohlcv), current_bar, tz)
                     _set_series_end(current_bar, dev_is_history)
