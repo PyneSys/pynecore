@@ -26,7 +26,7 @@ a Pine Script-compatible calculation and strategy library.
 PyneCore is validated against TradingView on <!--wild:scripts_total-->1,094<!--/wild--> published
 TradingView scripts (Pine Script v1–v6, converted to Pyne code with [PyneComp](https://pynesys.io/compiler)):
 all <!--wild:tv_verified-->1,479<!--/wild--> comparable outputs match,
-<!--wild:bars_exact_pct-->99.994<!--/wild-->% of
+<!--wild:bars_exact_pct-->99.999<!--/wild-->% of
 <!--wild:bars_compared_millions-->148<!--/wild--> million plotted values are bit-identical, and
 <!--wild:strategy_trades-->420,443<!--/wild--> strategy trades match TradingView's timing
 (snapshot <!--wild:generated_at-->2026-12-04<!--/wild-->, [Pyne in the
@@ -151,8 +151,8 @@ Learn more about the NA system in the [Core Concepts](./core-concepts.md#5-na-no
 - **Open Source**: Core functionality is open source and free to use (Apache 2.0 license)
 - **Modern**: Type hints, error handling, and comprehensive documentation (always improving)
 - **Precise**: All <!--wild:tv_verified-->1,479<!--/wild--> comparable outputs of <!--wild:scripts_total-->1,094<!--/wild--> published TradingView scripts
-  match TradingView; <!--wild:bars_exact_pct-->99.994<!--/wild-->% of <!--wild:bars_compared_millions-->148<!--/wild--> million plotted values are
-  bit-identical, and the largest relative gap anywhere is <!--wild:max_rel-->3.7 × 10⁻¹⁶<!--/wild-->
+  match TradingView; <!--wild:bars_exact_pct-->99.999<!--/wild-->% of <!--wild:bars_compared_millions-->148<!--/wild--> million plotted values are
+  bit-identical, and the largest relative gap anywhere is <!--wild:max_rel-->2.1 × 10⁻¹⁶<!--/wild-->
 
 ## Who Is PyneCore For?
 
