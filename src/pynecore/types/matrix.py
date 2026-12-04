@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import os
 from typing import TypeVar, Generic, Any, Iterator, cast
 from collections import Counter
 from .na import NA, na_float
@@ -25,6 +26,22 @@ class Matrix(Generic[T]):
         #: na initial value already is that na; ``type()`` of it would be ``NA`` itself.
         self.na_element: Any = (initial_value if not (initial_value == initial_value)
                                 else NA(type(initial_value)))
+
+    def _from_rows(self, data: list[list[Any]], rows: int, cols: int) -> Matrix:
+        """
+        Wrap computed rows in a new matrix of the element type of this one, without filling it
+        with initial values first.
+
+        :param data: The rows of the new matrix; it takes them over.
+        :param rows: The number of rows.
+        :param cols: The number of columns.
+        :return: The new matrix.
+        """
+        result = Matrix(0, 0, self.na_element)
+        result.rows = rows
+        result.cols = cols
+        result.data = data
+        return result
 
     def __iter__(self) -> Iterator[list[T]]:
         """
@@ -335,6 +352,9 @@ class Matrix(Generic[T]):
             if self.cols != other.rows:
                 raise SizeMismatchError(function='matrix.mult', left=self.cols, right=other.rows)
 
+            product = _float_product(self.data, other.data)
+            if product is not NotImplemented:
+                return self._from_rows(product, self.rows, other.cols)
             result = Matrix(self.rows, other.cols, self.na_element)
             for i in range(self.rows):
                 for j in range(other.cols):
@@ -349,6 +369,9 @@ class Matrix(Generic[T]):
             if self.cols != len(other):
                 raise SizeMismatchError(function='matrix.mult', left=self.cols, right=len(other))
 
+            product = _float_vector_product(self.data, other)
+            if product is not NotImplemented:
+                return product
             result = []
             for i in range(self.rows):
                 sum_val = 0
@@ -584,6 +607,10 @@ class Matrix(Generic[T]):
 
         :return: The determinant value.
         """
+        determinant = _float_determinant(self.data)
+        if determinant is not NotImplemented:
+            return determinant
+
         # Simplified LU for determinant calculation
         n = self.rows
         lu = [row[:] for row in self.data]  # Copy matrix
@@ -795,6 +822,9 @@ class Matrix(Generic[T]):
         """
         result_rows = self.rows * other.rows
         result_cols = self.cols * other.cols
+        product = _float_kron(self.data, other.data)
+        if product is not NotImplemented:
+            return self._from_rows(product, result_rows, result_cols)
         result = Matrix(result_rows, result_cols, self.na_element)
 
         for i in range(self.rows):
@@ -836,6 +866,10 @@ class Matrix(Generic[T]):
 
         :return: The rank of the matrix.
         """
+        fast_rank = _float_rank(self.data, self.cols)
+        if fast_rank is not NotImplemented:
+            return fast_rank
+
         # Simple rank calculation using row echelon form
         m = [row[:] for row in self.data]  # Copy matrix
         rows, cols = self.rows, self.cols
@@ -871,7 +905,8 @@ class Matrix(Generic[T]):
         Return the inverse of a square matrix.
 
         The inverse is solved from the LU decomposition with partial pivoting. A pivot smaller
-        than ``1e-11`` in magnitude makes the matrix singular.
+        than ``1e-11`` in magnitude makes the matrix singular, and so does a determinant (the
+        product of the pivots) that underflows to zero.
 
         :return: A new matrix which is the inverse of this matrix.
         :raises MatrixNotSquareError: If the matrix is not square.
@@ -879,12 +914,10 @@ class Matrix(Generic[T]):
         """
         if self.rows != self.cols:
             raise MatrixNotSquareError(function='matrix.inv', rows=self.rows, columns=self.cols)
-        inverse = _lu_inverse(self._float_rows())
+        inverse = _inverse(self._float_rows())
         if inverse is None:
             raise MatrixSingularError(function='matrix.inv')
-        result = Matrix(self.rows, self.cols, self.na_element)
-        result.data = inverse
-        return result
+        return self._from_rows(inverse, self.rows, self.cols)
 
     def pinv(self) -> Matrix:
         """
@@ -898,20 +931,17 @@ class Matrix(Generic[T]):
 
         :return: A new matrix of ``columns x rows`` cells containing the pseudoinverse.
         """
-        result = Matrix(self.cols, self.rows, self.na_element)
         if self.rows == 0 or self.cols == 0:
-            return result
+            return Matrix(self.cols, self.rows, self.na_element)
         a = self._float_rows()
         pseudo: list[list[float]] | None = None
         if self.rows == self.cols:
-            pseudo = _lu_inverse(a)
+            pseudo = _inverse(a)
         elif self.rows < self.cols:
-            at = _transpose(a)
-            aat_inverse = _lu_inverse(_multiply(a, at))
-            if aat_inverse is not None:
-                pseudo = _multiply(at, aat_inverse)
-        result.data = pseudo if pseudo is not None else _svd_pseudo_inverse(a)
-        return result
+            pseudo = _pseudo_inverse_wide(a)
+        if pseudo is None:
+            pseudo = _pseudo_inverse_svd(a)
+        return self._from_rows(pseudo, self.cols, self.rows)
 
     def _float_rows(self) -> list[list[float]]:
         """
@@ -956,9 +986,7 @@ class Matrix(Generic[T]):
         :raises NoConvergenceError: If the decomposition does not converge.
         :raises MatrixSingularError: If a non-symmetric matrix has a zero norm.
         """
-        result = Matrix(self.rows, self.cols, self.na_element)
-        result.data = self._eigen('matrix.eigenvectors')[1]
-        return result
+        return self._from_rows(self._eigen('matrix.eigenvectors')[1], self.rows, self.cols)
 
     def _eigen(self, function: str) -> tuple[list[float], list[list[float]]]:
         """
@@ -969,7 +997,7 @@ class Matrix(Generic[T]):
         """
         a = self._eigen_input(function)
         try:
-            return _eigen_decomposition(a)
+            return _decompose_eigen(a)
         except _NotConverged:
             raise NoConvergenceError(function=function) from None
         except _ZeroNorm:
@@ -1702,6 +1730,18 @@ def _eigen_general(a: list[list[float]]) -> tuple[list[float], list[list[float]]
 # than columns always goes through the SVD. The functions below port those routines operation by
 # operation, so their rounding is TradingView's too: keep the order of every arithmetic
 # operation when changing them.
+#
+# Measured on matrices up to 120x120 (CAPITALCOM:EURUSD 30, every cell of each pseudoinverse):
+# - A square matrix is singular too when its determinant is exactly zero. The determinant is the
+#   product of the pivots in pivot order, so it is zero as soon as that running product
+#   underflows: 60 pivots of 2^-20 followed by 60 of 2^20 are singular, the same pivots in the
+#   opposite order (the product overflows to infinity and stays there) are not, and neither is a
+#   subnormal determinant (1.5e-309). A 100x100 kernel matrix with every pivot above 1e-4 and a
+#   determinant near 1e-384 goes through the SVD this way.
+# - The SVD pseudoinverse ``V (S^+ U^T)`` sums each cell in blocks of 52 terms when V holds more
+#   than 4096 cells (Commons Math stores such a matrix as a BlockRealMatrix): a 64x64 matrix is
+#   summed in one run, a 65x65 one in blocks, a 100x60 one (V is 60x60) in one run, a 60x100
+#   one (V is 100x60) in blocks. The products of ``A^T (A A^T)^-1`` are plain at every size.
 
 #: A pivot of the LU decomposition smaller than this in magnitude makes the matrix singular
 _LU_SINGULARITY_THRESHOLD = 1e-11
@@ -1711,6 +1751,10 @@ _SVD_EPS = 2.0 ** -52
 _SVD_TINY = 2.0 ** -966
 #: The smallest tolerance of a nonzero singular value: the square root of 2^-1022
 _SVD_MIN_TOLERANCE = 2.0 ** -511
+#: V of the SVD is multiplied block by block when it holds more cells than this
+_SVD_BLOCK_MIN_CELLS = 4096
+#: The number of terms of one block of that product
+_SVD_BLOCK_SIZE = 52
 
 
 def _transpose(a: list[list[float]]) -> list[list[float]]:
@@ -1746,16 +1790,47 @@ def _multiply(a: list[list[float]], b: list[list[float]]) -> list[list[float]]:
     return out
 
 
+def _multiply_blocked(a: list[list[float]], b: list[list[float]]) -> list[list[float]]:
+    """
+    Multiply two compatible non-empty matrices, summing every cell block by block: the terms of
+    each block of :data:`_SVD_BLOCK_SIZE` columns of ``a`` are summed on their own, and the block
+    sums are added up in order.
+
+    :param a: The rows of the left matrix.
+    :param b: The rows of the right matrix.
+    :return: The rows of the product.
+    """
+    n_rows = len(a)
+    n_cols = len(b[0])
+    n_sum = len(b)
+    out = [[0.0] * n_cols for _ in range(n_rows)]
+    for col in range(n_cols):
+        b_col = [b[i][col] for i in range(n_sum)]
+        for row in range(n_rows):
+            a_row = a[row]
+            total = 0.0
+            for start in range(0, n_sum, _SVD_BLOCK_SIZE):
+                block = 0.0
+                for i in range(start, min(start + _SVD_BLOCK_SIZE, n_sum)):
+                    block += a_row[i] * b_col[i]
+                total += block
+            out[row][col] = total
+    return out
+
+
 def _lu_inverse(a: list[list[float]]) -> list[list[float]] | None:
     """
     Invert a square matrix through its LU decomposition with partial pivoting.
 
     :param a: The rows of the matrix; they are not modified.
-    :return: The rows of the inverse, or None if a pivot is under the singularity threshold.
+    :return: The rows of the inverse, or None if a pivot is under the singularity threshold or
+             the determinant is zero.
     """
     m = len(a)
     lu = [row[:] for row in a]
     pivot = list(range(m))
+    # Only a zero matters, so the sign of the row permutation is left out
+    determinant = 1.0
     for col in range(m):
         # Upper
         for row in range(col):
@@ -1782,8 +1857,11 @@ def _lu_inverse(a: list[list[float]]) -> list[list[float]] | None:
             lu[max_row], lu[col] = lu[col], lu[max_row]
             pivot[max_row], pivot[col] = pivot[col], pivot[max_row]
         lu_diag = lu[col][col]
+        determinant *= lu_diag
         for row in range(col + 1, m):
             lu[row][col] /= lu_diag
+    if determinant == 0.0:
+        return None
 
     # Solve L U X = P I: the identity with its rows permuted
     bp = [[1.0 if pivot[row] == col else 0.0 for col in range(m)] for row in range(m)]
@@ -1805,6 +1883,21 @@ def _lu_inverse(a: list[list[float]]) -> list[list[float]] | None:
             for j in range(m):
                 bp_i[j] -= bp_col[j] * lu_i_col
     return bp
+
+
+def _wide_pseudo_inverse(a: list[list[float]]) -> list[list[float]] | None:
+    """
+    Compute the pseudoinverse ``A^T (A A^T)^-1`` of a non-empty matrix with fewer rows than
+    columns.
+
+    :param a: The rows of the matrix; they are not modified.
+    :return: The rows of the pseudoinverse, or None if ``A A^T`` cannot be inverted.
+    """
+    at = _transpose(a)
+    aat_inverse = _lu_inverse(_multiply(a, at))
+    if aat_inverse is None:
+        return None
+    return _multiply(at, aat_inverse)
 
 
 def _exponent(x: float) -> int:
@@ -2139,4 +2232,50 @@ def _svd_pseudo_inverse(a: list[list[float]]) -> list[list[float]]:
         row = s_ut[i]
         for j in range(len(row)):
             row[j] *= reciprocal
+    if len(v) * len(v[0]) > _SVD_BLOCK_MIN_CELLS:
+        return _multiply_blocked(v, s_ut)
     return _multiply(v, s_ut)
+
+
+def _no_float_path(*_args: Any) -> Any:
+    """
+    The float fast path of a build without the compiled extension: there is none.
+
+    :return: NotImplemented, so the calling method runs its own loop.
+    """
+    return NotImplemented
+
+
+#: The routines :meth:`~Matrix.inv`, :meth:`~Matrix.pinv`, :meth:`~Matrix.eigenvalues` and
+#: :meth:`~Matrix.eigenvectors` run: the pure-Python functions above, or their compiled twins
+#: (bit-identical, see ``core/_native_matrix``) when that extension is built and
+#: ``PYNE_NO_NATIVE_MATRIX`` is not set. The originals stay reachable under their own names
+#: for the tests that hold the two against each other.
+_inverse = _lu_inverse
+_pseudo_inverse_wide = _wide_pseudo_inverse
+_pseudo_inverse_svd = _svd_pseudo_inverse
+_decompose_eigen = _eigen_decomposition
+
+#: The float fast paths of :meth:`~Matrix.mult`, :meth:`~Matrix.kron`, :meth:`~Matrix.det` and
+#: :meth:`~Matrix.rank`. A cell is any Python object, so those methods keep their own generic
+#: loops; the compiled extension runs the same loops in double arithmetic when every cell
+#: involved is exactly a float, and returns NotImplemented otherwise.
+_float_product = _no_float_path
+_float_vector_product = _no_float_path
+_float_kron = _no_float_path
+_float_determinant = _no_float_path
+_float_rank = _no_float_path
+
+if not os.environ.get('PYNE_NO_NATIVE_MATRIX'):
+    try:
+        from ..core._native_matrix import (lu_inverse as _inverse,
+                                           wide_pseudo_inverse as _pseudo_inverse_wide,
+                                           svd_pseudo_inverse as _pseudo_inverse_svd,
+                                           eigen_decomposition as _decompose_eigen,
+                                           float_product as _float_product,
+                                           float_vector_product as _float_vector_product,
+                                           float_kron as _float_kron,
+                                           float_determinant as _float_determinant,
+                                           float_rank as _float_rank)
+    except ImportError:
+        pass

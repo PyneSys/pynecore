@@ -330,3 +330,129 @@ def __test_int_matrix_pinv_keeps_fractional_values__():
     result = matrix.pinv(wide)
     assert matrix.get(result, 0, 0) == -0.9444444444444444
     assert matrix.get(result, 2, 1) == -0.22222222222222232
+
+
+def __test_helper_patterned(rows: int, columns: int, rank_deficient: bool) -> Matrix:
+    """
+    Build the matrix of the large TV probes: dyadic cells from an integer pattern, with the last
+    row repeating the first when it must be rank-deficient.
+    """
+    m = matrix.new(rows, columns, 0.0)
+    for i in range(rows):
+        ii = 0 if rank_deficient and i == rows - 1 else i
+        for j in range(columns):
+            matrix.set(m, i, j, ((ii * ii * 3 + j * 7 + ii * j) % 17) / 8.0 + (3.0 if ii == j else 0.0))
+    return m
+
+
+def __test_helper_tridiagonal(size: int, scale: float) -> Matrix:
+    """Build ``scale * tridiag(1, 4, 1)``: every pivot is healthy, the determinant is scale^size."""
+    m = matrix.new(size, size, 0.0)
+    for i in range(size):
+        matrix.set(m, i, i, 4.0 * scale)
+        if i > 0:
+            matrix.set(m, i, i - 1, scale)
+        if i < size - 1:
+            matrix.set(m, i, i + 1, scale)
+    return m
+
+
+def __test_helper_diagonal(first_half: float, second_half: float) -> Matrix:
+    """Build a 120x120 diagonal matrix of two runs of 60 equal pivots."""
+    m = matrix.new(120, 120, 0.0)
+    for i in range(120):
+        matrix.set(m, i, i, first_half if i < 60 else second_half)
+    return m
+
+
+@pytest.mark.parametrize("rows, columns, rank_deficient, cells", [
+    pytest.param(64, 64, True, [
+        (0, 1, -0.0015072687243435044),
+        (9, 62, 0.017970263646920795),
+        (20, 49, 0.015351018588784196),
+        (31, 1, -0.00980436995026722),
+        (41, 49, 0.006807877009530523),
+        (52, 38, 0.03215021272437955),
+    ], id='square_64_v_of_4096_cells_one_run'),
+    pytest.param(65, 65, True, [
+        (0, 4, 0.0708066995788232),
+        (9, 56, 0.002425683090241372),
+        (20, 49, 0.00952736868225207),
+        (31, 37, -0.0284835566016516),
+        (43, 6, -0.015212071030515348),
+        (54, 5, 0.03137342493573641),
+    ], id='square_65_v_of_4225_cells_blocked'),
+    pytest.param(100, 60, False, [
+        (0, 0, 0.27018285263323016),
+        (9, 45, 0.02451270388633247),
+        (19, 32, -0.0016653082917796893),
+        (29, 63, -0.0038472646981965917),
+        (39, 80, -0.008244032708646978),
+        (50, 42, 0.004548794148045496),
+    ], id='tall_100x60_v_of_3600_cells_one_run'),
+    pytest.param(60, 100, True, [
+        (0, 0, 0.1243542147199252),
+        (14, 42, -0.004183011299296231),
+        (29, 35, -0.0008527610033744974),
+        (44, 17, 0.005727574220187185),
+        (60, 15, 0.0013903729724387224),
+        (80, 5, 5.789263217115389e-05),
+    ], id='wide_60x100_v_of_6000_cells_blocked'),
+])
+def __test_large_svd_pinv_matches_tv__(rows, columns, rank_deficient, cells):
+    """
+    TV-measured (CAPITALCOM:EURUSD 30, full-precision plots): the SVD pseudoinverse sums a cell
+    in blocks of 52 terms when V holds more than 4096 cells and in one run otherwise. Every cell
+    here differs between the two summations.
+    """
+    result = matrix.pinv(__test_helper_patterned(rows, columns, rank_deficient))
+    for row, column, value in cells:
+        assert matrix.get(result, row, column) == value
+
+
+def __test_pinv_of_an_underflowed_determinant_is_the_svd__():
+    """
+    TV-measured: 60 healthy pivots whose product underflows to zero make the matrix singular, so
+    pinv() returns the SVD pseudoinverse instead of the LU inverse.
+    """
+    m = __test_helper_tridiagonal(60, 2.0 ** -20)
+    result = matrix.pinv(m)
+    for row, column, value in [
+        (0, 0, 280965.09240265674),
+        (0, 1, -75284.36961062772),
+        (50, 50, 302697.8179317887),
+        (59, 58, -75284.36961062766),
+        (37, 12, -1.4624674804508686e-09),
+    ]:
+        assert matrix.get(result, row, column) == value
+    with pytest.raises(MatrixSingularError):
+        matrix.inv(m)
+
+
+def __test_pinv_of_a_subnormal_determinant_is_the_lu_inverse__():
+    """TV-measured: a subnormal determinant (1.5e-309) is not zero, the LU inverse stands."""
+    m = __test_helper_tridiagonal(60, 2.0 ** -19)
+    result = matrix.pinv(m)
+    for row, column, value in [
+        (0, 0, 140482.54620132846),
+        (10, 1, -1.0720298694848636),
+        (20, 1, -2.045179405099767e-06),
+        (30, 2, 1.4631444461480415e-11),
+        (40, 1, -7.443556000632698e-18),
+        (50, 0, 3.550136023835928e-24),
+    ]:
+        assert matrix.get(result, row, column) == value
+    assert matrix.inv(m).data == result.data
+
+
+def __test_the_determinant_is_the_running_product_of_the_pivots__():
+    """
+    TV-measured: 60 pivots of 2^-20 followed by 60 of 2^20 underflow the running product, and
+    inv() is a runtime error although the determinant is 1; in the opposite order the product
+    overflows to infinity, which is not zero, and inv() succeeds.
+    """
+    with pytest.raises(MatrixSingularError):
+        matrix.inv(__test_helper_diagonal(2.0 ** -20, 2.0 ** 20))
+    result = matrix.inv(__test_helper_diagonal(2.0 ** 20, 2.0 ** -20))
+    assert matrix.get(result, 0, 0) == 9.5367431640625e-07
+    assert matrix.get(result, 119, 119) == 1048576.0

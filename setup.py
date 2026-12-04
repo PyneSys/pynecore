@@ -5,8 +5,9 @@ extensions: ``pynecore.core._native_math``, the compiled twin of the pure-Python
 transcendental functions in ``core/pine_math.py`` and ``core/fdlibm.py``, and
 ``pynecore.core._native_rolling_sum``, the compiled twin of the ``math.sum`` machine in
 ``core/rolling_sum.py``, and ``pynecore.core._native_color``, the compiled twin of
-``lib.color.new``, and ``pynecore.core._native_profiler``, the ``sys.monitoring``
-callbacks of the per-line profiler. ``pynecore.transformers._native`` is the Rust port
+``lib.color.new``, and ``pynecore.core._native_matrix``, the compiled twin of the inverse
+and pseudoinverse routines of ``types/matrix.py``, and ``pynecore.core._native_profiler``,
+the ``sys.monitoring`` callbacks of the per-line profiler. ``pynecore.transformers._native`` is the Rust port
 of the AST transform pipeline (``rust/``), built with setuptools-rust when a Rust
 toolchain is present.
 
@@ -96,6 +97,7 @@ def _extensions() -> list[Extension]:
          Extension('pynecore.core._native_rolling_sum',
                    ['src/pynecore/core/_native_rolling_sum.pyx']),
          Extension('pynecore.core._native_color', ['src/pynecore/core/_native_color.pyx']),
+         Extension('pynecore.core._native_matrix', ['src/pynecore/core/_native_matrix.pyx']),
          Extension('pynecore.core._native_profiler',
                    ['src/pynecore/core/_native_profiler.pyx'])],
         compiler_directives={'language_level': 3},
