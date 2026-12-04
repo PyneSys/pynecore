@@ -406,6 +406,7 @@ class Order:
         "spawn_spent",  # A leg of this strategy.exit call fired: later adds inherit nothing
         "target_trade",  # The one open trade this close fills against (margin call under ANY)
         "close_group",  # Bindings a strategy.close() of 2+ live entries was sized from (seqs)
+        "outlived_position",  # Market close whose position a same-batch fill already closed
     )
 
     def __init__(
@@ -451,6 +452,7 @@ class Order:
         self.placed_fill_seq = -1
         self.target_trade: Trade | None = None
         self.close_group: tuple[int, ...] | None = None
+        self.outlived_position = False
         # Where this order stands among the orders triggering at one instant. A
         # fresh order takes the next slot when it reaches the book; a re-issue
         # that leaves the resting order's levels and quantity alone keeps that
@@ -1194,7 +1196,7 @@ class SimPosition(PositionBase):
         'risk_cons_loss_days', 'risk_last_trading_day', 'risk_last_day_equity', '_dd_halt_price',
         'risk_intraday_filled_orders', 'risk_intraday_start_equity',
         '_deferred_margin_call', '_mc_stage2', '_mc_ghosts', '_bar_start_size', '_bar_start_equity',
-        '_fill_counter', '_last_fill_price', '_partial_close_bar',
+        '_fill_counter', '_last_fill_price', '_partial_close_bar', '_batch_waiting',
         '_entry_book', '_entry_seq', '_act_counter', '_deferred_immediate_closes', '_coof_cursor', '_market_fill_price',
         '_walk_node', '_path_node', '_leg_start', '_spawned_trail_legs', '_triggered_stop_limits',
         '_spread_nodes', '_spread_at_close', '_spread_opposite',
@@ -1352,6 +1354,9 @@ class SimPosition(PositionBase):
         # close with an entry id); lets a same-bar close_all clamp to flat instead
         # of overshooting when the partial already shed part of the position.
         self._partial_close_bar: int = -1
+        # ``id()`` of every market order of the running market-order batch that has
+        # not had its turn yet; empty outside the batch (see _close_outlives_position).
+        self._batch_waiting: set[int] = set()
         # FIFO buffer of strategy.close/close_all(immediately=True) orders enqueued
         # during the body; drained by settle_immediate_closes() right after the body
         # so position series stay constant for the rest of the bar (TV semantics).
@@ -1415,7 +1420,11 @@ class SimPosition(PositionBase):
         2025-09-29 02:00): a market reversal placed ahead of the stop entry makes
         that stop a reversal of the NEW side, so it fills on the very bar the
         market order flips the position — reading the raw position instead
-        freezes the stop at size 0 and it silently sits out the bar.
+        freezes the stop at size 0 and it silently sits out the bar. A pending
+        market ``strategy.order`` counts as well: MEASURED on CAPITALCOM:EURUSD 60
+        (``pyramiding=1``), with short 3 open, ``strategy.order`` long 3 followed by
+        a short entry under another id opens that entry (short 5) instead of
+        rejecting it as a pyramid add.
         """
         if not self.market_orders:
             return self.size
@@ -1424,13 +1433,19 @@ class SimPosition(PositionBase):
             if order.cancelled:
                 continue
             if order.order_type is _order_type_close:
-                remaining = size + order.size
-                # A close only ever shrinks the position; an over-close lands flat.
-                size = remaining if remaining * size > 0.0 else 0.0
+                # A close only ever shrinks the position, an over-close lands flat,
+                # and one meeting a flat position or one on its own side dies (see
+                # _close_outlives_position).
+                if size * order.size < 0.0:
+                    remaining = size + order.size
+                    size = remaining if remaining * size > 0.0 else 0.0
             elif order.order_type is _order_type_entry:
                 # A reversal entry carries only its OPENING size until processing
                 # adds the flip, so its own size is where the position ends up.
                 size = size + order.size if size * order.size >= 0.0 else order.size
+            elif order.is_market_order:
+                # A market ``strategy.order`` nets into the position as it is.
+                size += order.size
         return size
 
     def _pyramid_sign_for_entry(self) -> float:
@@ -1505,6 +1520,49 @@ class SimPosition(PositionBase):
         for seq in group:
             if self._binding(seq) is not None:
                 return False
+        return True
+
+    def _close_outlives_position(self, order: Order) -> bool:
+        """Keep a waiting market close alive when the position it was sized from goes.
+
+        A ``strategy.close()`` / ``strategy.close_all()`` market order whose
+        position an EARLIER order of the same market batch closes (a reversal
+        entry, a ``strategy.order``) does not die with it: at its own turn it
+        closes whatever position it meets, of any id, oldest-first, and at most
+        that position; it dies only when it meets a flat position or one on its
+        own side. MEASURED on CAPITALCOM:EURUSD 60 (v5 and v6 alike, short 3 open,
+        one bar of market orders): long 1 + short 5 + close -> short 2, the close
+        booked as a long round trip against the new short; the same with the
+        re-entry under another id, with ``close(qty=2)`` (short 3 left), with
+        ``close_all()``, and against a ``strategy.order`` short 2 (flat); a
+        re-entry of 1 against the close of 3 ends flat, not long 2; the close
+        placed before the re-entry, or with no re-entry, dies (long 1 left). The
+        mirror (long 3, short 1 + long 5 under another id + close) leaves long 2.
+        The wild `PPO Bull/Bear Divergence to High/Low Strategy` reference
+        (BINANCE:BTCUSDT 30m, 2026-09-17 15:00) hits it.
+
+        A close sized from two or more entries is not kept: it dies with them
+        (see :meth:`_close_group_spent`).
+
+        :return: True if ``order`` is such a close; it is then marked
+            :attr:`~Order.outlived_position` and must not be cancelled.
+        """
+        if (id(order) not in self._batch_waiting or order.order_type is not _order_type_close
+                or not order.is_market_order or order.book_seq is None or order.close_group is not None
+                or order.consumed or order.cancelled):
+            return False
+        order.outlived_position = True
+        return True
+
+    def _outlived_close_meets_position(self, order: Order) -> bool:
+        """Size a close kept by :meth:`_close_outlives_position` to the position it meets.
+
+        :return: False if it dies: the position is flat or on the close's own side.
+        """
+        if self.sign == 0.0 or self.sign == order.sign:
+            return False
+        if abs(order.size) > abs(self.size):
+            order.size = -self.size
         return True
 
     def _add_order(self, order: Order):
@@ -1881,6 +1939,8 @@ class SimPosition(PositionBase):
             # by long "3ESRA", with the reversal bar's `strategy.exit` bracket reached
             # on the very next bar -- TradingView fills nothing there in 5/5 events,
             # the long is first covered by the next bar's re-issued call.
+            if self._close_outlives_position(exit_order):
+                continue
             pending = self.entry_orders.get(exit_order.order_id) if carry_pending else None
             if (pending is not None and pending.sign > 0.0
                     and exit_order.order_id != reversing_id):
@@ -1916,7 +1976,8 @@ class SimPosition(PositionBase):
         if binding is not None:
             self._reduce_binding(binding, qty)
             return
-        bound_id = order.order_id if order.order_type == _order_type_close else None
+        bound_id = (order.order_id if order.order_type == _order_type_close
+                    and not order.outlived_position else None)
         if order.target_trade is not None:
             bound_id = order.target_trade.entry_id
         reversing_id = order.exit_id if order.reversal_leg else None
@@ -2006,6 +2067,7 @@ class SimPosition(PositionBase):
             # open trades oldest-first regardless of the from_entry binding —
             # the binding only sizes the order and gates its activation.
             close_any = (order.order_type == _order_type_close and order.order_id is not None
+                         and not order.outlived_position
                          and script.close_entries_rule == 'ANY')
             target_trade = order.target_trade
             new_open_trades = []
@@ -2060,7 +2122,10 @@ class SimPosition(PositionBase):
                     # record's entry and the short one its exit. `strategy.entry`
                     # placed short-then-long, long-then-short, three orders in one bar
                     # and unequal sizes all report the long leg as the entry, and
-                    # `strategy.order` behaves the same.
+                    # `strategy.order` behaves the same. So does a buying close that
+                    # outlived its own position (see _close_outlives_position) and
+                    # meets a short opened in the same batch (CAPITALCOM:EURUSD 60:
+                    # the close is the entry of a +3 record, the short entry its exit).
                     # Two things break the tie back into chronological order:
                     # * a different fill MOMENT — a reversal whose legs land on
                     #   different bars or different points of the bar walk keeps its
@@ -2075,7 +2140,7 @@ class SimPosition(PositionBase):
                     #   an order already in the book when the trade opened ties.
                     # Prices are equal here by construction, so only the labels and
                     # the direction move — the P&L is invariant.
-                    if (order.reversal_leg and trade.size < 0.0
+                    if ((order.reversal_leg or order.outlived_position) and trade.size < 0.0
                             and trade.entry_bar_index == closed_trade.exit_bar_index
                             and trade.entry_fill_node == self._walk_node
                             and order.placed_fill_seq < trade.entry_fill_seq
@@ -2247,7 +2312,7 @@ class SimPosition(PositionBase):
                 # zero-size fill that still counts as one, re-running a
                 # calc_on_order_fills body at the open of a bar with no real fill.
                 if (order.order_type == _order_type_close and order.order_id is not None
-                        and _size_round(order.size) == 0.0
+                        and _size_round(order.size) == 0.0 and not order.outlived_position
                         and (self._binding(order.entry_seq) is not None
                              if order.entry_seq is not None
                              else self._bound_qty(order.order_id) > 0.0)):
@@ -2439,6 +2504,8 @@ class SimPosition(PositionBase):
                 # A leg already committed to this bar-open gap batch survives the
                 # flat moment between a reversal's two legs (see gap_committed).
                 if exit_order.gap_committed:
+                    continue
+                if self._close_outlives_position(exit_order):
                     continue
                 self._remove_order(exit_order)
 
@@ -5271,8 +5338,10 @@ class SimPosition(PositionBase):
 
         # Process Market orders. The snapshot exists because fills mutate the dict;
         # an empty one has nothing to mutate, so it is not copied at all.
-        for index, order in enumerate(list(self.market_orders.values())
-                                      if self.market_orders else ()):
+        batch = list(self.market_orders.values()) if self.market_orders else []
+        self._batch_waiting = {id(order) for order in batch}
+        for index, order in enumerate(batch):
+            self._batch_waiting.discard(id(order))
             if index == queued_before_bar:
                 # The gap batch starts here, so it is armed only now: a MARKET
                 # order queued on an earlier bar still cancels an exit leg
@@ -5288,6 +5357,9 @@ class SimPosition(PositionBase):
             if order.cancelled or order.detached:
                 continue
             if self._close_group_spent(order):
+                self._remove_order(order)
+                continue
+            if order.outlived_position and not self._outlived_close_meets_position(order):
                 self._remove_order(order)
                 continue
             if order.order_type == _order_type_entry:
@@ -5425,6 +5497,7 @@ class SimPosition(PositionBase):
                   and order.limit is None and order.stop is None):
                 same_bar_entry_sign = order.sign
 
+        self._batch_waiting = set()
         # The batch is over: a leg that outlived it (its fill was a no-op) is
         # cancellable again from here on.
         for order in (self.exit_orders.values() if self.exit_orders else ()):
@@ -6139,9 +6212,13 @@ class SimPosition(PositionBase):
 
         def _apply_fill(order: Order, trigger: str) -> None:
             """Run the per-candidate fill, mirroring `_process_at_bar_open`."""
+            self._batch_waiting.discard(id(order))
             if order.cancelled:
                 return
             if self._close_group_spent(order):
+                self._remove_order(order)
+                return
+            if order.outlived_position and not self._outlived_close_meets_position(order):
                 self._remove_order(order)
                 return
             if order.order_type == _order_type_entry:
@@ -6189,8 +6266,10 @@ class SimPosition(PositionBase):
 
             # Phase 1: fill the initial candidates (market entries, previously-open
             # tick exits, current-bar limit/stop orders already executable at close).
+            self._batch_waiting = {id(order) for order, _trigger in candidates}
             for order, trigger in candidates:
                 _apply_fill(order, trigger)
+            self._batch_waiting = set()
 
             # Phase 2: an entry that filled in Phase 1 changes what the exit book can
             # do, in two ways. A same-bar `strategy.exit(..., profit=..., loss=...)`
