@@ -1478,6 +1478,22 @@ def _is_composed_leg_coid(event_coid: str, parent_coid: str | None) -> bool:
             and event_coid[len(parent_coid)] in (':', '_'))
 
 
+def _wire_anchor_price(extras: dict) -> float | None:
+    """A journal row's wire-unit conversion price (:data:`JOURNAL_WIRE_QTY_ANCHOR_EXTRA_KEY`).
+
+    :return: The anchor, positive and finite; ``None`` when the row carries none
+        or an unusable one.
+    """
+    raw = extras.get(JOURNAL_WIRE_QTY_ANCHOR_EXTRA_KEY)
+    if not isinstance(raw, (str, int, float)):
+        return None
+    try:
+        price = float(raw)
+    except ValueError:
+        return None
+    return price if price > 0.0 and math.isfinite(price) else None
+
+
 def _retired_exposure(extras: dict, filled: float) -> float:
     """A journal row's retired exposure, clamped into ``[0, filled]``."""
     retired_raw = extras.get(JOURNAL_EXPOSURE_RETIRED_EXTRA_KEY)
@@ -6713,6 +6729,31 @@ class OrderSyncEngine:
             rows[row.client_order_id] = filled if row.side == 'buy' else -filled
         return rows
 
+    def _owned_wire_booked_base(self) -> float | None:
+        """The base the run's own fills booked for its wire-unit journal rows.
+
+        Each owned row of :meth:`_durable_owned_rows` converts at its own
+        :data:`JOURNAL_WIRE_QTY_ANCHOR_EXTRA_KEY` (``base = wire / anchor``),
+        the price the plugin converted that row's fills at, so the sum is the
+        base those fills reported to the book.
+
+        :return: The booked base, signed; ``None`` without a store or when an
+            owned row carries no usable anchor.
+        """
+        if self._store_ctx is None:
+            return None
+        owned = self._durable_owned_rows()
+        base = 0.0
+        for row in self._store_ctx.iter_live_orders():
+            wire = owned.get(row.client_order_id)
+            if wire is None:
+                continue
+            anchor = _wire_anchor_price(row.extras or {})
+            if anchor is None:
+                return None
+            base += wire / anchor
+        return base
+
     def _journal_in_book_units(self) -> bool:
         """Whether this run's owned journal quantities share the book's unit.
 
@@ -7001,24 +7042,38 @@ class OrderSyncEngine:
         return loss if total > 0.0 else -loss
 
     def _adoptable_owned_size(
-            self, owned_signed: float, venue_entry_price: float,
+            self, owned_signed: float, venue_entry_price: float, venue_signed: float,
     ) -> float | None:
         """The run-owned exposure startup adoption may take, in the book's unit.
 
         The journal-owned exposure, less a reduction a still-standing report
-        recorded on its rows (:meth:`_reported_unattributed_loss`). A journal
-        in a venue wire unit (:data:`JOURNAL_WIRE_QTY_ANCHOR_EXTRA_KEY`,
-        inverse contracts) converts at the venue position's entry price
-        (``base = wire / price``), the conversion such a venue reports its
-        position at, so a run that holds the whole venue position adopts all
-        of it and a run sharing it with another party adopts only its share.
+        recorded on its rows (:meth:`_reported_unattributed_loss`).
+
+        A journal in a venue wire unit (:data:`JOURNAL_WIRE_QTY_ANCHOR_EXTRA_KEY`,
+        inverse contracts) is converted the way the plugin reports a venue
+        position holding exactly the run's contracts. While the venue holds the
+        contracts the run's own fills booked, it reports the base those fills
+        booked: each row converted at its own anchor
+        (:meth:`_owned_wire_booked_base`), which the venue's average entry price
+        misses by a fraction of a contract whenever a fill landed off its anchor
+        (measured live: bybit-inverse c463, a 179-contract short booked at
+        44992.5 against a 45009.14 average). A venue position matching that
+        booked base is the run's own, whole. Otherwise the contracts convert at
+        the venue position's entry price (``base = wire / price``), the price
+        such a venue reports any other position at, so a run that holds the
+        whole venue position adopts all of it and a run sharing it with another
+        party adopts only its share.
 
         :param owned_signed: :meth:`_durable_owned_signed_size`.
         :param venue_entry_price: The venue position's entry price.
+        :param venue_signed: The venue position, signed, in the book's unit.
         :return: The adoptable exposure, signed; ``None`` when a wire-unit
             journal cannot be converted (no venue entry price).
         """
         if not self._journal_in_book_units():
+            booked = self._owned_wire_booked_base()
+            if booked is not None and booked != 0.0 and _sizes_match(venue_signed, booked):
+                return booked
             if not (venue_entry_price > 0.0 and math.isfinite(venue_entry_price)):
                 return None
             return owned_signed / venue_entry_price
@@ -7403,7 +7458,8 @@ class OrderSyncEngine:
             if adopt_known and self._store_ctx is not None:
                 owned_signed = self._durable_owned_signed_size()
                 self._report_startup_reduction(broker_signed, owned_signed)
-                adoptable = self._adoptable_owned_size(owned_signed, broker_entry_price)
+                adoptable = self._adoptable_owned_size(
+                    owned_signed, broker_entry_price, broker_signed)
                 run_owned = adoptable is not None
                 if (adoptable is not None and not _sizes_match(broker_signed, adoptable)
                         and getattr(self._broker, 'position_port', None) is not None

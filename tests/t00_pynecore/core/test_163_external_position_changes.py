@@ -836,6 +836,36 @@ def __test_a_wire_unit_journal_adopts_only_the_runs_contracts_at_startup__(
 
 
 @pytest.mark.parametrize("side", ["long", "short"])
+def __test_a_wire_unit_journal_adopts_the_base_its_fills_booked_at_startup__(
+        tmp_path: Path, caplog: pytest.LogCaptureFixture, side: str,
+) -> None:
+    """A venue position reported in the base the run's fills booked is the run's whole.
+
+    The plugin reports a venue holding exactly the run's contracts in the base
+    its fills booked (179 contracts at their 44992.5 anchor), which the
+    venue's 45009.14 average entry misses by 1.5e-06 BTC: converting the
+    journal at the average clamped the adoption below the venue and left that
+    dust as another party's exposure (measured live: bybit-inverse c463).
+    """
+    sign = 1.0 if side == "long" else -1.0
+    booked = 179.0 / 44_992.5
+    with BrokerStore(tmp_path / "broker.sqlite", plugin_name=PLUGIN) as store:
+        ctx = _open_ctx(store)
+        _entry_row(ctx, "row-e", "E", 179.0, side="buy" if side == "long" else "sell",
+                   extras={JOURNAL_WIRE_QTY_ANCHOR_EXTRA_KEY: "44992.5"})
+        venue = ExchangePosition(
+            symbol=SYMBOL, side=side, size=booked, entry_price=45_009.14,
+            unrealized_pnl=0.0, liquidation_price=None, leverage=1.0, margin_mode="cross",
+        )
+        engine, pos = _engine(_Broker(position=venue), ctx)
+        engine.reconcile()
+
+        assert pos.size == sign * booked
+        assert not [r for r in caplog.records if "startup adoption limited" in r.getMessage()]
+        ctx.close()
+
+
+@pytest.mark.parametrize("side", ["long", "short"])
 def __test_exposure_on_top_of_a_reported_reduction_is_not_adopted_at_restart__(
         tmp_path: Path, caplog: pytest.LogCaptureFixture, side: str,
 ) -> None:

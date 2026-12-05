@@ -53,8 +53,10 @@ A plugin that journals a row's ``qty`` / ``filled_qty`` in a venue wire unit
 instead of the engine's base unit (Bybit inverse contracts) records the
 conversion price here (``base = wire / price``). The sync engine compares
 journal quantities with the book and the venue only when no owned row carries
-it; startup adoption converts the run's owned wire quantity at the venue
-position's entry price, the price such a venue reports its position at.
+it. Startup adoption takes a venue position matching the base the run's own
+rows booked (each converted at its own anchor) as the run's whole, and
+converts the run's owned wire quantity at the venue position's entry price
+otherwise, the price such a venue reports any other position at.
 """
 
 
