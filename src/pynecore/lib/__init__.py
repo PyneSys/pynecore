@@ -1,6 +1,14 @@
 """
 Builtin library of Pyne
 """
+# Before the @pyne submodules (``ta``, ``_math_stateful``, ...): they must load
+# through the transforming loader. ``pynecore.__init__`` normally installs the
+# hook, but it never runs when ``pynecore`` resolves as a namespace package (an
+# interpreter whose working directory holds a ``pynecore/`` directory without
+# an ``__init__.py``, like the monorepo root, which shadows the editable
+# ``src/pynecore``), and then only a cached transformed ``.pyc`` would hide it.
+# Importing the module installs the hook.
+from ..core import import_hook as _import_hook  # noqa: F401
 from typing import TYPE_CHECKING, TypeAlias, Any, TypeVar, \
     overload as _typing_overload
 

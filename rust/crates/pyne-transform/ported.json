@@ -37,7 +37,7 @@
   },
   "ConstFold": {
     "module": "const_fold",
-    "digest": "b56f62fbaea116bb6d7f1d99c8ded2e7a048f083a9f1cd6e8a8855823b3bcd26"
+    "digest": "63245f72b1e73ec811a37b2aa2601099b64795cd3bed012baeb1a373ffc75d05"
   },
   "DynamicDefault": {
     "module": "dynamic_default",

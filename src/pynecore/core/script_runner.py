@@ -20,12 +20,6 @@ from functools import partial
 from pathlib import Path
 from datetime import datetime, UTC
 
-# Before anything that pulls in ``pynecore.lib``: its @pyne submodules must load
-# through the transforming loader. ``pynecore.__init__`` normally installs the
-# hook, but it never runs when ``pynecore`` resolves as a namespace package (the
-# CLI launched from the monorepo root, whose top-level ``pynecore/`` directory
-# shadows the editable ``src/pynecore``), and then only a cached transformed
-# ``.pyc`` would hide it. Importing the module installs the hook.
 from pynecore.core import import_hook
 from pynecore import lib
 from pynecore.core import script as script_mod
