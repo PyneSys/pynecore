@@ -4,15 +4,19 @@
 Regression test for a default-sized entry's bracket exit covering the WHOLE fill.
 
 A default-sized (percent_of_equity / cash) price-based entry sizes its quantity
-at PLACEMENT only as a margin-check estimate (a buy limit uses ``min(limit,
-close)``), then re-resolves to the real quantity at the actual fill price. Its
-no-qty bracket exit (``strategy.exit(id, from_entry)`` — the "rest" leg that
-closes the whole entry) reserved off that placement estimate. When the fill
-price is LOWER than the estimate price (the open gaps below the buy limit), the
-entry re-sizes UP while the exit stayed frozen, so the exit under-closed the
-fill and stranded a sliver that surfaced as a spurious second trade. Observed on the wild corpus (Divergence Strategy [Trendoscope®],
-BINANCE:BTCUSDT 30m: TV one entry of 2.59141, PyneCore 2.59141 + a 0.00528
-sliver closed later by ``strategy.close``).
+at PLACEMENT as a margin-check estimate (a buy limit uses ``min(limit, close)``)
+and resolves it again when it fills. Its no-qty bracket exit
+(``strategy.exit(id, from_entry)`` — the "rest" leg that closes the whole entry)
+reserves off that placement estimate, so an entry resolving larger than the
+estimate would strand a sliver that surfaces as a spurious second trade.
+Observed on the wild corpus (Divergence Strategy [Trendoscope®], BINANCE:BTCUSDT
+30m: TV one entry of 2.59141, PyneCore 2.59141 + a 0.00528 sliver closed later by
+``strategy.close``).
+
+The scenario gaps the open below a buy limit. TradingView sizes a gapped limit at
+its level, not at the open it fills at (TV-verified on NASDAQ:TSLA 15min, see
+test_174), so the entry fills at the open with the level-sized quantity, and the
+exit must close all of it in one trade.
 """
 from pynecore.lib import script, strategy, bar_index
 
@@ -28,10 +32,9 @@ from pynecore.lib import script, strategy, bar_index
     pyramiding=4,
 )
 def main():
-    # Buy limit BELOW the bar-0 close (close 110, limit 105): the placement
-    # estimate sizes at 105, the next bar opens at 100 and the limit fills
-    # there -> larger deferred quantity. The no-qty bracket exit must cover
-    # that full fill.
+    # Buy limit BELOW the bar-0 close (close 110, limit 105): the entry is
+    # sized at 105, the next bar opens at 100 and the limit fills there. The
+    # no-qty bracket exit must cover that full fill.
     if bar_index == 0:
         strategy.entry("L", strategy.long, limit=105.0)
         strategy.exit("X", "L", stop=90.0, limit=200.0)
@@ -59,17 +62,16 @@ def __test_helper_make_syminfo():
 # noinspection PyShadowingNames
 def __test_deferred_entry_closed_in_one_trade__(script_path, module_key):
     """
-    A default-sized entry that re-sizes UP at fill is closed in a SINGLE trade.
+    A default-sized entry whose limit the open gapped through closes in a SINGLE trade.
 
     * bar 0: buy limit at 105 (below the 110 close) + a no-qty bracket exit.
-      The placement estimate sizes the entry at 105 (qty ~1902.86).
-    * bar 1: opens at 100 -> the limit fills at 100, re-sizing UP to ~1998.00.
+      The entry is sized at 105 (qty ~1902.86).
+    * bar 1: opens at 100 -> the limit fills at 100, still sized at 105.
     * bar 2: high 205 crosses the 200 limit -> the whole position exits at 200.
     * bar 4: strategy.close is a no-op if nothing was stranded.
 
-    The pre-fix behavior closed only the frozen estimate slice at 200 and left
-    the sliver open, which strategy.close then closed at 205 as a
-    spurious second trade.
+    A stranded sliver would surface as a second trade closed by
+    strategy.close at 205.
     """
     import sys
     from pathlib import Path
@@ -107,14 +109,10 @@ def __test_deferred_entry_closed_in_one_trade__(script_path, module_key):
     assert abs(trade.entry_price - 100.00) < 1e-9, f"entry_price={trade.entry_price}"
     assert abs(trade.exit_price - 200.00) < 1e-9, f"exit_price={trade.exit_price}"
 
-    # The single trade must carry the FULL fill-time quantity, not the smaller
-    # placement estimate (200000 / (105 * 1.001) ~= 1902.86).
-    estimate_qty = 200000.0 / (105.00 * 1.001)
-    full_fill_qty = 200000.0 / (100.00 * 1.001)
-    assert abs(trade.size) > estimate_qty, (
-        f"exit closed only the frozen estimate slice: size={trade.size}"
-    )
-    assert abs(abs(trade.size) - full_fill_qty) < 1e-3, (
-        f"trade must close the whole deferred fill, got {trade.size} "
-        f"(expected ~{full_fill_qty})"
+    # The single trade carries the whole entry, sized at the 105 limit level
+    # rather than at the 100 open it filled at (200000 / (105 * 1.001)).
+    level_qty = 200000.0 / (105.00 * 1.001)
+    assert abs(abs(trade.size) - level_qty) < 1e-3, (
+        f"trade must close the whole entry sized at its level, got {trade.size} "
+        f"(expected ~{level_qty})"
     )

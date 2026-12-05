@@ -382,6 +382,7 @@ class Order:
         "budget_money",  # Money budget of a default-sized entry frozen at (last) placement
         "budget_pv",  # Account point value (quote->account rate) frozen with it
         "budget_price",  # Would-execute price at that placement: the level, or the close past it
+        "oca_reduced",  # Quantity oca.reduce fills took off a default-sized entry before it resolved
         "filled_qty",  # Live: quantity of this entry order already reflected in open_trades
         #               (its full size once the venue completed it, net of a base-coin fee)
         "flip_extra",  # Reversal flip magnitude frozen at creation (added back on deferred re-size)
@@ -510,6 +511,7 @@ class Order:
         self.budget_money: float | None = None
         self.budget_pv: float | None = None
         self.budget_price: float | None = None
+        self.oca_reduced = 0.0
         # Live-only fill accounting: how much of this retained entry order has
         # already been recorded as an open trade. The simulator removes a
         # market entry order on fill, so it stays 0.0 there; the live broker
@@ -1604,6 +1606,13 @@ class SimPosition(PositionBase):
             # Both entry and normal orders are stored in entry_orders dict
             existing_order = self.entry_orders.get(order.order_id)
             self.entry_orders[order.order_id] = order
+            # A queued market order replaced by a price-based one of the same id
+            # must leave the market book too, or it would still fill at the next
+            # open, beyond the reach of a cancel of that id.
+            if existing_order is not None and existing_order.is_market_order:
+                previous_key = _market_order_key(existing_order)
+                if self.market_orders.get(previous_key) is existing_order:
+                    del self.market_orders[previous_key]
 
         # Remove existing order from order book before adding new one. A re-issue
         # that leaves the price levels and the quantity alone modifies the resting
@@ -1666,6 +1675,12 @@ class SimPosition(PositionBase):
         order = self.entry_orders.get(order_id)
         if order:
             self._remove_order(order)
+            # TV-verified (BINANCE:ETHUSDT.P 15min, 2026-12-04): cancelling a member
+            # of an oca.cancel group cancels the rest of the group, just as its
+            # fill would. A cancelled oca.reduce or oca.none member leaves the
+            # others untouched.
+            if order.oca_name and order.oca_type == _oca.cancel:
+                self._cancel_oca_group(order.oca_name, order)
 
     def _cancel_all_orders(self) -> None:
         # Market orders live in their own dict too, so clearing the books alone
@@ -1679,26 +1694,34 @@ class SimPosition(PositionBase):
         self.exit_orders.clear()
         self.orderbook.clear()
 
+    # TV-verified (BINANCE:ETHUSDT.P 15min, 2026-12-04): an OCA group is the pair
+    # of name and type. Orders that share the name but not the type are separate
+    # groups, so the helpers below never touch them: an oca.cancel fill or cancel
+    # leaves same-name oca.none, oca.reduce and strategy.exit orders alone, and an
+    # oca.reduce fill (an exit leg included) leaves same-name oca.cancel orders.
+
     def _cancel_oca_group(self, oca_name: str, executed_order: Order):
-        """Cancel all orders in the same OCA group except the executed one"""
+        """Cancel all orders of the oca.cancel group except the executed one"""
         # Cancel entry orders in the same OCA group
         for order in list(self.entry_orders.values()):
-            if order.oca_name == oca_name and order != executed_order:
+            if (order.oca_name == oca_name and order.oca_type == _oca.cancel
+                    and order != executed_order):
                 self._remove_order(order)
 
         # Cancel exit orders in the same OCA group (consumed tombstones are
         # retired — they keep their reservation until the entry fully closes)
         for order in list(self.exit_orders.values()):
-            if order.oca_name == oca_name and order != executed_order and not order.consumed:
+            if (order.oca_name == oca_name and order.oca_type == _oca.cancel
+                    and order != executed_order and not order.consumed):
                 self._remove_order(order)
 
     def _reduce_oca_group(self, oca_name: str, filled_size: PyneFloat):
-        """Reduce the size of all orders in the same OCA group"""
+        """Reduce the size of all orders of the oca.reduce group"""
         reduction = abs(filled_size)
 
         # Reduce entry orders
         for order in list(self.entry_orders.values()):
-            if order.oca_name == oca_name and not order.cancelled:
+            if order.oca_name == oca_name and order.oca_type == _oca.reduce and not order.cancelled:
                 new_size = abs(order.size) - reduction
                 if new_size <= 0:
                     # Mark order as cancelled if size would be 0 or negative
@@ -1706,11 +1729,16 @@ class SimPosition(PositionBase):
                 else:
                     # Keep original sign
                     order.size = new_size * order.sign
+                    # A default-sized entry re-resolves its quantity at the
+                    # fill, so the reduction is also kept to come off that.
+                    if order.deferred_qty:
+                        order.oca_reduced += reduction
 
         # Reduce exit orders (skip consumed tombstones: a leg that fired its
         # slice is retired and keeps its reservation until the entry closes)
         for order in list(self.exit_orders.values()):
-            if order.oca_name == oca_name and not order.cancelled and not order.consumed:
+            if (order.oca_name == oca_name and order.oca_type == _oca.reduce
+                    and not order.cancelled and not order.consumed):
                 new_size = abs(order.size) - reduction
                 if new_size <= 0:
                     self._remove_order(order)
@@ -2568,11 +2596,20 @@ class SimPosition(PositionBase):
         close_only = False
         # Apply risk management only to entry orders, not normal orders from strategy.order()
         if order.order_type == _order_type_entry or order.order_type == _order_type_normal:
-            # A default-sized order settles its quantity at the actual fill price
+            # A default-sized order settles its quantity at the actual fill
+            # price, except a limit that was already past the close when
+            # placed: the open stepped away from it and it fills later at its
+            # level, but it is sized at the placement close. TV-verified
+            # (NASDAQ:TSLA 15min, 2026-12-05) on every such fill of the probe.
             if order.deferred_qty:
-                self._resolve_deferred_qty(
-                    order, price if order.triggered_stop is None
-                    else _stop_limit_sizing_price(order, price))
+                if order.triggered_stop is not None:
+                    sizing_price = _stop_limit_sizing_price(order, price)
+                elif (order.stop is None and order.budget_price is not None
+                        and order.budget_price != order.limit):
+                    sizing_price = order.budget_price
+                else:
+                    sizing_price = price
+                self._resolve_deferred_qty(order, sizing_price)
                 if order.size == 0.0:
                     self._remove_order(order)
                     return False
@@ -4580,10 +4617,10 @@ class SimPosition(PositionBase):
         sized off the placement bar's equity, reproduced one-shot by probe;
         an order re-placed every bar degenerates to prev-close equity, which
         is what earlier fill-time measurements saw). For those the
-        placement-time size was only the margin-check estimate — a marketable
-        limit filling at the open re-sizes here. A stop the open gapped through
-        is not re-priced: its caller passes the would-execute price frozen at
-        placement (``Order.budget_price``). Market entries never defer:
+        placement-time size was only the margin-check estimate. A stop or a
+        limit the open gapped through, and a limit already marketable when
+        placed, is not re-priced: its caller passes the would-execute price
+        frozen at placement (``Order.budget_price``). Market entries never defer:
         they keep the placement-close size computed in ``entry``
         (TV-probe-verified). The reversal flip component stays frozen from
         creation (TV computes the flip quantity at order creation time).
@@ -4607,12 +4644,36 @@ class SimPosition(PositionBase):
         if not (0.0 < qty < math.inf):  # unsizable_qty
             order.size = 0.0
             return
-        size = _size_floor((qty + order.flip_extra) * order.sign)
-        if size != 0.0:
+        # TV-verified (BINANCE:ETHUSDT.P 15min, 2026-12-05): the quantity that
+        # oca.reduce fills took off the order while it rested comes off the
+        # quantity resolved here, at the fill, and off the WHOLE order: a
+        # reduction larger than the money-sized part eats into the reversal
+        # flip part instead of cancelling the order.
+        # The reductions are fills, whole lots, so they come off in lot counts
+        # after the money-sized part is floored: subtracting them from the raw
+        # quotient first would let float dirt cost a lot that is still there.
+        flip_extra = order.flip_extra
+        if order.oca_reduced > 0.0:
+            rfactor = syminfo._size_round_factor  # noqa
+            money_lots = int(qty * rfactor) - round(order.oca_reduced * rfactor)
+            flip_lots = round(flip_extra * rfactor)
+            if money_lots < 0:
+                flip_lots += money_lots
+                money_lots = 0
+            if money_lots + flip_lots <= 0:
+                order.size = 0.0
+                return
+            unit = 1.0 / rfactor
+            qty = money_lots * unit
+            flip_extra = flip_lots * unit
+            size = _size_units((money_lots + flip_lots) * unit * order.sign)
+        else:
+            size = _size_floor((qty + flip_extra) * order.sign)
+        if size != 0.0 and qty > 0.0:
             # The big-money sizing judgment applies to the money-sized part of
             # the order only; the reversal flip component is the old position,
             # already an exact lot multiple.
-            flip = order.flip_extra * order.sign
+            flip = flip_extra * order.sign
             size = _judge_money_entry(size - flip, float(fill_price), money=money) + flip
         order.size = size
         # A default-sized entry that resolves LARGER than its placement estimate
@@ -5428,12 +5489,22 @@ class SimPosition(PositionBase):
             # close, gapped fills -> stop+slip in every case, 1128 of them fit
             # nothing else; stop below close -> close+slip in every case,
             # stop+slip in 2.
+            # A limit the open gapped through, or one already past the close
+            # when placed, is sized the same way without slippage: at its limit
+            # level, or at the placement close. TV-verified (2026-12-05), with
+            # strategy.entry and strategy.order, long and short, with and
+            # without an OCA group: BINANCE:ETHUSDT.P 15min, 398/398 marketable
+            # limits at the placement close (100 of them off the open);
+            # NASDAQ:TSLA 15min, 50/50 overnight gaps through the level at the
+            # level, never at the open.
             # A stop-limit is sized at that frozen price wherever it fills (see
             # ``_stop_limit_sizing_price``).
             if order.deferred_qty:
                 sizing_price = fill_price
                 if order.triggered_stop is not None:
                     sizing_price = _stop_limit_sizing_price(order, fill_price)
+                elif order.budget_price is not None and gap_trigger == 'limit':
+                    sizing_price = order.budget_price
                 elif (gap_trigger == 'stop' and order.limit is None
                         and order.budget_price is not None):
                     sizing_price = (order.budget_price
