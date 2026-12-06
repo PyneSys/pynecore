@@ -513,6 +513,10 @@ def __test_startup_failure_does_not_wait_for_the_shutdown_budget__(monkeypatch):
     # The reap waits out its whole window on this producer: shrink the window's
     # 1 s floor, still twice the connect timeout
     monkeypatch.setattr(live_runner, "_STARTUP_JOIN_FLOOR_S", 0.1)
+    # The producer outlives the bounded reap; short teardown windows let it end
+    # inside this test instead of running on into later ones
+    monkeypatch.setattr(live_runner, "_LATE_CONNECT_GRACE_S", 0.05)
+    monkeypatch.setattr(live_runner, "_LOOP_SWEEP_GRACE_S", 0.05)
 
     class NeverStoppingProvider(MockLiveProvider):
         initial_connect_timeout = 0.05
@@ -525,6 +529,7 @@ def __test_startup_failure_does_not_wait_for_the_shutdown_budget__(monkeypatch):
                     continue
 
     provider = NeverStoppingProvider([])
+    before = {t.ident for t in threading.enumerate()}
     started = time.monotonic()
 
     with pytest.raises(
@@ -542,6 +547,72 @@ def __test_startup_failure_does_not_wait_for_the_shutdown_budget__(monkeypatch):
         )
 
     assert time.monotonic() - started < 3.0
+
+    for producer in [t for t in threading.enumerate()
+                     if t.name == "live-provider" and t.ident not in before]:
+        producer.join(timeout=5.0)
+        assert not producer.is_alive(), "provider thread outlived its loop sweep"
+
+
+def __test_cancel_ignoring_connect_is_closed_before_its_loop_closes__(monkeypatch, caplog):
+    """A connect() still ignoring its cancel at loop close is closed, not left pending.
+
+    The owned loop's exit sweep is bounded, so a handshake that never lets a
+    cancellation through outlives it. Closing the loop with that task still
+    pending left it to the garbage collector: asyncio reported "Task was
+    destroyed but it is pending!" at some later collection, and the handshake's
+    own cleanup (its ``finally``) ran only then, on whichever thread happened to
+    trigger the collection. The sweep now closes such a coroutine itself, on the
+    provider thread, before the loop goes away.
+    """
+    import gc
+    import pytest
+
+    monkeypatch.setattr(live_runner, "_STARTUP_JOIN_FLOOR_S", 0.1)
+    monkeypatch.setattr(live_runner, "_LATE_CONNECT_GRACE_S", 0.05)
+    monkeypatch.setattr(live_runner, "_LOOP_SWEEP_GRACE_S", 0.05)
+    cleanup_threads: list[str] = []
+
+    class _CancelIgnoringProvider(MockLiveProvider):
+        initial_connect_timeout = 0.05
+
+        async def connect(self):
+            try:
+                while True:
+                    try:
+                        await asyncio.Event().wait()
+                    except asyncio.CancelledError:
+                        continue
+            finally:
+                cleanup_threads.append(threading.current_thread().name)
+
+    before = {t.ident for t in threading.enumerate()}
+    with pytest.raises(
+        TimeoutError,
+        match="initial provider connection exceeded its timeout",
+    ):
+        list(
+            live_ohlcv_generator(
+                _CancelIgnoringProvider([]),
+                "BTC/USDT",
+                "1D",
+                raise_on_connect_failure=True,
+            )
+        )
+
+    # The startup reap is bounded, so the producer may still be winding down
+    for producer in [t for t in threading.enumerate()
+                     if t.name == "live-provider" and t.ident not in before]:
+        producer.join(timeout=5.0)
+        assert not producer.is_alive(), "provider thread outlived its loop sweep"
+
+    assert cleanup_threads == ["live-provider"], \
+        "the handshake was not closed on the provider thread before its loop closed"
+
+    gc.collect()
+    destroyed_pending = [r for r in caplog.records
+                         if "Task was destroyed but it is pending" in r.getMessage()]
+    assert destroyed_pending == []
 
 
 # --- Shutdown-while-reconnecting regression --------------------------------

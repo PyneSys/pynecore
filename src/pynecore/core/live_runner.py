@@ -61,6 +61,7 @@ and the last warmup bar was still forming then, its close is awaited like
 any other slot's: the history supplies it when the socket does not.
 """
 import asyncio
+import inspect
 import logging
 import sys
 import time
@@ -753,6 +754,39 @@ async def _connect_closing_if_abandoned(provider: LiveProviderPlugin,
         pass
 
 
+def _close_cancel_ignoring_task(task: 'asyncio.Task') -> bool:
+    """Close the coroutine of a task that keeps suppressing its cancellation.
+
+    Called by the owned loop's exit sweep once its grace window is over. Closing
+    the coroutine raises ``GeneratorExit`` at the ``await`` it is suspended on,
+    which a ``CancelledError`` handler does not catch, so the provider code's own
+    cleanup (``finally`` blocks, ``async with`` exits that need no further
+    ``await``) runs now, on the provider thread, while the loop is still open.
+    The task itself is still pending after that; one more cancel wakes it, and
+    its next step throws into the closed coroutine, which ends it cancelled.
+
+    :param task: A task still pending after the sweep's cancel and grace window.
+    :return: ``True`` when the coroutine is closed and the task will end on the
+             next loop iteration; ``False`` when it cannot be closed (not a
+             native coroutine, or one that ignores ``GeneratorExit`` too).
+    """
+    coro = task.get_coro()
+    if not inspect.iscoroutine(coro):
+        return False
+    # Provider cleanup that raises still closes the coroutine; one that ignores
+    # GeneratorExit raises RuntimeError and stays suspended. The state check
+    # below tells the two apart.
+    # noinspection PyBroadException
+    try:
+        coro.close()
+    except Exception:  # noqa: BLE001
+        pass
+    if inspect.getcoroutinestate(coro) != inspect.CORO_CLOSED:
+        return False
+    task.cancel()
+    return True
+
+
 def _close_owned_loop(loop: 'asyncio.AbstractEventLoop') -> None:
     """Close the runner-owned provider loop, sweeping leftovers with a bound.
 
@@ -764,7 +798,11 @@ def _close_owned_loop(loop: 'asyncio.AbstractEventLoop') -> None:
     hangs on that provider's goodwill. Everything that matters — ``can_shutdown``
     polling, ``disconnect()``, the window for late handshakes to close themselves
     — has already run in ``_graceful_shutdown`` by the time we get here, so what
-    is still pending gets a grace window and then the loop closes without it.
+    is still pending gets a grace window. A task that ignores its cancellation
+    even then is closed hard (:func:`_close_cancel_ignoring_task`) rather than
+    left pending on a closed loop, where it could never run again and the
+    garbage collector would finalise it at some arbitrary later point, on
+    whichever thread triggered the collection.
 
     :param loop: The loop this runner created and therefore owns.
     """
@@ -775,14 +813,23 @@ def _close_owned_loop(loop: 'asyncio.AbstractEventLoop') -> None:
                 task.cancel()
             loop.run_until_complete(
                 asyncio.wait(pending, timeout=_LOOP_SWEEP_GRACE_S))
+            stuck = [t for t in pending if not t.done()]
+            if stuck:
+                logger.warning(
+                    "%d provider task(s) ignored their cancellation; closing them "
+                    "with the provider loop", len(stuck))
+                closed = [t for t in stuck if _close_cancel_ignoring_task(t)]
+                if closed:
+                    loop.run_until_complete(
+                        asyncio.wait(closed, timeout=_LOOP_SWEEP_GRACE_S))
             for task in pending:
                 if task.done() and not task.cancelled():
                     task.exception()  # consume, never logged as unretrieved
-            stuck = sum(1 for t in pending if not t.done())
-            if stuck:
+            unclosable = sum(1 for t in pending if not t.done())
+            if unclosable:
                 logger.warning(
-                    "%d provider task(s) ignored their cancellation; closing the "
-                    "provider loop without them", stuck)
+                    "%d provider task(s) refused to close; closing the provider "
+                    "loop without them", unclosable)
         # The two wind-down steps ``asyncio.run`` also performs — bounded here,
         # because provider code reaches both. ``shutdown_asyncgens`` runs the
         # ``aclose()`` finalisation of the provider's own feed generators, and
