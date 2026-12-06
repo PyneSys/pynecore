@@ -43,7 +43,7 @@ def main():
 
 
 def __test_math__(runner, dummy_ohlcv_iter, file_reader, log_comparator):
-    """ Functions """
+    """Every ``math.*`` function logs the TradingView value for fixed arguments."""
     tv_log_out = file_reader(subdir="data", suffix=".txt")
     run_iter = runner(dummy_ohlcv_iter).run_iter()
     with log_comparator(tv_log_out):

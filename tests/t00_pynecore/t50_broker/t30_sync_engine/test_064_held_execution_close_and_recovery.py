@@ -33,7 +33,7 @@ from pynecore.core.broker.sync_engine import (
     OrderSyncEngine,
 )
 
-from ._cancel_tentative_harness import (
+from .._cancel_tentative_harness import (
     BAR_TS,
     _ct_order_event,
     _ct_unknown_execution,

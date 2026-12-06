@@ -17,7 +17,7 @@ def main():
 
 
 def __test_dmi__(csv_reader, runner, dict_comparator, log):
-    """ DMI """
+    """``ta.dmi`` +DI, -DI and ADX match the TradingView export."""
     with csv_reader('dmi.csv', subdir="data") as cr:
         for i, (candle, plot) in enumerate(runner(cr).run_iter()):
             dict_comparator(plot, candle.extra_fields)  # I cannot make it more precise

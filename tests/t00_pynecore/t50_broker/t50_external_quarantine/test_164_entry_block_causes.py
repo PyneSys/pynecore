@@ -20,7 +20,7 @@ from pynecore.core.broker.models import (
 )
 from types import SimpleNamespace
 
-from ..t30_sync_engine._cancel_tentative_harness import (
+from .._cancel_tentative_harness import (
     _ct_order_event,
     _HeldCloseBroker,
     _mk_engine,

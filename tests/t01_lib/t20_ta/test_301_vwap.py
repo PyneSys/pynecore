@@ -6,7 +6,7 @@
 from pynecore.lib import script, ta, close, color, plot, timeframe
 
 
-@script.indicator(title="VWAP Test", shorttitle="vwma", overlay=True)
+@script.indicator(title="VWAP Test", shorttitle="vwap", overlay=True)
 def main():
     plot(ta.vwap(close), "ta.vwap(close)", color.white, 3)
     plot(ta.vwap(close, timeframe.change("240")), "ta.vwap(close, timeframe.change(\"240\"))", color.yellow, 2)
@@ -19,7 +19,7 @@ def main():
 
 # noinspection PyShadowingNames
 def __test_vwap__(csv_reader, runner, dict_comparator, log):
-    """ VWAP """
+    """``ta.vwap`` unanchored, anchored and with stdev bands matches the TradingView export."""
     from pathlib import Path
     syminfo_path = Path(__file__).parent / "data" / "vwap.toml"
     with csv_reader('vwap.csv', subdir="data") as cr:

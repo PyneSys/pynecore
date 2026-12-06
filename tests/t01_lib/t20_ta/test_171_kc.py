@@ -6,7 +6,7 @@
 from pynecore.lib import script, ta, close
 
 
-@script.indicator(title="BB Test", shorttitle="BB_T", overlay=True)
+@script.indicator(title="KC Test", shorttitle="KC_T", overlay=True)
 def main():
     # This also tests the stdev and variance functions
     base, upper, lower = ta.kc(close, 20, 2)
@@ -19,7 +19,7 @@ def main():
 
 
 def __test_kc__(csv_reader, runner, dict_comparator, log):
-    """ KC / KCW """
+    """``ta.kc`` bands and ``ta.kcw`` match the TradingView export."""
     with csv_reader('kc.csv', subdir="data") as cr:
         for i, (candle, plot) in enumerate(runner(cr).run_iter()):
             dict_comparator(plot, candle.extra_fields, abs_tol=1e-10, rel_tol=1e-7)

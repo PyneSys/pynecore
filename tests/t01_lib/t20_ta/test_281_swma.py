@@ -14,7 +14,7 @@ def main():
 
 
 def __test_swma__(csv_reader, runner, dict_comparator, log):
-    """ SWMA """
+    """``ta.swma`` of hlc3 matches the TradingView export."""
     with csv_reader('ma.csv', subdir="data") as cr:
         for i, (candle, plot) in enumerate(runner(cr).run_iter()):
             dict_comparator(plot, candle.extra_fields)

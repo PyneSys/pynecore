@@ -47,7 +47,7 @@ def main():
 
 # noinspection PyShadowingNames
 def __test_pivot_point_levels__(csv_reader, runner, dict_comparator, log):
-    """Pivot Point Levels"""
+    """``ta.pivot_point_levels`` of five types on a daily anchor match the TradingView export."""
     from pathlib import Path
     syminfo_path = Path(__file__).parent / "data" / "pivot_point_levels.toml"
     with csv_reader('pivot_point_levels.csv', subdir="data") as cr:

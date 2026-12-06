@@ -15,7 +15,7 @@ def main():
 
 
 def __test_ema__(csv_reader, runner, dict_comparator, log):
-    """ EMA """
+    """``ta.ema`` of close and ohlc4 matches the TradingView export."""
 
     with csv_reader('ma.csv', subdir="data") as cr:
         for i, (candle, plot) in enumerate(runner(cr).run_iter()):

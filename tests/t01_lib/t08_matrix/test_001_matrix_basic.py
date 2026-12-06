@@ -340,7 +340,7 @@ def main():
 
 
 def __test_matrix_basic__(runner, dummy_ohlcv_iter, file_reader, log_comparator):
-    """ Basic """
+    """The ``matrix.*`` construction, algebra and property functions match TradingView."""
     tv_log_out = file_reader(subdir="data", suffix=".txt")
     run_iter = runner(dummy_ohlcv_iter).run_iter()
     with log_comparator(tv_log_out):

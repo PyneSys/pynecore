@@ -15,7 +15,7 @@ def main():
 
 # noinspection PyShadowingNames
 def __test_valuewhen__(csv_reader, runner, dict_comparator, log):
-    """ Valuewhen """
+    """``ta.valuewhen`` of the close at the previous SMA cross matches the TradingView export."""
     with csv_reader('valuewhen.csv', subdir="data") as cr:
         for i, (candle, plot) in enumerate(runner(cr).run_iter()):
             dict_comparator(plot, candle.extra_fields)

@@ -18,7 +18,7 @@ def main():
 
 
 def __test_na__(csv_reader, runner, dict_comparator, log):
-    """ NA """
+    """``na``, ``nz`` and ``fixnan`` on an every-other-bar na series match TradingView."""
     with csv_reader('na.csv', subdir="data") as cr:
         for i, (candle, _plot) in enumerate(runner(cr).run_iter()):
             dict_comparator(_plot, candle.extra_fields)

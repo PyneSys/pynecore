@@ -96,7 +96,7 @@ def main():
 
 
 def __test_map_types__(runner, dummy_ohlcv_iter, file_reader, log_comparator):
-    """ Types """
+    """Maps with int keys and float, bool, color, map and array values match TradingView."""
     tv_log_out = file_reader(subdir="data", suffix=".txt")
     run_iter = runner(dummy_ohlcv_iter).run_iter()
     with log_comparator(tv_log_out):

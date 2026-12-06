@@ -593,8 +593,8 @@ def main(length: int):
     assert diags[1].code == 'E0018' and diags[1].args == ('nosuch',)
 
 
-def __test_an_unannotated_parameter_is_the_cause__():
-    """An unannotated parameter called with typed arguments reports nothing."""
+def __test_an_unannotated_parameter_with_typed_arguments_is_not_reported__():
+    """A helper with an unannotated parameter, called with typed arguments, reports nothing."""
     diags = _type_diags(HEAD + '''
 def helper(x):
     return x + 1

@@ -15,7 +15,7 @@ def main():
 
 
 def __test_alma__(csv_reader, runner, dict_comparator, log):
-    """ ALMA """
+    """``ta.alma`` with two offset and sigma settings matches the TradingView export."""
     with csv_reader('ma.csv', subdir="data") as cr:
         for i, (candle, plot) in enumerate(runner(cr).run_iter()):
             dict_comparator(plot, candle.extra_fields)

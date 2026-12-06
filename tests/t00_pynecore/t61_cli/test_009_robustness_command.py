@@ -39,7 +39,7 @@ def main():
 @pytest.fixture
 def __test_helper_workdir__(tmp_path, monkeypatch) -> Path:
     """A workdir with an hourly sine-wave data file and a strategy next to it."""
-    monkeypatch.setattr(app_state, '_workdir', app_state._workdir)
+    monkeypatch.setattr(app_state, 'workdir', app_state.workdir)
     monkeypatch.setattr(sys, 'excepthook', sys.excepthook)
     monkeypatch.delenv('PYNE_DATA_DIR', raising=False)
     monkeypatch.setenv('PYNE_SAVE_SCRIPT_TOML', '0')

@@ -16,7 +16,7 @@ def main():
 
 # noinspection PyShadowingNames
 def __test_macd__(csv_reader, runner, dict_comparator, log):
-    """ MACD """
+    """``ta.macd`` line, signal and histogram match the TradingView export."""
     with csv_reader('macd.csv', subdir="data") as cr:
         for i, (candle, plot) in enumerate(runner(cr).run_iter()):
             dict_comparator(plot, candle.extra_fields)  # I cannot make it more precise

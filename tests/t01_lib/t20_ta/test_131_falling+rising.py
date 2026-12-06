@@ -20,7 +20,7 @@ def main():
 
 
 def __test_falling_rising__(csv_reader, runner, dict_comparator, log):
-    """ Falling + Rising """
+    """``ta.falling`` and ``ta.rising`` of an EMA fire on the TradingView bars."""
     with csv_reader('falling+rising.csv', subdir="data") as cr:
         for i, (candle, plot) in enumerate(runner(cr).run_iter()):
             dict_comparator(plot, candle.extra_fields)  # I cannot make it more precise

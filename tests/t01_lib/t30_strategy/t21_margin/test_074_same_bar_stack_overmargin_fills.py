@@ -49,9 +49,10 @@ def __test_same_bar_stack_fills_then_margin_call_trims__(script_path, module_key
 
     The second same-direction entry only over-margins because the first same-bar
     entry already filled. It cleared its placement-time margin check, so TV does
-    NOT hard-reject it (unlike a fresh entry, see test_064): it fills and the
-    bar-open margin call trims the doubled position. Both entries are visible in
-    the ledger, matching TradingView's broker emulator.
+    NOT hard-reject it (unlike a fresh entry, see
+    ``test_064_margin_prefill_reject.py::__test_market_entry_rejected_when_fill_open_exceeds_margin__``):
+    it fills and the bar-open margin call trims the doubled position. Both entries
+    are visible in the ledger, matching TradingView's broker emulator.
     """
     import sys
     from pathlib import Path

@@ -47,7 +47,7 @@ from pynecore.types.strategy import (
     JOURNAL_EXPOSURE_RETIRED_EXTRA_KEY,
 )
 
-from ._store_engine_harness import BAR_TS, _mk_engine, _MockBroker, _open_ctx, PLUGIN, SYMBOL
+from .._store_engine_harness import BAR_TS, _mk_engine, _MockBroker, _open_ctx, PLUGIN, SYMBOL
 
 
 @pytest.fixture(autouse=True)

@@ -73,4 +73,3 @@ def __test_fill_positional_overloads__(runner, tmp_path):
     assert metas["fill#2"].get("dynamic") is True
     first_bar = next(rec for rec in lines if rec["t"] == "bar")
     assert first_bar["c"]["fill#2"] == [110.0, 90.0, color_str(color.green), color_str(color.red)]
-

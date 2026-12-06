@@ -17,7 +17,7 @@ def main():
 
 # noinspection PyShadowingNames
 def __test_ppp__(csv_reader, runner, dict_comparator, log):
-    """ PLI+PNR+PR """
+    """The ``ta`` percentile and percent-rank functions match the TradingView export."""
     with csv_reader('ppp.csv', subdir="data") as cr:
         for i, (candle, plot) in enumerate(runner(cr).run_iter()):
             dict_comparator(plot, candle.extra_fields)

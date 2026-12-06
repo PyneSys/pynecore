@@ -22,7 +22,7 @@ def main():
 
 # noinspection PyShadowingNames
 def __test_str_format_time__(runner, dummy_ohlcv_iter, file_reader, log_comparator):
-    """ string.format_time() """
+    """``string.format_time()`` matches TradingView for each pattern and zone, and by default."""
     tv_log_out = file_reader(subdir="data", suffix=".txt")
     run_iter = runner(dummy_ohlcv_iter, syminfo_override={
         'timezone': 'UTC-5',

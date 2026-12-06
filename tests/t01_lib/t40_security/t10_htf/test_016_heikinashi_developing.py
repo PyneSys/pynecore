@@ -3,104 +3,118 @@
 
 Heikin Ashi state on a developing higher-timeframe bar
 """
-from pynecore.lib import close, plot, script
+from pynecore.lib import (barmerge, close, high, low, open, plot, request, script, syminfo, ta,
+                          ticker)
+from pynecore.types import Series
 
 
-@script.indicator("HA developing snapshot proxy")
+@script.indicator(title="Heikin Ashi Developing Daily Bar", shorttitle="HADD")
 def main():
-    plot(close)
+    ha = ticker.heikinashi(syminfo.tickerid)
+    # Past data only: the developing day's Heikin Ashi open is fixed by the
+    # previous day, ``close[1]`` is the previous day, and the EMA reads opens only
+    ha_open_on: Series[float] = request.security(ha, "D", open, lookahead=barmerge.lookahead_on)
+    ha_close_prev_on: Series[float] = request.security(ha, "D", close[1],
+                                                       lookahead=barmerge.lookahead_on)
+    ha_open_ema_on: Series[float] = request.security(ha, "D", ta.ema(open, 5),
+                                                     lookahead=barmerge.lookahead_on)
+    # The rest of the day: TradingView shows the completed day on every chart bar
+    ha_high_on: Series[float] = request.security(ha, "D", high, lookahead=barmerge.lookahead_on)
+    ha_low_on: Series[float] = request.security(ha, "D", low, lookahead=barmerge.lookahead_on)
+    ha_close_on: Series[float] = request.security(ha, "D", close, lookahead=barmerge.lookahead_on)
+    # Without lookahead: the last closed day
+    ha_open_off: Series[float] = request.security(ha, "D", open)
+    ha_close_off: Series[float] = request.security(ha, "D", close)
+    plot(ha_open_on, "haOpenOn")
+    plot(ha_close_prev_on, "haClosePrevOn")
+    plot(ha_open_ema_on, "haOpenEmaOn")
+    plot(ha_high_on, "haHighOn")
+    plot(ha_low_on, "haLowOn")
+    plot(ha_close_on, "haCloseOn")
+    plot(ha_open_off, "haOpenOff")
+    plot(ha_close_off, "haCloseOff")
 
 
-def __test_heikinashi_developing_snapshot__(log):
-    """A developing HTF bar recomputes Heikin Ashi from the prior-close baseline.
+# Plots that read past data only: bit-identical to TradingView on every chart bar.
+__test_helper_PAST_PLOTS = ("haOpenOn", "haClosePrevOn", "haOpenEmaOn", "haOpenOff", "haCloseOff")
+# Plots that would read the rest of the day under ``lookahead_on``.
+__test_helper_PEEK_PLOTS = ("haHighOn", "haLowOn", "haCloseOn")
+__test_helper_CHART_BARS = 360
+__test_helper_DAYS = 60
 
-    The Heikin Ashi carried state rides ``RootVarSnapshot``: a developing HTF
-    bar recomputes from the fixed prior-close baseline (no drift), and only a
-    period close commits the new baseline.
 
-    This reproduces the security child's save/restore/commit sequence over the
-    REAL ``instance_state`` + ``RootVarSnapshot`` + ``_heikinashi_step``, so a
-    regression in the snapshot wiring (a missing ``restore()``, a wrong commit
-    ordering) surfaces as Heikin Ashi drift here — without spawning a subprocess.
-    The live security loop's own branches (@910/@968) are covered by the e2e
-    path; this is the deterministic guard for the rollback discipline itself.
+def __test_heikinashi_developing_day_matches_tradingview__(csv_reader, runner, log):
+    """A developing daily Heikin Ashi bar under lookahead_on matches TradingView's past data.
+
+    The probe ran on TradingView, CAPITALCOM:EURUSD @ 240 with a ``"D"`` Heikin Ashi
+    context; the fixture holds its last 360 chart bars (60 days, six chart bars each)
+    and the 160 daily feed bars ending with them, read from the same run. The context
+    runs every chart bar of a day as a developing bar of the same period, so it must
+    roll the Heikin Ashi recurrence back to the previous day's close before each
+    re-run and commit only the day's close as the next seed. A missing rollback or a
+    commit in the wrong order moves the day's open off the previous day's values from
+    the second chart bar on.
+
+    The values that read only past data match TradingView bit for bit on every bar.
+    TradingView's high, low and close of the day under ``lookahead_on`` are the
+    completed day on every chart bar, which is future data. PyneCore does not
+    reproduce lookahead: it shows the day as built so far, which equals TradingView
+    on the day's closing chart bar.
     """
-    import math
-    from pynecore.core import instance_state
-    from pynecore.core.instance_state import RootVarSnapshot
-    from pynecore.core.security_process import _heikinashi_step
+    from bisect import bisect_right
+    from pathlib import Path
+    from pynecore.core.ohlcv import OHLCVReader
 
-    key = '__heikinashi__proxytest'
-    ha_root = instance_state.create_root(key, {
-        'init': (None, None), 'series': (), 'varip': (), 'children': (),
-        'names': ('prevHaOpen', 'prevHaClose'),
-    })
-    try:
-        pending: list = [None, None]
+    data_dir = Path(__file__).parent / "data"
+    feed = data_dir / "test_016_heikinashi_developing_D"
+    with OHLCVReader(feed.with_suffix(".ohlcv")) as reader:
+        days = list(reader)
+    day_opens_ms = [bar.timestamp for bar in days]
 
-        def ha_apply(_o, _h, _lo, _c):
-            _ho, _hh, _hl, _hc = _heikinashi_step(ha_root[0], ha_root[1], _o, _h, _lo, _c)
-            pending[0], pending[1] = _ho, _hc
-            return _ho, _hh, _hl, _hc
+    rows = []
+    with csv_reader("test_016_heikinashi_developing.csv", subdir="data") as cr:
+        r = runner(cr, {"period": "240"}, syminfo_path=feed.with_suffix(".toml"),
+                   security_data={"CAPITALCOM:EURUSD:D": str(feed)})
+        for candle, pv in r.run_iter():
+            day = days[bisect_right(day_opens_ms, candle.timestamp) - 1]
+            rows.append((candle, pv, day))
 
-        def ha_commit():
-            ha_root[0], ha_root[1] = pending[0], pending[1]
+    assert len(rows) == __test_helper_CHART_BARS, f"ran {len(rows)} chart bars"
 
-        # Registering two var slots makes the snapshot active for an otherwise
-        # var-less plain-OHLCV context — the exact mechanism the child relies on.
-        snap = RootVarSnapshot([key])
-        assert snap.has_vars, "the two HA slots must be var slots for the snapshot"
+    bad = []
+    day_high = day_low = 0.0
+    closing_bars = peek_differs = 0
+    for i, (candle, pv, day) in enumerate(rows):
+        tv = candle.extra_fields
+        for name in __test_helper_PAST_PLOTS:
+            if pv.get(name) != tv[name]:
+                bad.append(f"bar {i} {name}: tv={tv[name]!r} pyne={pv.get(name)!r}")
 
-        # ── P0: one confirmed (historical) bar establishes the first HA close ──
-        ho0, _, _, hc0 = ha_apply(100.0, 105.0, 99.0, 104.0)
-        ha_commit()
-        snap.save()  # batch save after the historical bar
-        assert ha_root[:-1] == [ho0, hc0]  # trailing element is the layout reference
-        assert math.isclose(ho0, (100.0 + 104.0) / 2.0)                 # seed open
-        assert math.isclose(hc0, (100.0 + 105.0 + 99.0 + 104.0) / 4.0)  # ohlc4
+        # The day as built so far: its feed open, the chart bars' extremes, the
+        # current close, and the day's Heikin Ashi open (checked above)
+        first_of_day = i == 0 or rows[i - 1][2] is not day
+        day_high = candle.high if first_of_day else max(day_high, candle.high)
+        day_low = candle.low if first_of_day else min(day_low, candle.low)
+        ha_open = tv["haOpenOn"]
+        ha_close = (day.open + day_high + day_low + candle.close) / 4.0
+        built = {"haHighOn": max(day_high, ha_open, ha_close),
+                 "haLowOn": min(day_low, ha_open, ha_close),
+                 "haCloseOn": ha_close}
+        closes_day = i == len(rows) - 1 or rows[i + 1][2] is not day
+        closing_bars += closes_day
+        for name in __test_helper_PEEK_PLOTS:
+            if pv.get(name) != built[name]:
+                bad.append(f"bar {i} {name}: built so far={built[name]!r} "
+                           f"pyne={pv.get(name)!r}")
+            if closes_day and pv.get(name) != tv[name]:
+                bad.append(f"bar {i} {name} closes the day: tv={tv[name]!r} "
+                           f"pyne={pv.get(name)!r}")
+            peek_differs += built[name] != tv[name]
 
-        # ── P1: one developing HTF period, re-run on three growing ticks ──
-        base = (ho0 + hc0) / 2.0  # the haOpen every developing tick MUST produce
-        dev_ticks = [
-            (104.0, 106.0, 103.0, 105.0),
-            (104.0, 108.0, 102.0, 107.0),
-            (104.0, 109.0, 101.0, 103.0),
-        ]
-        dev_open_seen = []
-        for i, (o, h, lo, c) in enumerate(dev_ticks):
-            if i == 0:
-                # New dev period: transform reads the baseline, ``save()`` captures
-                # it BEFORE the commit, then commit writes the developing HA.
-                ho, _, _, _ = ha_apply(o, h, lo, c)
-                snap.save()
-                ha_commit()
-            else:
-                # Same-period re-tick: restore the baseline, reset, re-transform.
-                snap.restore()
-                instance_state.reset()
-                ho, _, _, _ = ha_apply(o, h, lo, c)
-                ha_commit()
-            dev_open_seen.append(ho)
-
-        # DRIFT GUARD: haOpen is identical on every developing tick and equals the
-        # fixed P0-close baseline. Without ``snap.restore()`` between re-ticks,
-        # tick 1's haOpen would become (dev_tick0_open + dev_tick0_close) / 2.
-        for i, ho in enumerate(dev_open_seen):
-            assert math.isclose(ho, base), \
-                f"developing tick {i}: haOpen drifted to {ho}, expected {base}"
-
-        # ── P1 close: restore baseline, run confirmed final, commit + save ──
-        snap.restore()
-        instance_state.reset()
-        fo, _fh, _fl, fc = ha_apply(*dev_ticks[-1])
-        ha_commit()
-        snap.save()
-        exp_open = base
-        exp_close = sum(dev_ticks[-1]) / 4.0
-        assert math.isclose(ha_root[0], exp_open) and math.isclose(ha_root[1], exp_close), \
-            f"closed baseline {ha_root} != expected [{exp_open}, {exp_close}]"
-        assert math.isclose(fo, exp_open) and math.isclose(fc, exp_close)
-
-        log.info("Heikin Ashi developing-bar snapshot proxy passed — no drift, clean commit")
-    finally:
-        instance_state.discard_root(key)
+    if bad:
+        raise AssertionError(f"{len(bad)} mismatches: " + "; ".join(bad[:8]))
+    assert closing_bars == __test_helper_DAYS, f"{closing_bars} closed days"
+    # Without bars where TradingView's peek differs from the day so far, the
+    # rollback of the high, low and close would go unchecked
+    assert peek_differs > 500, f"only {peek_differs} peek values differ from the day so far"
+    log.info("Heikin Ashi developing day matches TradingView on %d bars", len(rows))

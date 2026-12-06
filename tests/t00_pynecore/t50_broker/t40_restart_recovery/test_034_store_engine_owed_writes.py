@@ -27,7 +27,7 @@ from pynecore.core.broker.models import ExchangeOrder, LegType, OrderEvent, Orde
 from pynecore.core.broker.store_helpers import STATE_DISPOSITION_UNKNOWN
 from pynecore.lib.strategy import Order, _order_type_entry
 
-from ._store_engine_harness import (
+from .._store_engine_harness import (
     BAR_TS,
     _mk_engine,
     _MockBroker,

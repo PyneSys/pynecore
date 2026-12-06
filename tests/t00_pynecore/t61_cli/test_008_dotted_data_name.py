@@ -41,7 +41,7 @@ def __test_helper_workdir__(tmp_path, monkeypatch) -> Path:
     The CLI callback re-points the global ``app_state`` and installs an exception
     hook; both are restored after the test.
     """
-    monkeypatch.setattr(app_state, '_workdir', app_state._workdir)
+    monkeypatch.setattr(app_state, 'workdir', app_state.workdir)
     monkeypatch.setattr(sys, 'excepthook', sys.excepthook)
     monkeypatch.delenv('PYNE_DATA_DIR', raising=False)
     monkeypatch.setenv('PYNE_SAVE_SCRIPT_TOML', '0')

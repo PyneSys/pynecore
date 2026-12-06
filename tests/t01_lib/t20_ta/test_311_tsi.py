@@ -13,7 +13,7 @@ def main():
 
 # noinspection PyShadowingNames
 def __test_tsi__(csv_reader, runner, dict_comparator, log):
-    """ TSI """
+    """``ta.tsi`` matches the TradingView export."""
     with csv_reader('tsi.csv', subdir="data") as cr:
         for i, (candle, plot) in enumerate(runner(cr).run_iter()):
             dict_comparator(plot, candle.extra_fields)

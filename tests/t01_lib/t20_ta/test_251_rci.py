@@ -15,7 +15,7 @@ def main():
 
 # noinspection PyShadowingNames
 def __test_rci__(csv_reader, runner, dict_comparator):
-    """ RCI """
+    """``ta.rci`` with two lengths and sources matches the TradingView export."""
     with csv_reader('rci.csv', subdir="data") as cr:
         for i, (candle, plot) in enumerate(runner(cr).run_iter()):
             dict_comparator(plot, candle.extra_fields)

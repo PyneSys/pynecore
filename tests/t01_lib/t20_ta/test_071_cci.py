@@ -15,7 +15,7 @@ def main():
 
 
 def __test_cci__(csv_reader, runner, dict_comparator, log):
-    """ CCI """
+    """``ta.cci`` matches the TradingView export."""
     with csv_reader('cci+cmo+cog.csv', subdir="data") as cr:
         for i, (candle, plot) in enumerate(runner(cr).run_iter()):
             dict_comparator(plot, candle.extra_fields)

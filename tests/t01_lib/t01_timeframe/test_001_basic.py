@@ -99,7 +99,7 @@ def main():
 
 
 def __test_timeframe_basic__(runner, dummy_ohlcv_iter, monkeypatch):
-    """ Basic """
+    """``timeframe.*`` properties follow ``syminfo.period``, and an invalid period raises."""
     import pytest
     from pynecore.errorcodes import InvalidTimeframeError
 

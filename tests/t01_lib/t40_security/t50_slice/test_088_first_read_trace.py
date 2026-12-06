@@ -157,4 +157,3 @@ def __test_a_traced_run_names_every_missing_feed__(runner, tmp_path, log):
     assert [(row["timeframe"], row["missing"]) for row in traced] == \
            [("60", True), ("5", False), ("120", True)]
     log.info("both unprovisioned contexts named in one pass, the run read na for them")
-

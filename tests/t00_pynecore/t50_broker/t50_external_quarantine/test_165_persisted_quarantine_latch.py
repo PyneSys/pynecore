@@ -41,7 +41,7 @@ from pynecore.core.broker.models import (
 )
 from pynecore.lib.strategy import Order, _order_type_entry
 
-from ..t40_restart_recovery._store_engine_harness import (
+from .._store_engine_harness import (
     BAR_TS,
     _mk_engine,
     _MockBroker,
@@ -293,7 +293,7 @@ def __test_the_resume_command_stamps_the_request_and_lists_open_latches_on_a_mis
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ) -> None:
     """The resume command stamps the request and lists the open latches on a miss."""
-    monkeypatch.setattr(app_state, '_workdir', tmp_path)
+    monkeypatch.setattr(app_state, 'workdir', tmp_path)
     store_path = tmp_path / "output" / "logs" / "broker.sqlite"
     with BrokerStore(store_path, plugin_name=PLUGIN) as store:
         ctx = _open_ctx(store)
@@ -318,7 +318,7 @@ def __test_the_resume_command_takes_no_statement_about_the_bots_own_trouble__(
     the command has no option that states an outcome, and the schema has no
     table for one.
     """
-    monkeypatch.setattr(app_state, '_workdir', tmp_path)
+    monkeypatch.setattr(app_state, 'workdir', tmp_path)
     assert list(inspect.signature(cli_resume).parameters) == ['run_id', 'quarantine_id']
     store_path = tmp_path / "output" / "logs" / "broker.sqlite"
     with BrokerStore(store_path, plugin_name=PLUGIN) as store:

@@ -191,4 +191,3 @@ def __test_na_index_on_a_matrix_without_cells_is_its_element_na__():
     """An na index reads the matrix's element na even when there is no cell to sample."""
     assert __test_helper_is_float_na(matrix.get(matrix.new(0, 2, NA(float)), NA(int), 0))
     assert matrix.get(matrix.new(0, 2, ''), NA(int), 0) == ''
-

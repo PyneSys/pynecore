@@ -40,5 +40,5 @@ def main():
 
 
 def __test_timeframe_from_seconds__(runner, dummy_ohlcv_iter):
-    """ timeframe.from_seconds() """
+    """``timeframe.from_seconds()`` returns the expected timeframes and truncates fractions."""
     next(runner(dummy_ohlcv_iter).run_iter())

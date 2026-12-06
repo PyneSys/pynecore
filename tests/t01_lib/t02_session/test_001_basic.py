@@ -16,7 +16,7 @@ def main():
 
 
 def __test_session__(csv_reader, runner, dict_comparator, log):
-    """ Properties """
+    """The ``session`` first-bar, last-bar and market flags match the TradingView export."""
     from pathlib import Path
     syminfo_path = Path(__file__).parent / "data" / "session.toml"
     with csv_reader('session.csv', subdir="data") as cr:

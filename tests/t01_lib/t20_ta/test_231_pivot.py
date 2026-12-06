@@ -17,7 +17,7 @@ def main():
 
 # noinspection PyShadowingNames
 def __test_pivot__(csv_reader, runner, dict_comparator, log):
-    """ Pivot """
+    """``ta.pivothigh`` and ``ta.pivotlow``, with and without a source, match TradingView."""
     with csv_reader('pivot.csv', subdir="data") as cr:
         for i, (candle, plot) in enumerate(runner(cr).run_iter()):
             dict_comparator(plot, candle.extra_fields)

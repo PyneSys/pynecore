@@ -18,7 +18,7 @@ def main():
 
 
 def __test_timeframe_change1__(csv_reader, runner, dict_comparator, log):
-    """ timeframe.change() """
+    """``timeframe.change()`` fires on the TradingView bars from 15 minutes to monthly."""
     from pathlib import Path
     syminfo_path = Path(__file__).parent / "data" / "timeframe.toml"
     with csv_reader('timeframe.csv', subdir="data") as cr:

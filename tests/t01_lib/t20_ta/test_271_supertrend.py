@@ -17,7 +17,7 @@ def main():
 
 # noinspection PyShadowingNames
 def __test_supertrend__(csv_reader, runner, dict_comparator):
-    """ Supertrend """
+    """``ta.supertrend`` up and down lines match the TradingView export."""
     with csv_reader('supertrend.csv', subdir="data") as cr:
         for i, (candle, plot) in enumerate(runner(cr).run_iter()):
             dict_comparator(plot, candle.extra_fields)

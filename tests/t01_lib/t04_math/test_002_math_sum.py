@@ -13,7 +13,7 @@ def main():
 
 
 def __test_math_sum__(runner, dummy_ohlcv_iter, file_reader, log_comparator):
-    """ math.sum() """
+    """``math.sum()`` logs na until its window fills, then the TradingView sums."""
     tv_log_out = file_reader(subdir="data", suffix=".txt")
     run_iter = runner(dummy_ohlcv_iter).run_iter()
     with log_comparator(tv_log_out):

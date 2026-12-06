@@ -14,7 +14,7 @@ def main():
 
 # noinspection PyShadowingNames
 def __test_linreg__(csv_reader, runner, dict_comparator, log):
-    """ Linear regression """
+    """``ta.linreg`` with and without an offset matches the TradingView export."""
     with csv_reader('linreg.csv', subdir="data") as cr:
         for i, (candle, plot) in enumerate(runner(cr).run_iter()):
             dict_comparator(plot, candle.extra_fields)

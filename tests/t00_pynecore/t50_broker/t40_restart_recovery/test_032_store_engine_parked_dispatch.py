@@ -35,7 +35,7 @@ from pynecore.core.broker.models import (
 )
 from pynecore.lib.strategy import Order, _order_type_entry
 
-from ._store_engine_harness import (
+from .._store_engine_harness import (
     BAR_TS,
     _crashed_send,
     _engine_after_restart,

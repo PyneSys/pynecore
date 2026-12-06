@@ -133,7 +133,7 @@ class AppState:
         return self.workdir / "cache"
 
 
-app_state = AppState()
+app_state: AppState = AppState()
 
 
 def _get_pine_tree_art():

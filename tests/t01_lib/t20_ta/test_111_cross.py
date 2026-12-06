@@ -19,7 +19,7 @@ def main():
 
 
 def __test_cross__(csv_reader, runner, dict_comparator, log):
-    """ Cross """
+    """``ta.cross``, ``crossover`` and ``crossunder`` of two EMAs fire on TradingView's bars."""
     with csv_reader('cross.csv', subdir="data") as cr:
         for i, (candle, plot) in enumerate(runner(cr).run_iter()):
             dict_comparator(plot, candle.extra_fields)  # I cannot make it more precise

@@ -20,7 +20,7 @@ def main():
 
 
 def __test_timeframe_in_seconds__(csv_reader, runner, dict_comparator):
-    """ timeframe.in_seconds() """
+    """``timeframe.in_seconds()`` matches TradingView, and tick or unknown timeframes raise."""
     import pytest
     from pynecore.errorcodes import InvalidTimeframeError, TickTimeframeError
 

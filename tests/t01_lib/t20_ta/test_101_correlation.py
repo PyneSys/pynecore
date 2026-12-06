@@ -14,7 +14,7 @@ def main():
 
 
 def __test_correlation__(csv_reader, runner, dict_comparator, log):
-    """ Correlation """
+    """``ta.correlation`` of an SMA and an EMA matches the TradingView export."""
     with csv_reader('correlation.csv', subdir="data") as cr:
         for i, (candle, plot) in enumerate(runner(cr).run_iter()):
             dict_comparator(plot, candle.extra_fields)
