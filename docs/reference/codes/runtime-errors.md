@@ -464,6 +464,13 @@ reads it from the data handed to it; give the data of this symbol and
 timeframe too: `pyne run` takes it with `--security`, a `ScriptRunner` with
 its `security_data` parameter (`security_data={'EXCHANGE:SYMBOL': 'path/to/data.ohlcv'}`).
 
+The chart's own symbol needs no data at an intraday timeframe that is a whole
+multiple of the chart's: the run builds it from the chart's bars, as TradingView
+does. Any other intraday timeframe (`"375"` on a 30-minute chart) has periods
+that end inside a chart bar, so the chart's bars cannot form them, and its data
+has to be given like another symbol's. The data can also be of a finer timeframe
+that divides the requested one (`"15"` for `"375"`): the run aggregates it.
+
 <a id="R0027"></a>
 
 ## R0027: Lower timeframe request of a higher timeframe

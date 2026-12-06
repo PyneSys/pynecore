@@ -190,7 +190,9 @@ chart's timeframe runs in a process of its own and downloads a warmup from the h
 the chart's provider.  A context of another symbol, and the chart's own symbol at a lower
 timeframe, then follow the provider's live stream.  The chart's own symbol at a higher
 timeframe gets its closed live bars from the chart's own bars, aggregated to the context's
-timeframe.
+timeframe, as long as the chart's bars tile its periods; a period that ends inside a chart
+bar (a `"375"` context on a 30-minute chart) takes its closed bar from the context's own
+stream.
 
 - **Symbol** — the chart's own symbol at another timeframe is read from the symbol of the
   chart's provider string.  Any other symbol is translated to the provider's own with the

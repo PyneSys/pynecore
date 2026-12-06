@@ -627,7 +627,7 @@ def _print_data_requirements(requirements: DataRequirements, script_name: str) -
 
     if requirements.same_symbol_other_tf:
         lines.append("")
-        lines.append("Same symbol, other timeframe (resampled from the chart base data):")
+        lines.append("Same symbol, other timeframe:")
         for r in requirements.same_symbol_other_tf:
             if r.has_security_mapping:
                 suffix = " [mapping present]"
@@ -759,7 +759,7 @@ def resolve_script(script: Path, api_key: str | None) -> tuple[Path, bool]:
 
 
 def resolve_data(data: str, time_from: str | None, *,
-                 retry_transient: bool = False) -> tuple[Path, SymInfo, ProviderHistory | None]:
+                 retry_transient: bool = False) -> tuple[Path | None, SymInfo, ProviderHistory | None]:
     """
     Resolve the chart data of a run: download it from a provider or find the file.
 
@@ -770,8 +770,8 @@ def resolve_data(data: str, time_from: str | None, *,
     :param data: Data file or provider string
     :param time_from: The ``--from`` value, which sizes a provider download
     :param retry_transient: Keep retrying a provider through transient outages
-    :return: The OHLCV file, its symbol information, and the provider download when
-        the data came from a provider
+    :return: The OHLCV file (``None`` for a provider history held in memory), its
+        symbol information, and the provider download when the data came from a provider
     :raises Exit: When the data cannot be found, converted or downloaded
     """
     provider_data = None
@@ -1796,6 +1796,10 @@ def run(
                 if profile_path is not None:
                     print_profile_report(json.loads(profile_path.read_text(encoding='utf-8')),
                                          profile_path, profile_top, console)
+        except Exit:
+            # A deliberate exit of this command (``--list-data``, a refused
+            # option), not a failure of the run
+            raise
         except PyneError as e:
             # The script's own error: one line
             if show_traceback:

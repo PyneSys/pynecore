@@ -94,6 +94,23 @@ timeframe:
 
 Timeframe-only keys are convenient when all security calls use the same symbol (the chart symbol).
 
+### The Chart's Own Symbol
+
+The chart's own symbol at an intraday timeframe that is a whole multiple of the chart's (`"120"`
+on a 30-minute chart) needs no mapping: PyneCore builds it from the chart data, as TradingView
+does. Any other intraday timeframe (`"375"` on a 30-minute chart) has periods that end inside a
+chart bar, which the chart data cannot split, so the run stops with
+[R0026](../reference/codes/runtime-errors.md#R0026) until its data is given. The mapped file can
+be at the requested timeframe or at a finer one that divides it, which PyneCore aggregates:
+
+```bash
+pyne run gann_bands.py BTCUSDT_30 --security "375=BTCUSDT_15"
+```
+
+A `D`, `W` or `M` context of the chart's own symbol needs its data in a backtest too, because it
+reads the instrument's full daily history, not the chart's bars. A live run downloads every
+context it needs from the chart's provider (see [Live Mode](../advanced/live-mode.md)).
+
 > For programmatic usage (ScriptRunner API), see
 > [Providing Security Data](../programmatic/script-runner.md#providing-security-data).
 

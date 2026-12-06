@@ -70,7 +70,6 @@ if TYPE_CHECKING:
     from pynecore.core.plugin.live_provider import LiveProviderPlugin
     from pynecore.core.broker.sync_engine import OrderSyncEngine
     from pynecore.core.broker.storage import RunContext
-    from pynecore.core.broker.models import ScriptRequirements
     from pynecore.core.security import DevBatchSpec
     from pynecore.core.profiler import RunProfiler
     from pynecore.core.symbol_map import MappedSymbol
@@ -82,6 +81,8 @@ __all__ = [
     'LIVE_TRANSITION',
     'SecurityRequirement',
     'DataRequirements',
+    'profile_option_error',
+    'history_trades_option_error',
 ]
 
 LIVE_TRANSITION = OHLCV(timestamp=-1, open=-1, high=-1, low=-1, close=-1, volume=-1)
@@ -452,7 +453,6 @@ _SYMINFO_PROPERTY_CELLS = {'prefix': '_prefix', 'ticker': '_ticker'}
 _SYMINFO_OPTIONAL = frozenset(('avg_spread', 'taker_fee', 'maker_fee'))
 
 
-# noinspection PyUnusedLocal
 def _set_lib_syminfo_properties(syminfo: SymInfo):
     """
     Set syminfo library properties from this object
@@ -638,7 +638,8 @@ def _ltf_timeframe_error(timeframe: str, script_tf: str) -> SecurityTimeframeHig
     return SecurityTimeframeHigherError(timeframe=timeframe, chart=script_tf)
 
 
-def _measure_feed_period_sec(path: Path, declared: str | None = None) -> int | None:
+def _measure_feed_period_sec(path: Path, declared: str | None = None,
+                             from_bars: bool = True) -> int | None:
     """Read an OHLCV feed's period in seconds from the file itself.
 
     The file header owns the period: the same timestamps cannot mean a different
@@ -649,6 +650,8 @@ def _measure_feed_period_sec(path: Path, declared: str | None = None) -> int | N
 
     :param path: Path to the ``.ohlcv`` feed.
     :param declared: ``period`` from the sibling ``.toml``, when it has one.
+    :param from_bars: Fall back to the first two bar timestamps. Their distance
+        overstates the period when a session gap separates them.
     :return: The feed's period in seconds, or ``None`` when it cannot be told.
     :raises InvalidDataError: If ``declared`` disagrees with the file header.
     """
@@ -665,9 +668,46 @@ def _measure_feed_period_sec(path: Path, declared: str | None = None) -> int | N
             return header_sec
         if declared_sec is not None:
             return declared_sec
-        if reader.size < 2:
+        if not from_bars or reader.size < 2:
             return None
         return (reader.read(1).timestamp - reader.read(0).timestamp) // 1000
+
+
+# noinspection PyProtectedMember
+def _refuse_coarser_own_symbol_feed(data_path: str, timeframe: str) -> None:
+    """Refuse a feed coarser than an intraday context of the chart's own symbol.
+
+    The chart's own instrument has bars at the chart's resolution, so a feed
+    coarser than the context's periods can only be a wrong mapping: every period
+    would read a bar of another length. Another symbol may have no finer data at
+    all, and TradingView serves the resolution it has (the daily-only
+    ``USI:ADVN.NY`` on a 5-minute chart), so this applies to the chart's own
+    symbol only. D/W/M contexts follow the calendar and sessions, not a fixed
+    length, and are left alone.
+
+    :param data_path: The mapped ``.ohlcv`` feed.
+    :param timeframe: The context's timeframe.
+    :raises InvalidDataError: If the feed's declared period is coarser than
+        ``timeframe``.
+    """
+    try:
+        if timeframe_lib._process_tf(timeframe)[0] not in ('S', ''):
+            return
+    except (ValueError, AssertionError):
+        return
+    target_sec = _try_in_seconds(timeframe)
+    src = Path(data_path)
+    if target_sec is None or not src.exists():
+        return
+    toml_path = src.with_suffix('.toml')
+    declared = SymInfo.load_toml(toml_path).period if toml_path.exists() else None
+    source_sec = _measure_feed_period_sec(src, declared, from_bars=False)
+    if source_sec is not None and source_sec > target_sec:
+        raise InvalidDataError(
+            where=str(src), why=f"its {timeframe_lib.from_seconds(source_sec)} bars are coarser than the {timeframe} "
+                                f"periods of the chart symbol's security context it is "
+                                f"given for; give it at {timeframe} or at a finer "
+                                f"timeframe that divides it")
 
 
 # noinspection PyProtectedMember
@@ -714,6 +754,16 @@ def _resample_finer_security_feed(data_path: str, target_tf: str,
         # Feed already at (or coarser than) the security resolution: the child
         # reads the period bar directly, no aggregation needed.
         return data_path
+    if (timeframe_lib._process_tf(target_tf)[0] in ('S', '')
+            and target_sec % source_sec != 0):
+        # An intraday period that ends inside a source bar: the aggregation assigns
+        # whole bars by their open, so that bar's prices would land in the wrong
+        # period. D/W/M periods follow the calendar and sessions instead.
+        raise InvalidDataError(
+            where=str(src), why=f"its {si.period or f'{source_sec}S'} bars do not divide the "
+                                f"{target_tf} periods of the security context it is given "
+                                f"for; give it at {target_tf} or at a finer timeframe that "
+                                f"divides it")
 
     # Same resolution as the runner's own ``syminfo.timezone`` (empty -> UTC), so the
     # resampled grid and the security child agree on the exchange day.
@@ -823,13 +873,47 @@ def _calc_window_security_feed(data_path: str, ctx_tf: str, calc_tf: str,
 
 
 # noinspection PyProtectedMember
+def _chart_bars_tile_period(timeframe: str, chart_tf: str) -> bool:
+    """Whether whole chart bars make up every period of a same-symbol context.
+
+    TradingView builds an intraday-notated context on the chart's own instrument
+    from the chart's bars only while ``timeframe`` is a whole multiple of the
+    chart's: every period boundary then falls on a chart bar boundary. A period of
+    any other intraday timeframe ends inside a chart bar, and TradingView builds it
+    from finer data instead. Measured on BINANCE:BTCUSDT@30 with ``"375"``
+    (2026-12-05): the periods restart at every day's 00:00 (00:00, 06:15, 12:30,
+    18:45, the last one 315 minutes), and the 00:00 period closes at the price of
+    06:15, which no 30-minute bar closes at. No fold of chart bars can produce
+    that, so such a context needs a feed of its own, just like another symbol;
+    given TradingView's ``"375"`` series as its feed, PyneCore matched every field
+    on all 33784 common bars.
+
+    D/W/M and tick timeframes answer ``True``, leaving them to the notation rules
+    of :func:`_derives_from_chart_feed`.
+
+    :param timeframe: The context's timeframe.
+    :param chart_tf: The chart's timeframe.
+    :return: ``False`` only for an intraday timeframe that is not a whole
+        multiple of ``chart_tf``.
+    """
+    try:
+        if timeframe_lib._process_tf(timeframe)[0] not in ('S', ''):
+            return True
+        return timeframe_lib._in_seconds(timeframe) % timeframe_lib._in_seconds(chart_tf) == 0
+    except (AssertionError, ValueError):
+        return True
+
+
+# noinspection PyProtectedMember
 def _derives_from_chart_feed(symbol: str, timeframe: str, is_ltf: bool,
                              chart_symbol: str, chart_tf: str) -> bool:
     """Whether a security context is served by resampling the chart's own feed.
 
     TradingView builds an INTRADAY-notated context on the chart's instrument by
-    aggregating the chart's own bars: measured with ``bar_index`` and ``time``
-    read inside the context, such a context holds exactly
+    aggregating the chart's own bars, as long as its timeframe is a whole multiple
+    of the chart's (:func:`_chart_bars_tile_period`; a ``"375"`` period on a 30m
+    chart ends inside a chart bar, so it needs a feed of its own): measured with
+    ``bar_index`` and ``time`` read inside the context, such a context holds exactly
     ``ceil(chart_bars / (sec_tf / chart_tf))`` bars, starts at the chart's first
     bar and has neither pre-chart values nor pre-chart forward-fill. Its volume
     is the plain sum of the chart bars' volumes, which a separately downloaded
@@ -858,9 +942,11 @@ def _derives_from_chart_feed(symbol: str, timeframe: str, is_ltf: bool,
     if timeframe[-1] in 'DWMT':
         return False
     try:
-        return timeframe_lib._in_seconds(timeframe) >= timeframe_lib._in_seconds(chart_tf)
+        if timeframe_lib._in_seconds(timeframe) < timeframe_lib._in_seconds(chart_tf):
+            return False
     except (AssertionError, ValueError):
         return False
+    return _chart_bars_tile_period(timeframe, chart_tf)
 
 
 @dataclass(frozen=True)
@@ -952,6 +1038,7 @@ def _tick_result(candle: OHLCV, body_ran: bool, is_strat: bool, position) -> tup
     return candle, {}, []
 
 
+# noinspection PyProtectedMember
 def _drop_discarded_run(drawing_snapshot: DrawingSnapshot) -> None:
     """
     Undo what a discarded body execution left behind.
@@ -1641,7 +1728,7 @@ class ScriptRunner:
             # provides the actuator — other plugins simply stay state-only.
             _failsafe_attr = getattr(broker_plugin, 'publish_native_failsafe_sl', None)
             if _failsafe_attr is not None:
-                _failsafe_publish = cast('Callable[[Any], Any]', _failsafe_attr)
+                _failsafe_publish = _failsafe_attr
                 _engine = cast('OrderSyncEngine', self._order_sync_engine)
 
                 # noinspection PyProtectedMember
@@ -2309,7 +2396,8 @@ class ScriptRunner:
         (:meth:`~pynecore.core.broker.sync_engine.OrderSyncEngine.observe_history_bar`).
         """
         if self._order_sync_engine is not None:
-            self._order_sync_engine.observe_history_bar(candle.timestamp, candle.high, candle.low)
+            cast('OrderSyncEngine', self._order_sync_engine).observe_history_bar(
+                candle.timestamp, candle.high, candle.low)
 
     def _broker_sync(self) -> None:
         """Run one engine sync, parking a recoverable broker connection loss.
@@ -2544,8 +2632,6 @@ class ScriptRunner:
         """
         from .resampler import grid_mode
         si = self._sec_syminfos.get(sec_id) or self.syminfo
-        if si is None:
-            return None
         return grid_mode(si.type, si.opening_hours, si.prefix)
 
     def _dev_batch_spec(self, sec_state) -> 'DevBatchSpec':
@@ -2720,7 +2806,7 @@ class ScriptRunner:
             reqs = getattr(self.script, '_broker_requirements', None)
             if reqs is not None:
                 pyramiding = int(getattr(self.script, 'pyramiding', 1) or 1)
-                errors = validate_at_startup(cast('ScriptRequirements', reqs), caps, pyramiding=pyramiding)
+                errors = validate_at_startup(reqs, caps, pyramiding=pyramiding)
                 if errors:
                     raise ProviderUnavailableError(
                         provider=self._broker_name(),
@@ -3823,7 +3909,6 @@ class ScriptRunner:
             def _run_libs_and_main():
                 try:
                     if sec_begin_bar_fn is not None:
-                        # noinspection PyCallingNonCallable
                         sec_begin_bar_fn(lib._time, lib._next_time,
                                          bool(barstate.isconfirmed))
                     # Broker mode only: open a fresh order-evaluation scope before
@@ -3837,16 +3922,15 @@ class ScriptRunner:
                     # ``currency=`` conversion looks up a freshly-written
                     # close from the rate-source ResultBlock instead of NaN.
                     if signal_rate_sources_fn is not None:
-                        # noinspection PyCallingNonCallable
                         signal_rate_sources_fn()
                     lib._lib_semaphore = True
                     lib._in_lib_main = True
                     try:
                         for run_lib_main in lib_mains:
                             run_lib_main()
-                    except Exception as e:
-                        error = located(e, int(lib.bar_index), lib._time)
-                        if error is e:
+                    except Exception as failure:
+                        error = located(failure, int(lib.bar_index), lib._time)
+                        if error is failure:
                             raise
                         raise error from None
                     finally:
@@ -3854,19 +3938,18 @@ class ScriptRunner:
                         lib._lib_semaphore = False
                     try:
                         r = run_main()
-                    except Exception as e:
-                        error = located(e, int(lib.bar_index), lib._time)
-                        if error is e:
+                    except Exception as failure:
+                        error = located(failure, int(lib.bar_index), lib._time)
+                        if error is failure:
                             raise
                         raise error from None
                     finally:
                         if sec_end_bar_fn is not None:
-                            # noinspection PyCallingNonCallable
                             sec_end_bar_fn()
-                except PyneError as e:
+                except PyneError as failure:
                     # A security context's error a hook hands over (a child that
                     # stopped while the end hook drained it) is reported on this bar
-                    located(e, int(lib.bar_index), lib._time)
+                    located(failure, int(lib.bar_index), lib._time)
                     raise
                 if r is not None:
                     if not isinstance(r, dict):
@@ -5114,7 +5197,6 @@ class ScriptRunner:
             """
             try:
                 if sec_begin_bar_fn is not None:
-                    # noinspection PyCallingNonCallable
                     sec_begin_bar_fn(lib._time, lib._next_time,
                                      bool(barstate.isconfirmed))
                 lib._lib_semaphore = True
@@ -5139,7 +5221,6 @@ class ScriptRunner:
                     raise error from None
                 finally:
                     if sec_end_bar_fn is not None:
-                        # noinspection PyCallingNonCallable
                         sec_end_bar_fn()
             except PyneError as e:
                 # A security context's error a hook hands over (a child that
@@ -5370,7 +5451,6 @@ class ScriptRunner:
         if on_progress:
             on_progress(datetime.max)
 
-    # noinspection PyProtectedMember
     def list_data_requirements(
             self, *, chart_symbol: str, chart_tf: str,
             security_keys: set[str] | None = None,
@@ -5638,6 +5718,14 @@ class ScriptRunner:
             # is that instrument too: both look up the qualified keys
             if not symbol or symbol == self.syminfo.ticker:
                 symbol = f"{self.syminfo.prefix}:{self.syminfo.ticker}"
+            chart_tf = str(self.syminfo.period)
+            # The chart's own symbol at a coarser intraday timeframe whose periods
+            # end inside a chart bar: the chart feed cannot form it
+            splits_chart_bars = bool(
+                symbol == f"{self.syminfo.prefix}:{self.syminfo.ticker}"
+                and not ctx.get('is_ltf') and timeframe
+                and not _chart_bars_tile_period(timeframe, chart_tf)
+                and (_try_in_seconds(timeframe) or 0) > (_try_in_seconds(chart_tf) or 0))
 
             entry: str | Path | PluginSymbol | None = None
             map_hint = ''
@@ -5682,7 +5770,11 @@ class ScriptRunner:
                 result[sec_id] = cast('PluginSymbol', entry)
                 continue
             if entry is not None:
-                result[sec_id] = self._ensure_ohlcv_ext(entry)
+                data_path = self._ensure_ohlcv_ext(entry)
+                if (symbol == f"{self.syminfo.prefix}:{self.syminfo.ticker}"
+                        and timeframe and not ctx.get('is_ltf')):
+                    _refuse_coarser_own_symbol_feed(data_path, timeframe)
+                result[sec_id] = data_path
                 continue
 
             # Chart-type request (Heikin Ashi) on the chart's own symbol with no
@@ -5690,11 +5782,13 @@ class ScriptRunner:
             # as the source; the child applies the HA transform per bar. In live
             # mode ``_chart_provider_instance`` is set, so this falls through to
             # the chart-provider branch, which yields a ``PluginSymbol`` the child
-            # streams and transforms the same way.
+            # streams and transforms the same way. A context whose periods end
+            # inside a chart bar needs its own data like the plain one does.
             if (chart_type is not None
                     and self._chart_provider_instance is None
                     and self._chart_data_path is not None
-                    and symbol == f"{self.syminfo.prefix}:{self.syminfo.ticker}"):
+                    and symbol == f"{self.syminfo.prefix}:{self.syminfo.ticker}"
+                    and not splits_chart_bars):
                 if timeframe and timeframe != str(self.syminfo.period):
                     # At the chart's own resolution the chart feed IS the source
                     # TradingView transforms too. At any other resolution TV reads
@@ -5799,6 +5893,16 @@ class ScriptRunner:
                 result[sec_id] = None
                 continue
 
+            if splits_chart_bars:
+                # The same instrument as the chart, so the missing feed surprises:
+                # name why the chart data cannot stand in for it
+                map_hint = (
+                    f"{symbol!r} @ {timeframe!r} is the chart's own symbol, but a "
+                    f"{timeframe} period does not consist of whole {chart_tf} chart "
+                    f"bars, so the chart data cannot form it. Give its data with "
+                    f"--security, at {timeframe} or at a finer timeframe that divides "
+                    f"it (PyneCore aggregates that)"
+                )
             if map_hint:
                 logger.warning(map_hint)
             if defer_missing or traced:
@@ -5879,7 +5983,6 @@ class ScriptRunner:
             # ``ignore_invalid_symbol`` downgrade: some live providers (e.g.
             # CCXT) validate the exchange prefix in ``__init__`` and raise
             # before the symbol-info call ever runs.
-            # noinspection PyBroadException
             try:
                 provider = provider_cls(
                     symbol=entry.symbol,
@@ -6068,7 +6171,7 @@ class ScriptRunner:
         ohlcv_path = getattr(self._chart_provider_instance, 'ohlcv_path', None)
         if ohlcv_path is None:
             return None
-        return Path(cast('str | Path', ohlcv_path)).parent
+        return Path(ohlcv_path).parent
 
     @staticmethod
     def _ensure_ohlcv_ext(path: str | Path) -> str:
