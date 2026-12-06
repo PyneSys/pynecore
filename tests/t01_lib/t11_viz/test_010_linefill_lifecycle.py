@@ -1,5 +1,7 @@
 """
 @pyne
+
+Linefill replacement and deletion cascade
 """
 from pynecore.lib import script, line, linefill, color, bar_index
 from pynecore.types import Persistent, Line

@@ -1,5 +1,7 @@
 """
 @pyne
+
+Plot metadata and CSV columns
 """
 from pynecore.lib import script, plot, color, display, close, open, bar_index, na
 

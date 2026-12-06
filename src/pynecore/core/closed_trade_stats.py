@@ -1,10 +1,17 @@
 """Cumulative statistics for finalized closed trades."""
 
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 if TYPE_CHECKING:
     from ..lib.strategy import Trade
+
+# The closed trades a strategy lists at most, newest first: TradingView's limit,
+# the size of the in-memory history of a backtest
+# (:attr:`~pynecore.lib.strategy.SimPosition.closed_trades`) and of a live run
+# (:attr:`~pynecore.core.broker.position.BrokerPosition.closed_trades`). Both
+# read it from this module when they use it, so a test can patch it here.
+STRATEGY_CLOSED_TRADES_LIMIT: Final[int] = 9000
 
 _UNIX_EPOCH = datetime(1970, 1, 1)
 

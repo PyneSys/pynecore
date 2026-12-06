@@ -210,7 +210,7 @@ When working with library functions in `pynecore/lib/`:
    ```
 
    Commit the regenerated `transformers/lib_types.json` with the change.
-   `tests/t00_pynecore/ast/test_104_lib_types_registry.py` fails until it matches; without the
+   `tests/t00_pynecore/t00_transform/t70_pipeline/test_104_lib_types_registry.py` fails until it matches; without the
    regeneration, cached and freshly transformed scripts keep the old route.
 
 See [Function Isolation — Where the classification comes from](../advanced/function-isolation.md#where-the-classification-comes-from)

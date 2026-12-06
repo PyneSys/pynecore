@@ -1,5 +1,7 @@
 """
 @pyne
+
+``timeframe.change()`` with an omitted or empty timeframe
 """
 from pynecore.lib import plot, script, timeframe
 

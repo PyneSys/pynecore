@@ -1,5 +1,7 @@
 """
 @pyne
+
+``ta.tsi``
 """
 from pynecore.lib import script, ta, close, plot
 

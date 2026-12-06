@@ -1,5 +1,7 @@
 """
 @pyne
+
+Rolling ``ta`` functions with a length beyond ``max_bars_back``
 """
 from pynecore.lib import script, close, ta
 
@@ -18,6 +20,8 @@ def main():
 
 def __test_ta_long_length__(runner):
     """
+    Rolling ``ta`` functions keep working with a length beyond ``max_bars_back``.
+
     Rolling ``ta.*`` functions whose window-drop reads ``series[length]`` must keep
     working for a ``length`` beyond the default 500-bar ``max_bars_back``. Before the
     buffer was grown to fit ``length``, that read fell out of the buffer and returned

@@ -70,8 +70,3 @@ def __test_fill_and_slice_float_bounds__():
     array.fill(a, 5, _idx(1.0), _idx(3.0))
     assert a == [10, 5, 5, 40]
     assert list(array.slice(a, _idx(1.0), _idx(3.0))) == [5, 5]
-
-
-def __test_new_float_size__():
-    """ An array constructor takes a float-carried integer size """
-    assert array.new_int(_idx(3.0), 0) == [0, 0, 0]

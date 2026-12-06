@@ -1,5 +1,7 @@
 """
 @pyne
+
+``ta.mfi``, ``ta.rsi`` and ``ta.stoch``
 """
 from pynecore.lib import script, ta, close, high, low
 

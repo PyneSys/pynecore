@@ -1,5 +1,7 @@
 """
 @pyne
+
+``math.random()``
 """
 from pynecore.lib import script, log, bar_index, math
 

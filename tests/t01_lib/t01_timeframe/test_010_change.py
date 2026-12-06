@@ -1,5 +1,7 @@
 """
 @pyne
+
+``timeframe.change()``
 """
 from pynecore.lib import script, timeframe, plot
 

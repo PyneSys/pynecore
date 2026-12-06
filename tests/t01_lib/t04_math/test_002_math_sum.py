@@ -1,5 +1,7 @@
 """
 @pyne
+
+``math.sum()``
 """
 from pynecore.lib import script, log, bar_index, math, NA
 

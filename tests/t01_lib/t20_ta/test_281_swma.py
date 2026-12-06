@@ -1,5 +1,7 @@
 """
 @pyne
+
+``ta.swma``
 """
 from pynecore.lib import script, ta, hlc3
 

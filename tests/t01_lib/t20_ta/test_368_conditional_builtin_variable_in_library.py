@@ -1,4 +1,6 @@
 """
+Builtin-variable reads across the library boundary
+
 Builtin-variable reads and the library boundary: ``export`` is the dividing
 line, in both run modes.
 

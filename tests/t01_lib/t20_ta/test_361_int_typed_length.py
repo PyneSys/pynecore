@@ -1,5 +1,7 @@
 """
 @pyne
+
+Fractional int-typed lengths
 """
 from pynecore.lib import script, close, ta
 
@@ -57,6 +59,8 @@ def main():
 
 def __test_int_typed_length__(runner):
     """
+    A fractional int-typed length behaves exactly like the truncated int.
+
     A fractional length that Pine's type system calls an int must behave exactly
     like the truncated int, in every function that consumes it as an integer.
     Before the truncation existed, the overloaded ones (``ta.highest``) raised

@@ -1,5 +1,7 @@
 """
 @pyne
+
+``na`` and ``nz``: na values and type-aware defaults
 """
 from pynecore.lib import script, plot, bar_index, na, nz, fixnan
 
@@ -15,7 +17,7 @@ def main():
     plot(fixnan(val), "fixnan(val)")
 
 
-def __test_time__(csv_reader, runner, dict_comparator, log):
+def __test_na__(csv_reader, runner, dict_comparator, log):
     """ NA """
     with csv_reader('na.csv', subdir="data") as cr:
         for i, (candle, _plot) in enumerate(runner(cr).run_iter()):

@@ -1,6 +1,8 @@
 """
 @pyne
 
+``math.sum`` warmup: one compensated add per bar
+
 Regression test: while the ``math.sum`` window fills, each bar is a single
 compensated add with no eviction. Volume-scaled and ratio sources carry live
 rounding error from the first bars on, so a machine that evicts a zero or

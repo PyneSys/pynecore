@@ -1,5 +1,7 @@
 """
 @pyne
+
+Array percentile functions with na values
 """
 from pynecore.lib import script, log, bar_index, array, na
 

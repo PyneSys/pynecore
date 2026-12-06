@@ -1,6 +1,8 @@
 """
 @pyne
 
+``na()`` takes Pine's argument name ``x``
+
 Pine accepts ``na(x = close)`` as a named argument, and a compiled script emits Pine's
 own keyword verbatim. If PyneCore's predicate names its parameter anything else, the
 call is a TypeError that halts the script at runtime.

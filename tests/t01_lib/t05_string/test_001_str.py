@@ -1,5 +1,7 @@
 """
 @pyne
+
+String functions
 """
 from pynecore.lib import script, log, bar_index, string, timestamp
 
@@ -65,7 +67,9 @@ def __test_str__(runner, dummy_ohlcv_iter, file_reader, log_comparator):
 
 
 def __test_str_contains_na__():
-    """ A na string is the empty string, so str.contains(na, "a") is false and
+    """A na string acts as the empty string in ``str.contains``.
+
+    A na string is the empty string, so str.contains(na, "a") is false and
     str.contains("abc", na) is true (MEASURED on TradingView, v5 and v6, in both
     bool modes); the typeless na never iterates forever; a real source still
     searches normally """
@@ -85,7 +89,9 @@ def __test_str_contains_na__():
 
 
 def __test_str_replace_occurrence__():
-    """ str.replace picks the nth occurrence with an overlapping scan, keeps the source
+    """``str.replace`` picks the nth occurrence with an overlapping scan.
+
+    str.replace picks the nth occurrence with an overlapping scan, keeps the source
     when there is no nth one, and treats an empty target as an insertion point """
     from pynecore.lib import string as _string
     # The parameter is named the way Pine names it, so a compiled named argument binds
@@ -111,7 +117,9 @@ def __test_str_replace_occurrence__():
 
 
 def __test_str_split_empty_separator__():
-    """ str.split with an empty separator splits into characters, while an empty source
+    """``str.split`` with an empty separator splits a string into characters.
+
+    str.split with an empty separator splits into characters, while an empty source
     still yields one empty piece """
     from pynecore.lib import string as _string
     # Measured on TradingView
@@ -127,7 +135,9 @@ def __test_str_split_empty_separator__():
 
 # noinspection PyShadowingBuiltins
 def __test_str_substring_argument_is_named_str__():
-    """ str.contains/endswith/startswith/pos name their second argument ``str``, the way
+    """String search functions name their second argument ``str``, as Pine does.
+
+    str.contains/endswith/startswith/pos name their second argument ``str``, the way
     Pine does, so a compiled named argument binds instead of raising TypeError """
     from pynecore.lib import string as _string
     assert _string.contains(source="Hello World!", str="World") is True

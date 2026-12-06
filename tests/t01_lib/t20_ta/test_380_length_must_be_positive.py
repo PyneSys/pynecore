@@ -1,4 +1,6 @@
 """
+``ta`` lengths must be positive
+
 Every ``ta`` builtin with a length stops the script when the length is not
 positive.
 

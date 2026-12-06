@@ -1,5 +1,7 @@
 """
 @pyne
+
+``session`` properties
 """
 from pynecore.lib import script, session, plot
 

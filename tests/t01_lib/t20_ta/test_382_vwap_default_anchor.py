@@ -49,6 +49,8 @@ def __test_helper_run(script_path, module_key, bars):
 # noinspection PyShadowingNames
 def __test_vwap_default_anchor_first_bar_and_gap_day__(script_path, module_key):
     """
+    The default-anchor VWAP starts on the first bar and resets on a gap day's first bar.
+
     * day 1 opens at 04:00 (no 00:00 bar): the first bar already carries the VWAP;
     * day 2 lacks its 00:00 and 04:00 bars: 08:00 resets the VWAP to its own hlc3.
     """

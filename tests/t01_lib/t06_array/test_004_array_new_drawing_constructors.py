@@ -1,6 +1,8 @@
 """
 @pyne
 
+Typed array constructors of drawing types
+
 Direct unit tests for the typed-array constructors of drawing-object types
 (`array.new_box`, `array.new_line`, `array.new_label`, `array.new_linefill`,
 `array.new_table`).

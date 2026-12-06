@@ -79,6 +79,8 @@ def __test_vectorless_instance_runs_every_window_as_the_ring__():
 
 def __test_every_series_length_overload_accepts_the_vectorless_entry__():
     """
+    Every ``_series_length`` overload accepts True, False and a vectorless None.
+
     Every overloaded implementation taking ``_series_length`` matches the three
     values the isolation pass can hand it: True, False and the None of a
     vectorless instance

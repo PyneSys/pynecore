@@ -1,5 +1,7 @@
 """
 @pyne
+
+``ta.hma``
 """
 from pynecore.lib import script, ta, close
 

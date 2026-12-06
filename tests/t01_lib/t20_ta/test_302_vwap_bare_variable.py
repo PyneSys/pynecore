@@ -1,5 +1,7 @@
 """
 @pyne
+
+The bare ``ta.vwap`` variable
 """
 from pynecore.lib import script, ta, hlc3, plot
 
@@ -13,6 +15,8 @@ def main():
 # noinspection PyShadowingNames
 def __test_vwap_bare_equals_hlc3__(csv_reader, runner, log):
     """
+    The bare ``ta.vwap`` variable equals ``ta.vwap(hlc3)`` on every bar.
+
     The bare ``ta.vwap`` reference is the Pine built-in variable form: it must be
     identical to the explicit ``ta.vwap(hlc3)`` function call on every bar.
     """

@@ -1,5 +1,7 @@
 """
 @pyne
+
+``bid`` and ``ask`` builtin sources
 """
 from pynecore.lib import script, plot, bid, ask
 

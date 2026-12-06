@@ -1,6 +1,8 @@
 """
 @pyne
 
+``text.format_*`` as a set of text styles
+
 ``text.format_*`` is a set of text styles, combined with ``+`` (union) and ``-``
 (difference), and the visual-data stream names the styles a value holds.
 

@@ -1,5 +1,7 @@
 """
 @pyne
+
+Session end on a 24/7 market
 """
 from pynecore.lib import script, session, plot
 
@@ -13,7 +15,9 @@ def main():
 
 
 def __test_session_24x7__(csv_reader, runner, dict_comparator, log):
-    """ On a 24/7 market the session ends at midnight (00:00 = 24:00), so
+    """On a 24/7 market ``islastbar_regular`` fires on the last bar of the day.
+
+    On a 24/7 market the session ends at midnight (00:00 = 24:00), so
     ``islastbar_regular`` must fire on the last bar of the day, not never. """
     from pathlib import Path
     syminfo_path = Path(__file__).parent / "data" / "session_24x7.toml"

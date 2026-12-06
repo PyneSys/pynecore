@@ -1,5 +1,7 @@
 """
 @pyne
+
+``ta.pivothigh`` and ``ta.pivotlow``
 """
 from pynecore.lib import script, ta, close, color, plot
 

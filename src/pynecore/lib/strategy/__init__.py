@@ -16,6 +16,7 @@ from collections import deque, defaultdict
 from copy import copy
 from bisect import insort, bisect_left
 
+from ...core import closed_trade_stats as _trade_stats  # underscore-aliased, as above
 from ...core.closed_trade_stats import ClosedTradeStats as _ClosedTradeStats
 from ...core.module_property import module_property
 from ... import lib
@@ -1238,7 +1239,7 @@ class SimPosition(PositionBase):
 
         # Trades
         self.open_trades: list[Trade] = []
-        self.closed_trades: deque[Trade] = deque(maxlen=9000)  # 9000 is the limit of TV
+        self.closed_trades: deque[Trade] = deque(maxlen=_trade_stats.STRATEGY_CLOSED_TRADES_LIMIT)
         self.new_closed_trades: list[Trade] = []
         # The binding book: one live entry per FILL, oldest first. It drives the
         # exit-order lifecycle and the pyramiding limit, while ``open_trades``

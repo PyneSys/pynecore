@@ -269,6 +269,8 @@ def __test_native_eigen_decomposition_matches_python__():
 
 def __test_float_fast_paths_match_the_python_loops__(monkeypatch):
     """
+    The compiled float fast paths of matrix operations match the Python loops.
+
     mult(), kron(), det(), rank() and pow() return the same cells, of the same types, with the
     compiled float fast paths as with the Python loops alone.
     """

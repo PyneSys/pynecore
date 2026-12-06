@@ -1,5 +1,7 @@
 """
 @pyne
+
+Map key and value types
 """
 from pynecore.lib import script, log, bar_index, map, color
 

@@ -71,7 +71,7 @@ The transform injects names of its own into script scope, so two kinds of identi
 
 A script that bound one of them would silently collide with the emission — for example, a module variable named `__bool1__` would be shadowed inside a function by the truthiness walrus temporary of that name. This rule applies to user code (scripts and their libraries); pynecore's own `@pyne` lib modules are the runtime side of these names. It is checked after the `__test_*__` functions are removed, so a test may use the runtime names. The names PyneComp itself writes into a compiled script (`__block_result__`, `__switch_<N>__`, `__loop_<N>__`, `__input_<N>__`, `__hist_<name>__`) belong to the script and are not reserved.
 
-A new emitted name must be added to `PIPELINE_NAME` in the same change: `tests/t00_pynecore/ast/test_129_pipeline_names.py` fails for any plain `__x__` name literal in the transformers that the list does not cover.
+A new emitted name must be added to `PIPELINE_NAME` in the same change: `tests/t00_pynecore/t00_transform/t50_code_rules/test_129_pipeline_names.py` fails for any plain `__x__` name literal in the transformers that the list does not cover.
 
 ### Before the First Step
 
@@ -136,7 +136,7 @@ The loader sets `user_code` to false for any module that lives inside the `pynec
 2. Import it in `pipeline.py` and add a `Step('Name', ...)` to `ANALYSIS` or `LOWERING` at the position it needs. The helpers `_visit(Class)` (run `Class().visit(tree)`), `_lower_layout(Class)` (the same with the shared `ModuleLayout`) and `_in_place(fn)` (a function that edits the tree in place) cover the common shapes.
 3. Put a comment directly above the step that says why it stands there: which step it must follow or precede, and what breaks otherwise. The position is a contract with the neighbours, and the comment is where that contract is written down. A step without a comment has no constraint beyond the order it stands in.
 4. Decide `user_code_only`: set it when the pass must not touch pynecore's own `@pyne` lib modules.
-5. Add the step to the table in this page and write its section. A guard test (`tests/t00_pynecore/ast/test_128_pipeline_docs.py`) compares the tables with `ANALYSIS` and `LOWERING` and fails when they differ.
+5. Add the step to the table in this page and write its section. A guard test (`tests/t00_pynecore/t00_transform/t70_pipeline/test_128_pipeline_docs.py`) compares the tables with `ANALYSIS` and `LOWERING` and fails when they differ.
 6. If the pass emits calls to a new helper that compiled scripts call, `FunctionIsolation` classifies those calls: see `NON_TRANSFORMABLE_FUNCTIONS` in `transformers/function_isolation.py` and the [Function Isolation](./function-isolation.md#where-the-classification-comes-from) page.
 
 Editing any file under `transformers/` changes the pipeline hash, which invalidates every cached script bytecode (see [Caching and Invalidation](#caching-and-invalidation)); nothing has to be registered for that.
@@ -1177,7 +1177,7 @@ CPython validates a cached `.pyc` only against its source file's mtime and size.
 - `core/pine_compare.py`, whose comparison tolerance `FloatTolerance` bakes into the emission as a literal;
 - `lib/math.py`, `lib/array.py` and `core/inline_support.py`, whose function bodies `CallInline` copies into call sites;
 - `core/fdlibm.py` and `core/pine_math.py`, whose results `ConstFold` bakes in, and `types/pine_types.py`, `types/na.py` and `core/overload.py`, through which those folded values are computed;
-- the calling interface of the runtime the emission calls into (`_RUNTIME_ABI`): the slot-state helpers of `core/instance_state.py`, the conversions of `core/safe_convert.py`, the security protocol functions of `core/security.py` and the fields of `ScriptRequirements`. Only their parameter lists (a class: its fields) are hashed, read by parsing just those definitions; a cached script calls whatever the current body does, so a body edit does not invalidate it, while a changed parameter list does. `tests/t00_pynecore/core/test_157_runtime_abi_hash.py` checks both, and fails when a listed helper no longer exists.
+- the calling interface of the runtime the emission calls into (`_RUNTIME_ABI`): the slot-state helpers of `core/instance_state.py`, the conversions of `core/safe_convert.py`, the security protocol functions of `core/security.py` and the fields of `ScriptRequirements`. Only their parameter lists (a class: its fields) are hashed, read by parsing just those definitions; a cached script calls whatever the current body does, so a body edit does not invalidate it, while a changed parameter list does. `tests/t00_pynecore/t13_modules/test_157_runtime_abi_hash.py` checks both, and fails when a listed helper no longer exists.
 
 The environment switch `PYNE_NO_SECURITY_SLICE`, which changes the emitted tree, is mixed into the digest, and the result is memoized together with the switch's value, so flipping it mid-process yields a different hash at once. The first 16 hex characters are used. The switches that change only runtime behavior (`PYNE_NO_SECURITY_MERGE`, `PYNE_NO_SECURITY_DEV_SKIP`) are deliberately not part of it. `PIPELINE_DIGEST` exposes the value taken at import time, for tools that need to tell bundles built by different pipelines apart.
 
@@ -1189,7 +1189,7 @@ A rule of thumb for contributors: every file a pass bakes a value from must be i
 python scripts/lib_type_collector.py
 ```
 
-`tests/t00_pynecore/ast/test_104_lib_types_registry.py` regenerates the registry in memory and fails, naming every changed route and export list, until the committed file matches the lib. Run the collector and commit the regenerated file together with the lib change. The callees of other modules are still inspected at transform time: user Pyne libraries, and `pynecore` modules outside `lib`, which contain no `@pyne` code (`test_130_lib_route_registry.py` checks this), so their callees can only skip or route uniform, which are both correct for whatever a cached script was compiled against.
+`tests/t00_pynecore/t00_transform/t70_pipeline/test_104_lib_types_registry.py` regenerates the registry in memory and fails, naming every changed route and export list, until the committed file matches the lib. Run the collector and commit the regenerated file together with the lib change. The callees of other modules are still inspected at transform time: user Pyne libraries, and `pynecore` modules outside `lib`, which contain no `@pyne` code (`test_130_lib_route_registry.py` checks this), so their callees can only skip or route uniform, which are both correct for whatever a cached script was compiled against.
 
 **Plain package modules.** A module of the `pynecore` package that contains `cast(` or `TYPE_CHECKING` goes through `TypeErasure` and carries `__pyne_type_erased__` instead, paired with a digest of `transformers/type_erasure.py` alone (`_get_type_erasure_hash`). Editing another transformer does not invalidate these modules.
 

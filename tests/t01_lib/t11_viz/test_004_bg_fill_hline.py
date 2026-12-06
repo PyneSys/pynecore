@@ -1,5 +1,7 @@
 """
 @pyne
+
+``bgcolor``, ``barcolor``, ``fill`` and ``hline`` metadata
 """
 from pynecore.lib import (
     script, plot, fill, hline, bgcolor, barcolor,

@@ -1,7 +1,7 @@
 """
 @pyne
 
-Direct unit tests for float-index tolerance in the matrix functions.
+Direct unit tests for float-index tolerance and integer powers in the matrix functions.
 
 TradingView rejects a float index while compiling, so a compiled script can
 never produce one. PyneCore does not always know the type, though, and an
@@ -64,3 +64,9 @@ def __test_matrix_float_power__():
     matrix.set(m, 1, 1, 4.0)
     assert matrix.pow(m, _idx(2.0)).data == [[7.0, 10.0], [15.0, 22.0]]
     assert m.data == [[1.0, 2.0], [3.0, 4.0]]
+
+
+def __test_zeroth_power_is_the_identity__():
+    """The zeroth power has zeros off the diagonal, not na cells (TV-measured: 1.0 / 0.0)."""
+    m = matrix.new(2, 2, 3.0)
+    assert matrix.pow(m, 0).data == [[1, 0], [0, 1]]

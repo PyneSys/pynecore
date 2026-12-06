@@ -1,5 +1,7 @@
 """
 @pyne
+
+``str.format()``
 """
 from pynecore.lib import script, log, bar_index, string
 

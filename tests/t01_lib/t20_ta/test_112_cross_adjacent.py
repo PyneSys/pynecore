@@ -1,5 +1,7 @@
 """
 @pyne
+
+Crosses on consecutive bars
 """
 from pynecore import Series
 from pynecore.lib import script, log, bar_index, ta

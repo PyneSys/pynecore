@@ -1,5 +1,7 @@
 """
 @pyne
+
+``bgcolor`` paint and unpaint transitions
 """
 from pynecore.lib import script, bgcolor, color, close, open, bar_index, na
 

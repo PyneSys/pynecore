@@ -1,5 +1,7 @@
 """
 @pyne
+
+``ta.sar``
 """
 from pynecore.lib import script, ta, plot
 

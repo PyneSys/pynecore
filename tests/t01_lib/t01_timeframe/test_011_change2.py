@@ -1,5 +1,7 @@
 """
 @pyne
+
+``timeframe.change()`` on a second data set
 """
 from pynecore.lib import script, timeframe, plot
 

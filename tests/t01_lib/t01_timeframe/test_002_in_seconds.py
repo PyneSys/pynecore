@@ -1,5 +1,7 @@
 """
 @pyne
+
+``timeframe.in_seconds()``
 """
 from pynecore.lib import script, timeframe, plot
 

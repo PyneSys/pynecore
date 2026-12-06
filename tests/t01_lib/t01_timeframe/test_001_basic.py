@@ -1,5 +1,7 @@
 """
 @pyne
+
+Basic ``timeframe`` properties
 """
 from pynecore.lib import script, timeframe, syminfo
 
@@ -14,7 +16,7 @@ def main():
     # one reports THAT timeframe instead -- MEASURED on TradingView
     # (CAPITALCOM:GOLD@60 with ``timeframe='W'``: period, main_period, isweekly and
     # multiplier all answer for the weekly context) and covered by
-    # ``tests/t00_pynecore/core/test_100_script_timeframe_gaps.py``.
+    # ``tests/t01_lib/t40_security/t90_script_timeframe/test_100_script_timeframe_gaps.py``.
     assert timeframe.main_period == "5"
 
     syminfo.period = "10T"

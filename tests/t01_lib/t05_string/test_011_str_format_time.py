@@ -1,5 +1,7 @@
 """
 @pyne
+
+``str.format_time()``: patterns, zones and na
 """
 from pynecore.lib import script, log, bar_index, string, timestamp
 
@@ -30,7 +32,9 @@ def __test_str_format_time__(runner, dummy_ohlcv_iter, file_reader, log_comparat
 
 
 def __test_str_format_time_na__():
-    """ str.format_time(na) formats the epoch (MEASURED on TradingView, v5 and v6: a na
+    """``str.format_time(na)`` formats the epoch instead of returning na.
+
+    str.format_time(na) formats the epoch (MEASURED on TradingView, v5 and v6: a na
     time gives ``1970-01-01 00:00:00.000`` in UTC and ``1969-12-31T19:00:00-0500`` with the
     default format in America/New_York, and the result is not na) """
     from pynecore.lib import string as _string
@@ -41,7 +45,9 @@ def __test_str_format_time_na__():
 
 
 def __test_str_format_time_pine_argument_names__():
-    """ str.format_time names its arguments ``format`` and ``timezone``, the way Pine does,
+    """``str.format_time`` names its arguments ``format`` and ``timezone``, as Pine does.
+
+    str.format_time names its arguments ``format`` and ``timezone``, the way Pine does,
     so a compiled named argument binds instead of raising TypeError """
     from pynecore.lib import string as _string
     assert _string.format_time(time=1640995200000, format="yyyy-MM-dd",
@@ -50,7 +56,9 @@ def __test_str_format_time_pine_argument_names__():
 
 
 def __test_str_format_time_pattern_letters__():
-    """ str.format_time is Java's SimpleDateFormat in the US locale (MEASURED on TradingView,
+    """``str.format_time`` follows Java's SimpleDateFormat in the US locale.
+
+    str.format_time is Java's SimpleDateFormat in the US locale (MEASURED on TradingView,
     2025-03-07 14:05:09.042 UTC) """
     import calendar
     from pynecore.lib import string as _string
@@ -65,7 +73,9 @@ def __test_str_format_time_pattern_letters__():
 
 
 def __test_str_format_time_unquoted_letter_fails__():
-    """ An unquoted letter that is no pattern letter is a run-time error (MEASURED:
+    """An unquoted letter that is no pattern letter is a run-time error.
+
+    An unquoted letter that is no pattern letter is a run-time error (MEASURED:
     ``yyyy-MM-ddTHH:mm:ssZ`` fails with "Invalid `format` value") """
     import pytest
     from pynecore.lib import string as _string
@@ -74,7 +84,9 @@ def __test_str_format_time_unquoted_letter_fails__():
 
 
 def __test_str_format_time_zone_names__():
-    """ Zone names are Java's, short and long, in winter and in summer (MEASURED on
+    """Zone names are Java's short and long names, in winter and in summer.
+
+    Zone names are Java's, short and long, in winter and in summer (MEASURED on
     TradingView, 2025-01-15 and 2025-07-15 12:00 UTC) """
     import calendar
     from pynecore.lib import string as _string

@@ -168,7 +168,7 @@ jobs:
           python rust/tools/ported.py --check
           python rust/tools/parse_gate.py
           python rust/tools/wasm_gate.py
-          PYNE_AST_BACKEND=verify python -m pytest -p no:cacheprovider tests/t00_pynecore/ast
+          PYNE_AST_BACKEND=verify python -m pytest -p no:cacheprovider tests/t00_pynecore/t00_transform
 
       # A failure anywhere fails the release, so the other jobs need not run to their end
       - name: Cancel the run

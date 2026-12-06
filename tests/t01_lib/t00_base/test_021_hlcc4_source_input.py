@@ -1,5 +1,7 @@
 """
 @pyne
+
+``hlcc4`` as a direct source and as a source input
 """
 from pynecore.lib import script, plot, input, hlcc4, close
 from pynecore.types import Series

@@ -1,5 +1,7 @@
 """
 @pyne
+
+``ta.ema``
 """
 from pynecore.lib import script, ta, close, ohlc4
 

@@ -1,6 +1,8 @@
 """
 @pyne
 
+Argument types of ``str.format`` and ``log.*``
+
 ``str.format`` and ``log.*`` format int, float, bool and string values and arrays of them,
 and reject every other argument type instead of printing a Python object representation.
 """

@@ -1,6 +1,8 @@
-from typing import cast, Protocol, Callable, Iterable, Any, Generator
+from typing import cast, Protocol, Iterable, Any, Generator
 from typing import TYPE_CHECKING
 from contextlib import contextmanager, AbstractContextManager
+from dataclasses import dataclass
+from functools import cache
 import ast
 import re
 import sys
@@ -10,6 +12,8 @@ import logging
 import math
 
 from pathlib import Path
+
+from _pytest.terminal import TerminalReporter
 
 # Force the plain log formatter BEFORE pynecore.lib.log is imported: with
 # rich installed, PineLogFormatter returns the bare message (rich renders
@@ -26,6 +30,8 @@ from pynecore.core.script_runner import ScriptRunner
 from pynecore.types.ohlcv import OHLCV
 from pynecore.core.csv_file import CSVReader
 from pynecore.core.syminfo import SymInfo
+from pynecore import lib as pyne_lib
+from pynecore.lib import syminfo as lib_syminfo
 
 if TYPE_CHECKING:
     from pynecore.lib.strategy import Trade
@@ -92,137 +98,262 @@ sys.dont_write_bytecode = True
 os.environ['PYNE_NO_COLOR_LOG'] = '1'
 
 
+#
+# Test run report
+#
+# A default run prints the suite as a tree: category, sub-category, file title,
+# then one line per test with its result and the summary line of its docstring.
+# A category is the first docstring line of the directory's ``__init__.py``
+# (the ``tNN_`` prefix of the directory only orders them), a file title is the
+# first line of the test module's docstring after ``@pyne``. Files with a single
+# test print no title of their own: the test line already says the same.
+#
+
+#: A test that runs at least this long prints its duration on its line.
+SLOW_TEST_SECONDS = 1.0
+
+_TESTS_DIR = Path(__file__).parent
+_OTHER_TESTS = 'Other Tests'
+
+# Docstrings are reStructuredText. Inline markup reads as noise in a terminal
+# (``foo`` -> "``foo``", :meth:`bar` -> ":meth:`bar`"), so it is stripped for
+# display only. Roles go first: they use single backticks themselves.
+_RST_ROLE = re.compile(r':[\w+.-]+:`~?([^`]*)`')
+_RST_DOUBLE = re.compile(r'``([^`]+)``')
+_RST_SINGLE = re.compile(r'`([^`]+)`')
+_NUMBER_PREFIX = re.compile(r'^(test_)?(t?\d+_)?')
+
+
+def _find_data_file(directory: Path, subdir: str, name: str) -> Path:
+    """
+    Resolve a test data file, searching ``subdir`` from ``directory`` up to the tests root.
+
+    A data file used by tests of one category sits in that category's own ``data``
+    directory. One shared by sibling categories sits in the ``data`` directory of their
+    common parent, so it is stored once.
+
+    :param directory: The directory of the test script
+    :param subdir: The data directory name, usually ``data``
+    :param name: The file name
+    :return: The nearest existing file, or the path next to the script when none exists
+    """
+    for parent in (directory, *directory.parents):
+        candidate = parent / subdir / name
+        if candidate.exists():
+            return candidate
+        if parent == _TESTS_DIR:
+            break
+    return directory / subdir / name
+
+
+def _clean_rst(text: str) -> str:
+    text = _RST_ROLE.sub(r'\1', text)
+    text = _RST_DOUBLE.sub(r'\1', text)
+    return _RST_SINGLE.sub(r'\1', text)
+
+
+def _summary(doc: str) -> str:
+    """The first paragraph of a docstring as one display line.
+
+    By convention it is a single line already; joining the paragraph keeps a
+    wrapped summary a whole sentence instead of cutting it after its first line.
+    """
+    lines = []
+    for line in doc.strip().splitlines():
+        if not line.strip():
+            break
+        lines.append(line.strip())
+    return _clean_rst(' '.join(lines))
+
+
+def _prettify(name: str) -> str:
+    """A readable title from a file, directory or function name."""
+    name = _NUMBER_PREFIX.sub('', name.strip('_')).replace('_', ' ').strip()
+    return name[:1].upper() + name[1:]
+
+
+@cache
+def _module_docstring(path: Path) -> str | None:
+    try:
+        return ast.get_docstring(ast.parse(path.read_text(encoding='utf-8')))
+    except (OSError, SyntaxError, UnicodeDecodeError):
+        return None
+
+
+@cache
+def _category_title(directory: Path) -> str:
+    doc = _module_docstring(directory / '__init__.py')
+    return _summary(doc) if doc and doc.strip() else _prettify(directory.name)
+
+
+def _file_title(path: Path) -> str:
+    doc = re.sub(r'^\s*@pyne\b', '', _module_docstring(path) or '')
+    return _summary(doc) if doc.strip() else _prettify(path.stem)
+
+
+def _categories(path: Path) -> tuple[str, ...]:
+    try:
+        parts = path.relative_to(_TESTS_DIR).parts[:-1]
+    except ValueError:
+        return (_OTHER_TESTS,)
+    titles = []
+    directory = _TESTS_DIR
+    for part in parts:
+        directory = directory / part
+        titles.append(_category_title(directory))
+    return tuple(titles) or (_OTHER_TESTS,)
+
+
+def _test_summary(item: pytest.Item) -> str:
+    doc = getattr(getattr(item, 'obj', None), '__doc__', None)
+    if doc and doc.strip():
+        return _summary(doc)
+    return _prettify(getattr(item, 'originalname', item.name))
+
+
+@dataclass(frozen=True, slots=True)
+class _ReportLine:
+    """Where a test sits in the printed tree, and how its line reads."""
+    categories: tuple[str, ...]
+    file_title: str | None
+    summary: str
+    params: str
+
+
+_REPORT_LINE = pytest.StashKey[_ReportLine]()
+
+
+@pytest.hookimpl(trylast=True)  # sorts and labels what the other hooks selected
+def pytest_collection_modifyitems(items: list[pytest.Item]):
+    # Group the run by file; the sort is stable, so a file keeps its own order
+    items.sort(key=lambda test: str(test.path))
+
+    tests_per_file: dict[Path, int] = {}
+    for item in items:
+        tests_per_file[item.path] = tests_per_file.get(item.path, 0) + 1
+    for item in items:
+        callspec = getattr(item, 'callspec', None)
+        item.stash[_REPORT_LINE] = _ReportLine(
+            categories=_categories(item.path),
+            file_title=_file_title(item.path) if tests_per_file[item.path] > 1 else None,
+            summary=_test_summary(item),
+            params=callspec.id if callspec is not None else '',
+        )
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_makereport(item: pytest.Item):
+    report = yield
+    # An xdist worker serializes its reports for the controller, which prints
+    # no tree anyway: the line stays on the worker side.
+    if not hasattr(item.config, 'workerinput'):
+        report.pyne_report_line = item.stash.get(_REPORT_LINE, None)
+    return report
+
+
+class _TreeReport:
+    """Prints the results of a default run as a tree, through pytest's terminal reporter.
+
+    pytest's reporter keeps counting every result for its summary; this plugin
+    only blanks the progress letter of the results it prints itself.
+    """
+
+    def __init__(self, reporter: TerminalReporter):
+        self._reporter = reporter
+        self._printed_categories: tuple[str, ...] = ()
+        self._printed_file: str | None = None
+        # The report pytest's reporter is logging right now
+        self._logging: pytest.TestReport | None = None
+        # The tree replaces the per-file progress line of the default output
+        reporter.showfspath = False
+
+    @pytest.hookimpl(wrapper=True)
+    def pytest_report_teststatus(self, report: pytest.TestReport):
+        category, letter, word = yield
+        # Only the live progress output is blanked; the summary at the end asks
+        # for the same status and keeps its words
+        if report is not self._logging or getattr(report, 'pyne_report_line', None) is None:
+            return category, letter, word
+        report.pyne_shown = bool(letter or word)
+        return category, '', ''
+
+    def _heading(self, level: int, text: str, **markup: bool) -> None:
+        gap = '\n' if level == 0 and self._printed_categories else ''
+        self._reporter.write(gap + '\n' + ' ' * INDENT * level + text, bold=True, **markup)
+
+    @pytest.hookimpl(wrapper=True)
+    def pytest_runtest_logreport(self, report: pytest.TestReport):
+        self._logging = report
+        try:
+            result = yield
+        finally:
+            self._logging = None
+        line = getattr(report, 'pyne_report_line', None)
+        if line is not None and getattr(report, 'pyne_shown', False):
+            self._print(report, line)
+        return result
+
+    def _print(self, report: pytest.TestReport, line: _ReportLine) -> None:
+        """Print the headings the test opens, then its own line."""
+        categories = line.categories
+        if categories != self._printed_categories:
+            common = 0
+            while (common < min(len(categories), len(self._printed_categories))
+                   and categories[common] == self._printed_categories[common]):
+                common += 1
+            for level in range(common, len(categories)):
+                self._heading(level, categories[level], purple=level == 0, cyan=level > 0)
+            self._printed_categories = categories
+            self._printed_file = None
+
+        depth = len(categories)
+        if line.file_title is not None:
+            if line.file_title != self._printed_file:
+                self._heading(depth, '▸ ' + line.file_title)
+            depth += 1
+        self._printed_file = line.file_title
+
+        if report.passed:
+            mark, markup = '✓', {'green': True}
+        elif report.failed:
+            mark, markup = '✗', {'red': True}
+        else:
+            mark, markup = '»', {'yellow': True}
+        text = f'{mark} {line.summary}'
+        if line.params:
+            text += f'  [{line.params}]'
+        if report.failed and report.when != 'call':
+            text += f'  (error in {report.when})'
+        self._reporter.write('\n' + ' ' * INDENT * depth + text, **markup)
+        if report.when == 'call' and report.duration >= SLOW_TEST_SECONDS:
+            self._reporter.write(f'  {report.duration:.1f}s', yellow=True)
+        # The line is still open: this makes pytest end it before its summary
+        self._reporter.currentfspath = -2
+        self._reporter.flush()
+
+
+@pytest.hookimpl(trylast=True)  # the terminal reporter must exist already
 def pytest_configure(config: pytest.Config):
-    ### pytest_spec ###
+    """Add ``module_func_line`` to log records and install :class:`_TreeReport`.
 
-    # Set pytest_spec config
-    config.inicfg['spec_test_format'] = "{result} {docstring_summary}"
-
-    #  Monkey patching to support indentation #
-
-    import pytest_spec.patch as psp
-
-    def _print_description(self, msg=None):
-        if msg is None:
-            msg = self.currentfspath
-        # count the number of '#' characters in the message
-        indent = msg.count('#')
-        # Set indent for test cases
-        config._inicache['spec_indent'] = "\r" + ' ' * indent + "    "  # noqa
-        # Replace '#' to indent
-        msg = msg.replace('#', ' ')
-        self._tw.line()
-        if indent == 0 and getattr(self, '_first_triggered', False):
-            self._tw.line()
-        self._tw.write(msg, purple=indent == 0, cyan=indent > 0, bold=True)
-        self._first_triggered = True
-
-    psp._print_description = _print_description
-
-    # Only the first docstring line is shown as the spec summary in the test
-    # runner output. By convention every test docstring starts with a concise
-    # one-line summary, then a blank line, then the detailed description; the
-    # detail is documentation for readers and must never leak into the output.
-    # Trimming here (instead of relying on the blank line) keeps the output
-    # one line per test even when a docstring's first paragraph wraps.
-    #
-    # Docstrings are written in reStructuredText (Sphinx). Inline RST markup
-    # renders as literal noise in a terminal (``foo`` -> "``foo``",
-    # :meth:`bar` -> ":meth:`bar`"), so it is stripped for display only — the
-    # docstrings themselves stay valid RST. Order matters: strip cross-reference
-    # roles first (they use single backticks), then double, then single ticks.
-    _rst_role = re.compile(r':[\w+.-]+:`([^`]*)`')
-    _rst_double = re.compile(r'``([^`]+)``')
-    _rst_single = re.compile(r'`([^`]+)`')
-
-    def _clean_rst(text):
-        text = _rst_role.sub(r'\1', text)
-        text = _rst_double.sub(r'\1', text)
-        text = _rst_single.sub(r'\1', text)
-        return text
-
-    def _get_docstring_summary(report, test_name, parameters):
-        summary = getattr(report, "docstring_summary", [])
-        if summary:
-            return [_clean_rst(summary[0]) + parameters]
-        # No docstring: fall back to the prettified test name. Strip the
-        # category-indent '#' markers that pytest_collection_modifyitems embeds
-        # in the nodeid, otherwise they leak into the output as '########'.
-        name = re.sub(r'^[#\s]+', '', test_name)
-        name = re.sub(r'^test\s+', '', name)
-        name = name[:1].upper() + name[1:] if name else test_name
-        return [name]
-
-    psp._get_docstring_summary = _get_docstring_summary
-
-    ### Set logging ###
-
-    # Store the original factory function
+    A verbose or quiet run keeps pytest's own output, and so does a run spread
+    over xdist workers, whose results arrive interleaved and would break the tree.
+    """
     old_factory = logging.getLogRecordFactory()
 
     def record_factory(*args, **kwargs):
-        nonlocal old_factory
         record = old_factory(*args, **kwargs)
-        # Here we create the new field that already contains the desired parts
+        # The ``log_cli_format`` of pytest.ini prints this field
         record.module_func_line = f"{record.module}:{record.funcName}:{record.lineno}"
         return record
 
-    # Set the new record factory
     logging.setLogRecordFactory(record_factory)
 
-
-def get_module_categories(file_path: str) -> list[str]:
-    """
-    Get category names from __init__.py docstrings in the module path.
-
-    :param file_path: Path to the test file (e.g. "pynecore/tests/ast/01_persistent_test.py")
-    :return: Category string with "::" separator (e.g. "AST Tests::Persistent Tests")
-    """
-    # Convert to Path and make relative to tests dir
-    path = Path(file_path)
-    parts = path.parts
-    test_idx = parts.index('tests')
-    module_parts = parts[test_idx + 1:-1]  # Skip 'tests' and filename
-
-    categories = []
-    current = Path('/'.join(parts[:test_idx + 1]))  # Up to tests dir
-
-    # Walk through module parts
-    for part in module_parts:
-        current = current / part
-        init_file = current / '__init__.py'
-
-        if init_file.exists():
-            # Parse the file and get first line of docstring
-            with open(init_file) as f:
-                module = ast.parse(f.read())
-                if (module.body and isinstance(module.body[0], ast.Expr) and
-                        isinstance(cast(ast.Expr, module.body[0]).value, ast.Constant)):
-                    doc = cast(ast.Constant, cast(ast.Expr, module.body[0]).value).value
-                    # Get first line
-                    first_line = doc.strip().split('\n')[0]
-                    categories.append(first_line)
-
-    return categories if categories else ['Other Tests']
-
-
-@pytest.hookimpl(trylast=True)  # Because we want to sort after all other hooks
-def pytest_collection_modifyitems(items):
-    # Sort items by file path
-    items.sort(key=lambda x: x.fspath.strpath)
-
-    # Add categories and indentation to nodeid
-    for item in items:
-        file_path = item.location[0]
-        module_categories = get_module_categories(file_path)
-
-        indent = ""
-        for i, category in enumerate(module_categories):
-            module_categories[i] = indent + ("- " if indent else "* ") + category
-            indent += INDENT * "#"
-
-        # Remove the filename from nodeid and add the categories from modules
-        item._nodeid = ("::".join(module_categories) + "::" + indent + item.nodeid.split("::", 1)[-1])
+    if config.get_verbosity() != 0 or getattr(config.option, 'dist', 'no') != 'no':
+        return
+    reporter = config.pluginmanager.getplugin('terminalreporter')
+    if reporter is not None:
+        config.pluginmanager.register(_TreeReport(reporter), 'pyne_tree_report')
 
 
 #
@@ -281,18 +412,6 @@ def ast_transformed_code(script_path, test_name, module_key) -> str:
         _code_str = code_str.split("__scope_id__ = '")
         code_str = _code_str[0] + "__scope_id__ = ''" + _code_str[1].split("'", 1)[1]
     return code_str
-
-
-@pytest.fixture(scope="function")
-def ast_transform(script_path, test_name, module_key, request) -> Callable[[], str]:
-    from inspect import unwrap
-
-    fixture_fn = unwrap(ast_transformed_code)  # noqa
-
-    def fixture():
-        return fixture_fn(script_path, test_name, module_key)
-
-    return fixture
 
 
 @pytest.fixture(scope="function")
@@ -391,7 +510,7 @@ def runner(request, script_path, module_key, syminfo) -> RunnerProtocol:
 
         return r
 
-    return cast(RunnerProtocol, _runner)
+    return _runner
 
 
 @pytest.fixture(scope="function", autouse=True)
@@ -414,6 +533,53 @@ def _backend_script_runner(request, monkeypatch):
     cls = import_module(backend).ScriptRunner
     import pynecore.core.script_runner as sr_module
     monkeypatch.setattr(sr_module, 'ScriptRunner', cls)
+
+
+_SYMINFO_STATE = pytest.StashKey[dict[str, tuple[Any, Any]]]()
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_setup(item: pytest.Item) -> Generator[None, None, None]:
+    """
+    Give each test the script state of a fresh process before its fixtures are set up.
+
+    A script run loads the symbol details into the module-level attributes of
+    :mod:`~pynecore.lib.syminfo` and never clears them, and importing a script publishes
+    its declared timeframe in ``pynecore.lib._script_timeframe``, because a real process
+    runs one script. A test suite imports and runs thousands in one process, so a value
+    left by one of them (a ``mintick``, a ``session_anchors`` list, the ``"W"`` timeframe
+    of the last script collected) would silently change what a later test sees. The
+    ``syminfo`` state is recorded here and put back after the test; the script timeframe
+    is cleared, and a script run publishes its own again.
+    """
+    pyne_lib._script_timeframe = None
+    item.stash[_SYMINFO_STATE] = {
+        name: (value, value.copy() if isinstance(value, (list, dict)) else None)
+        for name, value in vars(lib_syminfo).items()
+        if not name.startswith('__')
+    }
+    return (yield)
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_teardown(item: pytest.Item) -> Generator[None, None, None]:
+    """
+    Put the ``syminfo`` module state back and clear the script timeframe after every
+    fixture finalizer (``monkeypatch`` included) has run, so each test finds the state of
+    a fresh process.
+    """
+    try:
+        return (yield)
+    finally:
+        pyne_lib._script_timeframe = None
+        state = item.stash.get(_SYMINFO_STATE, None)
+        if state is not None:
+            current = vars(lib_syminfo)
+            for name in [n for n in current if not n.startswith('__') and n not in state]:
+                delattr(lib_syminfo, name)
+            for name, (value, copy) in state.items():
+                if current.get(name) is not value or (copy is not None and value != copy):
+                    setattr(lib_syminfo, name, value if copy is None else copy)
 
 
 @pytest.fixture(scope="function")
@@ -460,7 +626,7 @@ def dict_comparator() -> DictComparatorProtocol:
                 f"b: {b[key]} ({type(b[key])})\n")
             raise
 
-    return cast(DictComparatorProtocol, _comparator)
+    return _comparator
 
 
 @pytest.fixture(scope="function")
@@ -514,7 +680,6 @@ def log_comparator(capsys) -> LogComparatorProtocol:
         cap_handler.setFormatter(pyne_log.handler.formatter)
         pyne_log.logger.addHandler(cap_handler)
 
-        # noinspection PyUnreachableCode
         try:
             # Run the test
             yield
@@ -547,7 +712,7 @@ def log_comparator(capsys) -> LogComparatorProtocol:
                     # (see PineLogFormatter.formatTime) — strip everything up
                     # to and including the level column.
                     good_msg = round_numbers_in_array(good_line.split(']:', 1)[1].strip(), float_precision)
-                    stripped = re.sub(r'^\[[^\]]*\](?:\s*bar:\s*\d+)?\s+[A-Z]+\s+', '', test_line)
+                    stripped = re.sub(r'^\[[^]]*](?:\s*bar:\s*\d+)?\s+[A-Z]+\s+', '', test_line)
                     test_msg = round_numbers_in_array(stripped.strip(), float_precision)
                     assert good_msg == test_msg, f"Messages are not equal! Line: {line}"
 
@@ -628,6 +793,16 @@ def strat_equity_comparator() -> StratEquityComparatorProtocol:
         assert trade_entry_dt == good_entry_dt, f"Entry time mismatch: {trade_entry_str} != {good_entry['Date/Time']}"
         assert trade_exit_dt == good_exit_dt, f"Exit time mismatch: {trade_exit_str} != {good_exit['Date/Time']}"
 
+        # The fill prices carry slippage, tick rounding and gap fills. The
+        # percentages below are too coarse to see a few ticks of difference, so
+        # without this check a slippage test would pass with slippage switched off.
+        price_column = next((name for name in good_entry if name.startswith('Price ')), None)
+        if price_column is not None:
+            assert math.isclose(trade.entry_price, float(good_entry[price_column]), abs_tol=1e-9), \
+                f"Entry price mismatch: {trade.entry_price} != {good_entry[price_column]}"
+            assert math.isclose(trade.exit_price, float(good_exit[price_column]), abs_tol=1e-9), \
+                f"Exit price mismatch: {trade.exit_price} != {good_exit[price_column]}"
+
         # Get profit fields using flexible field mapping
         profit_percent = get_field(good_exit, 'Profit %')
         cum_profit_percent = get_field(good_exit, 'Cumulative profit %')
@@ -638,7 +813,7 @@ def strat_equity_comparator() -> StratEquityComparatorProtocol:
         if profit_percent is not None:
             expected_profit = float(profit_percent)
             # Check if the values are in completely different scales
-            if abs(expected_profit) > 1 and abs(trade.profit_percent) < 1:
+            if abs(expected_profit) > 1 > abs(trade.profit_percent):
                 # Likely a scale issue in the export, skip this check
                 pass
             else:
@@ -647,7 +822,7 @@ def strat_equity_comparator() -> StratEquityComparatorProtocol:
         if cum_profit_percent is not None:
             expected_cum_profit = float(cum_profit_percent)
             # Check if the values are in completely different scales
-            if abs(expected_cum_profit) > 1 and abs(trade.cum_profit_percent) < 1:
+            if abs(expected_cum_profit) > 1 > abs(trade.cum_profit_percent):
                 # Likely a scale issue in the export, skip this check
                 pass
             else:
@@ -708,7 +883,7 @@ def strat_equity_comparator() -> StratEquityComparatorProtocol:
 
 
 @pytest.fixture(scope="function")
-def file_reader(script_path, replace_scope_id=True) -> FileReaderProtocol:
+def file_reader(script_path) -> FileReaderProtocol:
     def _read_file(
             file_path: Path | None = None,
             *,
@@ -719,12 +894,14 @@ def file_reader(script_path, replace_scope_id=True) -> FileReaderProtocol:
             file_path = script_path
         elif len(Path(file_path).parts) == 1:
             file_path = script_path.parent / file_path
-        if subdir:
-            assert file_path is not None
-            file_path = Path(file_path).parent / subdir / file_path.name
+        name = Path(file_path).name
         if suffix:
-            file_path = Path(str(file_path).removesuffix('.py') + suffix)
-        with open(file_path, 'r') as f:  # type: ignore
+            name = name.removesuffix('.py') + suffix
+        if subdir:
+            file_path = _find_data_file(Path(file_path).parent, subdir, name)
+        else:
+            file_path = Path(file_path).parent / name
+        with open(file_path, 'r') as f:
             return f.read()
 
     return cast(FileReaderProtocol, _read_file)
@@ -738,8 +915,7 @@ def csv_reader(script_path) -> CsvReaderProtocol:
         elif len(Path(file_path).parts) == 1:
             file_path = script_path.parent / file_path
         if subdir:
-            assert file_path is not None
-            file_path = Path(file_path).parent / subdir / file_path.name
+            file_path = _find_data_file(Path(file_path).parent, subdir, Path(file_path).name)
         return CSVReader(file_path)
 
     return cast(CsvReaderProtocol, _csv_reader)

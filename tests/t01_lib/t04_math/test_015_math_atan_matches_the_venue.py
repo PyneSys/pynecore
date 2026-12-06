@@ -35,16 +35,19 @@ _TV_DISAGREEING = (
 
 
 def __test_atan_matches_the_venue_where_macos_does_not__():
+    """``math.atan`` matches the venue where macOS's arc tangent does not."""
     for x, expected in _TV_DISAGREEING:
         assert math.atan(x) == expected, x.hex()
 
 
 def __test_atan_is_odd__():
+    """``math.atan`` is odd: ``atan(-x)`` is exactly ``-atan(x)``."""
     for x, _ in _TV_DISAGREEING:
         assert math.atan(-x) == -math.atan(x)
 
 
 def __test_atan_edge_values__():
+    """``math.atan`` of zeros, infinities, huge, tiny and NaN arguments is exact."""
     assert math.atan(0.0) == 0.0
     assert math.atan(-0.0) == -0.0
     assert math.atan(float('inf')) == _pymath.pi / 2

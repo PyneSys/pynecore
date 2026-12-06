@@ -1,5 +1,7 @@
 """
 @pyne
+
+Dynamic plot colors
 """
 from pynecore.lib import script, plot, color, close, open, bar_index
 

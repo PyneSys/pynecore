@@ -1,5 +1,7 @@
 """
 @pyne
+
+``ta.dmi``
 """
 from pynecore.lib import script, ta
 

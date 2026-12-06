@@ -1,5 +1,7 @@
 """
 @pyne
+
+``ta.sma`` with a length beyond ``max_bars_back``
 """
 from pynecore.lib import script, close, ta
 
@@ -16,6 +18,8 @@ def main():
 
 def __test_sma_long_length__(runner):
     """
+    ``ta.sma`` keeps producing values with a length beyond ``max_bars_back``.
+
     ``ta.sma`` with a length beyond the default 500-bar ``max_bars_back`` must keep
     producing values. The sliding sum drops the value leaving the window via
     ``src[length]``; when ``length`` exceeded the per-series buffer that read

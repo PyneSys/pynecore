@@ -1,5 +1,7 @@
 """
 @pyne
+
+``math.sum()`` window shrunk on an na bar
 """
 from pynecore import Persistent
 from pynecore.lib import script, math, na, plot

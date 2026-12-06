@@ -1,5 +1,7 @@
 """
 @pyne
+
+NDJSON visual-data stream
 """
 from pynecore.lib import script, plot, color, close, open, bar_index
 

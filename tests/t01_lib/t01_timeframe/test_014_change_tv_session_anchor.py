@@ -1,5 +1,7 @@
 """
 @pyne
+
+``timeframe.change()`` session grids vs TradingView
 """
 from pynecore.lib import script, timeframe, plot, time
 
@@ -65,6 +67,8 @@ def __test_change_aapl_off_hour_open__(runner):
 
 def __test_change_capitalcom_reopening__(runner):
     """
+    Capital.com's US30 session template yields TradingView's 17:00-anchored grid.
+
     Capital.com's US30 template (17:05 reopening after a 17:00 close) gives
     TradingView's CAPITALCOM:US30 grid, which starts at 17:00
     """

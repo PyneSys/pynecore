@@ -89,6 +89,7 @@ __test_helper_STRICTMATH_AGREES = (
 
 
 def __test_tan_matches_the_venue_where_strictmath_does_not__():
+    """Both ``math.tan`` implementations match the venue where StrictMath is an ulp off."""
     python_tan = pine_math.PYTHON_IMPLEMENTATIONS['tan']
     for x, expected in __test_helper_STRICTMATH_DIFFERS:
         assert math.tan(x) == expected, x
@@ -96,6 +97,7 @@ def __test_tan_matches_the_venue_where_strictmath_does_not__():
 
 
 def __test_tan_matches_the_venue_where_strictmath_does__():
+    """Both ``math.tan`` implementations match the venue where StrictMath agrees with it."""
     python_tan = pine_math.PYTHON_IMPLEMENTATIONS['tan']
     for x, expected in __test_helper_STRICTMATH_AGREES:
         assert math.tan(x) == expected, x

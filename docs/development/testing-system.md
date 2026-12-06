@@ -5,7 +5,7 @@ title: "Testing System"
 description: "Understand PyneCore's testing system, where test scripts run as Pyne code. Review the test structure and how the framework checks behavior in its own runtime."
 icon: "science"
 date: "2025-03-31"
-lastmod: "2026-11-26"
+lastmod: "2026-12-05"
 draft: false
 toc: true
 categories: ["Development"]
@@ -33,18 +33,34 @@ The testing system is built around the following main components:
 
 ```
 pynecore/tests/
-├── conftest.py                 # Pytest configuration and fixtures
-├── t00_pynecore/               # Core system tests
-│   ├── ast/                    # AST transformation tests
-│   │   ├── data/               # Reference data for tests
-│   │   ├── test_00X_*.py       # Tests for various AST features
-│   ├── core/                   # Runtime core tests
-├── t01_lib/                    # Library function tests
-│   ├── t00_base/               # Base functionality tests
-│   ├── t01_timeframe/          # Timeframe handling tests
-│   ├── ...
-│   └── t30_strategy/           # Strategy functionality tests
+├── conftest.py                     # Pytest configuration, fixtures and the tree reporter
+├── t00_pynecore/                   # PyneCore System Tests
+│   ├── data/                       # Data shared by several categories below
+│   ├── t00_transform/              # AST Transformation
+│   │   ├── t00_golden_output/      # Golden transform output (with data/ snapshots)
+│   │   ├── t10_slot_state/ t11_call_sites/
+│   │   ├── ...
+│   │   └── t80_native_parity/      # Native transform parity
+│   ├── t10_runtime_state/ t11_na_semantics/ t12_dispatch/ t13_modules/
+│   ├── t20_script_runner/ t21_calendar/
+│   ├── t30_providers/ t31_data/
+│   ├── t40_live/
+│   ├── t50_broker/                 # Broker, in ten sub-categories
+│   └── t60_analysis/ t61_cli/ t62_codes/
+├── t01_lib/                        # Library Tests
+│   ├── t00_base/ t01_timeframe/ t02_session/ t03_time/ ... t09_color/
+│   ├── t10_drawing/ t11_viz/
+│   ├── t20_ta/
+│   ├── t30_strategy/               # Strategy, in ten sub-categories
+│   └── t40_security/               # Security, in thirteen sub-categories
+└── t99_harness/                    # Test Harness Self-Tests
 ```
+
+Every directory is a category. Its `__init__.py` docstring is the category heading the test runner prints, so a new directory needs one.
+
+Directories and files are numbered like the lines of an old BASIC program: the tens digit of a directory groups related categories (`t10_runtime_state` and `t11_na_semantics` belong together, `t20_script_runner` starts the next group), and the gaps leave room to insert a new category next to its relatives without renumbering the others. A test file is `test_NNN_<topic>.py`; its number is unique within its directory, and a new file takes a free number next to the files it relates to.
+
+Data files live in a `data/` directory next to the tests that read them. A file shared by sibling categories lives once in the `data/` directory of their common parent: `csv_reader` and `file_reader` (with `subdir="data"`) search from the script's directory upwards to the tests root.
 
 The structure uses a prefix naming convention (`t00_`, `t01_`) to control the test execution order, ensuring that dependencies are tested before dependent features.
 
@@ -63,7 +79,7 @@ This unique approach allows:
 
 ## Test Docstring Convention
 
-Every `__test_*__` function is documented by its docstring, and the test runner (the `pytest-spec` integration configured in `conftest.py`) prints that documentation next to the test result. To keep the output readable, the docstring follows a strict layout:
+Every `__test_*__` function is documented by its docstring, and the test runner (the tree reporter in `conftest.py`) prints that documentation next to the test result. To keep the output readable, the docstring follows a strict layout:
 
 1. **First line — a concise one-line summary.** This is the *only* line shown in the test runner output. Keep it short and self-contained: it must read as a complete description of what the test guards, not as the opening fragment of a longer sentence.
 2. **One blank line.**
@@ -81,7 +97,9 @@ def __test_modify_rejected_restores_pre_modify_active_intent__(tmp_path):
     ...
 ```
 
-The runner only renders the first line. `conftest.py` truncates the summary to that first line explicitly, so a docstring whose summary accidentally wraps onto a second line still produces one clean line — but write the summary to fit on one line regardless, because a wrapped summary is silently cut off mid-sentence.
+The runner renders only the summary: the first paragraph of the docstring, joined into one line with its reStructuredText markup stripped. Write it to fit on one line anyway, because a wrapped summary prints as one overlong line.
+
+A default run prints the suite as a tree. Each directory's `__init__.py` docstring names its category (the `tNN_` prefix of the directory only orders the categories), the first line of a test module's docstring (after `@pyne`) is the title of the file, and every test prints one line with its result and summary. A file with a single test prints no title of its own, and a test that runs for a second or more shows its duration. `-v`, `-q` and an xdist run (`-n`) keep pytest's own output.
 
 ## Test Categories and Types
 
@@ -186,9 +204,18 @@ A test that crosses several independent dimensions (state, event order, crash po
 
 When you add a matrix that grows beyond a few hundred cases, build it the same way: generate the combinations, take the pairwise slice for the default run, and mark the rest `exhaustive`.
 
+### Other exhaustive sweeps: a derived subset by default
+
+The same split applies to tests that walk a whole input space rather than a product of dimensions:
+
+- **Numeric sweeps.** The `math.log` and `math.log10` ulp tests (`t01_lib/t04_math/test_009`, `test_017`) check every argument of a dense grid over the price range in their `exhaustive` form. The default run checks a sample: every binade's edges and evenly spaced mantissas, the dense near-1 window, the clusters below the points where the result's ulp halves, and the arguments the sweep found closest to the tolerance. Fault injection into the kernel showed that the sample catches every fault the sweep catches.
+- **Crash-at-every-write scenarios.** The broker storage crash tests (`t50_broker/t30_sync_engine/test_042_engine_storage_crash_matrix.py`) record which Core code issued each store write. The default run crashes at the first write of each distinct site, and every other write is marked `exhaustive`. The subset is derived from the run, not hand-picked, so it follows code changes.
+
+Whatever the shape, the default subset must be derived (never a list of hand-picked indices that silently rots), must cover every distinct path the full sweep reaches, and the full sweep must stay runnable with `-m exhaustive`.
+
 ### The fill-evidence hold matrix
 
-`__test_the_fill_evidence_hold_matrix__` in `tests/t00_pynecore/core/test_027_cancel_tentative_state.py` crosses every state of the broker engine's fill-evidence hold (`_FillEvidenceHold` in `core/broker/sync_engine.py`) with the next arrival, the strategy's next action (a market reversal under another id and a `strategy.close_all` included, which act on a simulated venue), the partial-bracket mode, the timing, a crash and the venue's truth; a hold that ends in its expiry quarantine is then recovered by the bot itself from the venue's order record (the execution booked exactly once, the hold's quarantine cause ended exactly when the venue holds what the book holds). The harness's reconcile runs the engine's own recovery steps (`_expire_fill_evidence_holds`, `_recover_held_executions`, `_resolve_entry_block_causes`), and its resume only stamps the request: no operator statement settles a hold. The default run takes 181 cases out of 42108. The full product takes a few minutes with `-n 8` (about three and a half on an 8-core machine).
+`__test_the_fill_evidence_hold_matrix__` in `tests/t00_pynecore/t50_broker/t30_sync_engine/test_063_fill_evidence_hold_matrix.py` crosses every state of the broker engine's fill-evidence hold (`_FillEvidenceHold` in `core/broker/sync_engine.py`) with the next arrival, the strategy's next action (a market reversal under another id and a `strategy.close_all` included, which act on a simulated venue), the partial-bracket mode, the timing, a crash and the venue's truth; a hold that ends in its expiry quarantine is then recovered by the bot itself from the venue's order record (the execution booked exactly once, the hold's quarantine cause ended exactly when the venue holds what the book holds). The harness's reconcile runs the engine's own recovery steps (`_expire_fill_evidence_holds`, `_recover_held_executions`, `_resolve_entry_block_causes`), and its resume only stamps the request: no operator statement settles a hold. The default run takes 181 cases out of 42108. The full product takes a few minutes with `-n 8` (about three and a half on an 8-core machine).
 
 Run the full matrix when a change touches any of these:
 
@@ -203,7 +230,7 @@ Also run it before a PyneCore release that changes `core/broker/`, and when a de
 
 ```bash
 cd pynecore && source ../venv/bin/activate && \
-  pytest -n 8 -m exhaustive tests/t00_pynecore/core/test_027_cancel_tentative_state.py
+  pytest -n 8 -m exhaustive tests/t00_pynecore/t50_broker/t30_sync_engine/test_063_fill_evidence_hold_matrix.py
 ```
 
 ## Key Testing Components

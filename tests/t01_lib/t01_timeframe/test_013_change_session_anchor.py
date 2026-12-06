@@ -1,5 +1,7 @@
 """
 @pyne
+
+``timeframe.change()`` anchored to the session grid
 """
 from pynecore.lib import script, timeframe, plot
 

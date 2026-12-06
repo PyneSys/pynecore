@@ -1,5 +1,7 @@
 """
 @pyne
+
+Plot family: shapes, chars, arrows, candles and bars
 """
 from pynecore.lib import (
     script, plotshape, plotchar, plotarrow, plotcandle, plotbar,

@@ -1,5 +1,7 @@
 """
 @pyne
+
+Math functions
 """
 from pynecore.lib import script, bar_index, math, log
 

@@ -24,7 +24,6 @@ from pynecore.core.broker.models import (
     OrderStatus,
     OrderType,
 )
-from pynecore.core.broker.storage import STRATEGY_CLOSED_TRADES_LIMIT
 from pynecore.core.broker.strategy_state import (
     STRATEGY_STATE_VERSION,
     BarIndexRemap,
@@ -37,6 +36,7 @@ from pynecore.core.broker.strategy_state import (
     trade_from_payload,
     trade_to_payload,
 )
+from pynecore.core import closed_trade_stats as _trade_stats
 from pynecore.core.closed_trade_stats import ClosedTradeStats
 from pynecore.lib.log import broker_error as _blog_error
 from pynecore.lib.log import broker_info as _blog_info
@@ -371,7 +371,7 @@ class BrokerPosition(PositionBase):
         self.min_equity: float = float("inf")
 
         self.open_trades: list[Trade] = []
-        self.closed_trades: deque[Trade] = deque(maxlen=STRATEGY_CLOSED_TRADES_LIMIT)
+        self.closed_trades: deque[Trade] = deque(maxlen=_trade_stats.STRATEGY_CLOSED_TRADES_LIMIT)
         self.new_closed_trades: list[Trade] = []
         # The binding book, one binding per entry fill, oldest first. The trade
         # rows above settle FIFO; a binding settles by the origin of the closing
@@ -2579,8 +2579,8 @@ class BrokerPosition(PositionBase):
         exit equity of every later one too) and a re-priced close mark their
         trade and every later one. The store keeps the rows of every trade
         still kept (:meth:`_kept_closed`): :attr:`closed_trades` (the newest
-        :data:`STRATEGY_CLOSED_TRADES_LIMIT`, at most) and the evicted trades a
-        later change may still reach.
+        :data:`~pynecore.core.closed_trade_stats.STRATEGY_CLOSED_TRADES_LIMIT`,
+        at most) and the evicted trades a later change may still reach.
 
         :return: Trade number -> ``(exit time in epoch ms, record)`` of the
             changed trades still kept, the lowest trade number the store keeps,
@@ -2632,8 +2632,9 @@ class BrokerPosition(PositionBase):
         come back as they were stored, and so do those of the trades folded
         away (:attr:`_stats_base`). The closed trades come back from the rows
         (every kept trade, from the stored ``closed_kept_from`` to the stored
-        count): the newest :data:`STRATEGY_CLOSED_TRADES_LIMIT` that closed at
-        or after ``since_ms`` are listed (:attr:`closed_trades`), the older
+        count): the newest
+        :data:`~pynecore.core.closed_trade_stats.STRATEGY_CLOSED_TRADES_LIMIT`
+        that closed at or after ``since_ms`` are listed (:attr:`closed_trades`), the older
         ones are evicted (:attr:`_evicted`) and folded into the base unless a
         fee target or a close-out still holds them (:meth:`_fold_evicted`).
         The fee targets come back from the trades' ``fee_refs``. The stored
@@ -2736,7 +2737,7 @@ class BrokerPosition(PositionBase):
                 target.close_profit = None if ref[3] is None else decode_float(ref[3])
         while len(targets) > _FEE_TARGETS_CAP:
             targets.popitem(last=False)
-        listed = min(len(kept), STRATEGY_CLOSED_TRADES_LIMIT)
+        listed = min(len(kept), _trade_stats.STRATEGY_CLOSED_TRADES_LIMIT)
         while listed > 0 and kept[len(kept) - listed][0].exit_time < since_ms:
             listed -= 1
 
@@ -2747,7 +2748,7 @@ class BrokerPosition(PositionBase):
         self._stats_base = base
         self._evicted = deque(trade for trade, _anchor in kept[:len(kept) - listed])
         self.closed_trades = deque((trade for trade, _anchor in kept[len(kept) - listed:]),
-                                   maxlen=STRATEGY_CLOSED_TRADES_LIMIT)
+                                   maxlen=_trade_stats.STRATEGY_CLOSED_TRADES_LIMIT)
         self._fee_targets = targets
         self._fee_refs = {}
         for fill_id, target in targets.items():

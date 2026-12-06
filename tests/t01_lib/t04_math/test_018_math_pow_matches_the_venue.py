@@ -92,6 +92,7 @@ def __test_helper_not_correctly_rounded(cases) -> int:
 
 
 def __test_pow_matches_the_venue_where_macos_does_not__():
+    """``math.pow`` matches the venue where macOS's ``pow()`` does not."""
     for x, y, expected in __test_helper_PLATFORM_DISAGREES:
         assert math.pow(x, y) == expected, (x, y)
 
@@ -101,29 +102,38 @@ def __test_pow_matches_the_venue_where_macos_does_not__():
 
 
 def __test_pow_half_is_sqrt__():
+    """``math.pow(x, 0.5)`` is exactly ``sqrt(x)``, as on the venue."""
     for x, expected in __test_helper_HALF_IS_SQRT:
         assert math.pow(x, 0.5) == expected == _math.sqrt(x)
+    # Bases where macOS's ``pow()`` differs from the shortcut; the venue's
+    # ``pow(x, 0.5) - sqrt(x)`` was zero on them (BINANCE:BTCUSDT@30)
+    for x in (0.9156440858938809, 0.8612114025523432, 0.8273235598000624):
+        assert math.pow(x, 0.5) == _math.sqrt(x)
 
 
 def __test_pow_matches_the_venue_near_one__():
+    """``math.pow`` matches the venue for a base near 1 against a large exponent."""
     for x, y, expected in __test_helper_NEAR_ONE:
         assert math.pow(x, y) == expected, (x, y)
     assert __test_helper_not_correctly_rounded(__test_helper_NEAR_ONE) == 2
 
 
 def __test_pow_matches_the_venue_on_a_negative_base__():
+    """``math.pow`` matches the venue on a negative base with an odd integer exponent."""
     for x, y, expected in __test_helper_NEGATIVE_BASE:
         assert math.pow(x, y) == expected, (x, y)
     assert __test_helper_not_correctly_rounded(__test_helper_NEGATIVE_BASE) == 2
 
 
 def __test_pow_matches_the_venue_where_the_reciprocal_decides__():
+    """``math.pow`` matches the venue where its approximate reciprocal decides."""
     for x, y, expected in __test_helper_MEASURED_RECIPROCAL:
         assert math.pow(x, y) == expected, (x, y)
     assert __test_helper_not_correctly_rounded(__test_helper_MEASURED_RECIPROCAL) == 4
 
 
 def __test_pow_edge_values__():
+    """``math.pow`` edge cases follow the JVM: signed zeros, infinities, NaN and range limits."""
     inf = float('inf')
     assert math.pow(2.0, 10.0) == 1024.0
     assert math.pow(-2.0, 3.0) == -8.0

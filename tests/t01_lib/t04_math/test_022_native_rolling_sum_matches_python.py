@@ -1,4 +1,6 @@
 """
+Compiled ``math.sum`` machine vs the Python one
+
 The compiled ``math.sum`` machine returns the very doubles the Python one does, and
 both roll back exactly.
 
@@ -105,7 +107,9 @@ def __test_native_sum_machine_matches_python__():
 
 @pytest.mark.parametrize('machine_cls', _MACHINES, ids=('python', 'native'))
 def __test_sum_machine_restore_replays_the_bar__(machine_cls):
-    """A restored machine computes what a machine that never took the discarded
+    """A restored sum machine computes what a machine without the discarded step does.
+
+    A restored machine computes what a machine that never took the discarded
     step computes, whatever that step was"""
     values = [1e8 + i * 0.1 if i % 3 else 3.25e-5 * (i % 7 + 1) for i in range(300)]
     with __test_helper_bars():
@@ -124,7 +128,9 @@ def __test_sum_machine_restore_replays_the_bar__(machine_cls):
 @pytest.mark.parametrize('history', (5000, 30))
 @pytest.mark.parametrize('machine_cls', _MACHINES, ids=('python', 'native'))
 def __test_sum_machine_restore_undoes_every_step_since__(machine_cls, history, monkeypatch):
-    """A baseline is restored across any number of steps on later bars, with
+    """A restored baseline undoes any number of later steps, bar-start snapshots included.
+
+    A baseline is restored across any number of steps on later bars, with
     bar-start snapshots of those bars taken and restored in between -- the way a
     live lower-timeframe baseline is rolled back over a provisional chain. The
     discarded steps grow the ring, widen the history while the window still fills,
@@ -157,7 +163,9 @@ def __test_sum_machine_restore_undoes_every_step_since__(machine_cls, history, m
 
 @pytest.mark.parametrize('machine_cls', _MACHINES, ids=('python', 'native'))
 def __test_sum_machine_walks_a_shrink_again_over_replayed_history__(machine_cls):
-    """A shrinking window is walked over the history the machine holds: bars
+    """A shrinking window is walked again over replayed history.
+
+    A shrinking window is walked over the history the machine holds: bars
     replayed behind a restored baseline with other values can reach the shrink with
     the very count, window, sum and compensation the discarded bars reached it with"""
     with __test_helper_bars():
@@ -178,7 +186,9 @@ def __test_sum_machine_walks_a_shrink_again_over_replayed_history__(machine_cls)
 
 @pytest.mark.parametrize('machine_cls', _MACHINES, ids=('python', 'native'))
 def __test_sum_machine_refuses_a_token_it_was_rolled_back_past__(machine_cls):
-    """A rollback cannot be redone: a token taken after the restored one names a
+    """A sum machine refuses a token it was rolled back past or one of another machine.
+
+    A rollback cannot be redone: a token taken after the restored one names a
     state that is gone, and so does a token of another machine"""
     with __test_helper_bars():
         machine = machine_cls()
@@ -199,7 +209,9 @@ def __test_sum_machine_refuses_a_token_it_was_rolled_back_past__(machine_cls):
 
 
 def __test_math_sum_rolls_back_through_instance_state__():
-    """The loop-site rollback and the child-subtree rollback both hand the
+    """Loop-site and child-subtree rollbacks restore the sum machine's bar-start state.
+
+    The loop-site rollback and the child-subtree rollback both hand the
     machine back to its bar-start state"""
     layout = getattr(lib.math.sum, '__pyne_layout__')
     values = [1.1, 2.2, NA(float), 3.3, 0.1, 1e12, 4.4, 1e-9, 5.5, 0.3333333333, 7.7, 8.8]

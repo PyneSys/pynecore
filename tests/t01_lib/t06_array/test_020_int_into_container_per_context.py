@@ -1,6 +1,8 @@
 """
 @pyne
 
+Container value conversion per call-site context
+
 A function instantiated in several call-site contexts converts a value the way each
 context needs: an int pushed into a float array is stored as a float, the same int
 pushed into an int array by another call of the same function stays an int, and a

@@ -1,5 +1,7 @@
 """
 @pyne
+
+``ta.cross``, ``ta.crossover`` and ``ta.crossunder``
 """
 from pynecore.lib import script, ta, close
 

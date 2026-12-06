@@ -1,6 +1,8 @@
 """
 @pyne
 
+Int values in float-element containers
+
 An int that goes into a float-element container is stored as a float, and an overload
 over containers is chosen by their static element type.
 

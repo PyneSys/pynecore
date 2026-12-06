@@ -1,6 +1,8 @@
 """
 @pyne
 
+Typed na of a subscripted generic type
+
 A typed na declaration (`matrix<float> m = na`) reaches the runtime as
 ``na(Matrix[float])``. A subscripted user Generic is a typing._GenericAlias,
 which the old types.GenericAlias membership test did not match, so na fell

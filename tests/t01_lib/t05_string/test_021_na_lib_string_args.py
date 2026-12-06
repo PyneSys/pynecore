@@ -1,6 +1,8 @@
 """
 @pyne
 
+Typeless na as a string argument of a lib function
+
 A typeless ``na`` passed to a lib function's string parameter is the string na, the
 empty string; passed as compile-time text of the study it is the text ``na``.
 

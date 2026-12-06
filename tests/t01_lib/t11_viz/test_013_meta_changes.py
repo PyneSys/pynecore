@@ -11,6 +11,7 @@ from pynecore.types.plot_meta import PlotMeta, PlotMetaRegistry
 
 
 def __test_consumers_share_serialization_without_consuming_changes__():
+    """Metadata consumers share one serialization and never consume each other's changes."""
     registry = PlotMetaRegistry()
     registry['p'] = PlotMeta(id='p', kind='plot', color=Color('FF0000'))
     calls = 0
@@ -39,6 +40,7 @@ def __test_consumers_share_serialization_without_consuming_changes__():
 
 @pytest.mark.parametrize('mutate', ['value', 'a', 't'])
 def __test_in_place_color_changes_reach_all_referencing_metas__(mutate):
+    """An in-place color change reaches every metadata entry referencing that color."""
     registry = PlotMetaRegistry()
     color = Color('FF0000')
     registry['p'] = PlotMeta(id='p', kind='plot', color=color)
@@ -56,6 +58,7 @@ def __test_in_place_color_changes_reach_all_referencing_metas__(mutate):
 
 
 def __test_equal_color_replacement_tracks_the_new_object_and_ignores_old_mutations__():
+    """A replaced color is tracked as the new object; the old one's mutations are ignored."""
     registry = PlotMetaRegistry()
     old = Color('FF0000')
     meta = PlotMeta(id='p', kind='plot', color=old)
@@ -78,6 +81,7 @@ def __test_equal_color_replacement_tracks_the_new_object_and_ignores_old_mutatio
 
 
 def __test_scalar_changes_and_irrelevant_fields_keep_wire_upsert_semantics__():
+    """A scalar change upserts once; a field the kind does not serialize emits nothing."""
     registry = PlotMetaRegistry()
     meta = PlotMeta(id='p', kind='plot', color=Color('FF0000'))
     registry['p'] = meta
@@ -93,6 +97,7 @@ def __test_scalar_changes_and_irrelevant_fields_keep_wire_upsert_semantics__():
 
 
 def __test_reset_and_removal_detach_previous_run_objects__():
+    """Reset and removal detach the previous metadata and colors from change tracking."""
     registry = PlotMetaRegistry()
     old_color = Color('FF0000')
     old_meta = PlotMeta(id='p', kind='plot', color=old_color)
@@ -115,6 +120,7 @@ def __test_reset_and_removal_detach_previous_run_objects__():
 
 
 def __test_dict_mutations_register_and_detach_metadata__():
+    """Every dict mutation of the registry registers or detaches its metadata."""
     registry = PlotMetaRegistry()
     p = PlotMeta(id='p', kind='plot')
     registry.update({'p': p})
@@ -132,6 +138,7 @@ def __test_dict_mutations_register_and_detach_metadata__():
 
 
 def __test_native_writer_and_another_reader_observe_mutable_colors__(tmp_path):
+    """The native writer and another reader both observe a mutated color."""
     viz.reset_state()
     color = Color('FF0000')
     meta = PlotMeta(id='p', kind='plot', color=color)

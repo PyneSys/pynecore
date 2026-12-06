@@ -1,5 +1,7 @@
 """
 @pyne
+
+Drawing ``all`` registries
 """
 from pynecore.lib import (
     script, plot, array, chart, line, box, label, linefill, polyline, table,

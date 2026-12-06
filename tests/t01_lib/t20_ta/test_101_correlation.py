@@ -1,5 +1,7 @@
 """
 @pyne
+
+``ta.correlation``
 """
 from pynecore.lib import script, ta, close
 
@@ -7,7 +9,6 @@ from pynecore.lib import script, ta, close
 @script.indicator(title="Correlation Test", shorttitle="Corr_T", overlay=False)
 def main():
     return {
-        # This also tests the dev() function
         "correlation": ta.correlation(ta.sma(close, 20), ta.ema(close, 10), 20),
     }
 

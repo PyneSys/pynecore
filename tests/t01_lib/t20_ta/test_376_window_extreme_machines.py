@@ -1,6 +1,8 @@
 """
 @pyne
 
+Window machines of ``ta.highest`` and ``ta.lowest``
+
 ``ta.highest`` / ``ta.lowest`` / ``ta.highestbars`` / ``ta.lowestbars`` keep a window of
 the non-na values their CALLS received, one entry per chart bar.
 

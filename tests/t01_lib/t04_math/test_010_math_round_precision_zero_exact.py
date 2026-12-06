@@ -41,19 +41,15 @@ _BELOW_THE_TIE = (
 
 
 def __test_round_below_the_tie_goes_down__():
+    """A value below the tie rounds down at precision 0, however close it sits."""
     for value, expected in _BELOW_THE_TIE:
         assert math.round(value) == expected
         assert math.round(value, 0) == float(expected)
 
 
 def __test_round_on_and_above_the_tie__():
+    """An exact tie or a value above it rounds away from zero at precision 0."""
     assert math.round(2.5) == 3
     assert math.round(-2.5) == -3
     assert math.round(452523.5) == 452524
     assert math.round(452523.5000000001) == 452524
-
-
-def __test_scaled_precision_keeps_the_tolerance__():
-    """A non-zero precision still forgives the scaling's last-bits shortfall."""
-    assert math.round(118152.265, 2) == 118152.27
-    assert math.round(100019.7405, 3) == 100019.74

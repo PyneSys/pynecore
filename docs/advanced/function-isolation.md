@@ -116,7 +116,7 @@ The reason for the generated table is the bytecode cache. A cached script is val
 python scripts/lib_type_collector.py
 ```
 
-`tests/t00_pynecore/ast/test_104_lib_types_registry.py` regenerates the registry in memory and fails, naming every changed route, until the committed file matches. When you add a new stateless function that compiled scripts call, decide its route in the same change as well: list it in `NON_TRANSFORMABLE_FUNCTIONS` if it keeps no per-call-site state, or leave it out (it then routes uniform, or fast/direct when it lives in a transformed lib module) and say why in a comment next to the function.
+`tests/t00_pynecore/t00_transform/t70_pipeline/test_104_lib_types_registry.py` regenerates the registry in memory and fails, naming every changed route, until the committed file matches. When you add a new stateless function that compiled scripts call, decide its route in the same change as well: list it in `NON_TRANSFORMABLE_FUNCTIONS` if it keeps no per-call-site state, or leave it out (it then routes uniform, or fast/direct when it lives in a transformed lib module) and say why in a comment next to the function.
 
 ### Fast path
 

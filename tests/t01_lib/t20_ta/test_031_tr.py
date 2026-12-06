@@ -1,5 +1,7 @@
 """
 @pyne
+
+``ta.tr`` and ``ta.atr``
 """
 from pynecore.lib import script, ta
 

@@ -1,5 +1,7 @@
 """
 @pyne
+
+``ta.rma``
 """
 from pynecore.lib import script, ta, hlcc4, high
 

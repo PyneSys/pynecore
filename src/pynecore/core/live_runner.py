@@ -585,6 +585,21 @@ _CLOSED_WINDOW_SLEEP_S = 30.0
 # shrink it.
 _FEED_STALE_FLOOR_S = 90.0
 
+# Longest single wait of the live loop for the next socket update: the cadence
+# of its ``is_connected`` healthcheck and of the stop check, which ends the
+# stream at most this late after a stop request. A watchdog, probe or deadline
+# falling sooner shortens the wait. Exposed at module scope so tests can shrink
+# it instead of spending the full cadence on every teardown.
+_LIVE_WAIT_CAP_S = 2.0
+
+# Cadence of ``can_shutdown()`` polls during the graceful shutdown. Exposed at
+# module scope so tests can shrink it.
+_SHUTDOWN_POLL_S = 1.0
+
+# Shortest join of the producer thread when the startup fails, however short the
+# provider's connect timeout. Exposed at module scope so tests can shrink it.
+_STARTUP_JOIN_FLOOR_S = 1.0
+
 # Cadence of WARNING-level idle-synth reminders within one idle streak:
 # the first synth of a streak warns, then every Nth; the rest are DEBUG.
 _SYNTH_WARN_EVERY = 10
@@ -969,7 +984,7 @@ def live_ohlcv_generator(
     # swallows its cancellation keeps the loop's exit-time task sweep, and with
     # it the thread, alive for the whole grace window — so an unbounded (or
     # two-minute) join would only delay handing the caller the real error.
-    startup_join_timeout = min(max(connect_timeout_seconds, 1.0), 10.0)
+    startup_join_timeout = min(max(connect_timeout_seconds, _STARTUP_JOIN_FLOOR_S), 10.0)
     # Holds the exception from a fast-failing ``provider.connect()``. Appended
     # before ``connected_event`` is set (so the construction-site read below
     # synchronises on the event and observes it), letting the caller re-raise
@@ -1055,7 +1070,7 @@ def live_ohlcv_generator(
                                shutdown_timeout)
                 break
 
-            await asyncio.sleep(1.0)
+            await asyncio.sleep(_SHUTDOWN_POLL_S)
 
         # Snapshot the abandoned handshakes that are STILL in flight before
         # disconnecting: a provider that swallowed its cancellation can finish
@@ -2202,8 +2217,8 @@ def live_ohlcv_generator(
                         pending_connection_error = ConnectionError(renew_reason)
                     continue
 
-                # Cap the per-iteration wait at 2 s for the existing
-                # is_connected healthcheck cadence; if a missed-bar
+                # Cap the per-iteration wait at ``_LIVE_WAIT_CAP_S`` for the
+                # existing is_connected healthcheck cadence; if a missed-bar
                 # deadline or a probe falls sooner, shorten the wait so the
                 # watchdog fires promptly when the WS goes idle. A slot that
                 # waits for its history answer leaves the deadline to the probe;
@@ -2215,7 +2230,7 @@ def live_ohlcv_generator(
                              or not _market_open_at(awaited_slot))):
                     next_due_ms = min(next_due_ms, _slot_close(awaited_slot) + bar_grace_ms)
                 effective_timeout = min(
-                    2.0, max(0.05, (next_due_ms - time.time() * 1000.0) / 1000.0))
+                    _LIVE_WAIT_CAP_S, max(0.05, (next_due_ms - time.time() * 1000.0) / 1000.0))
 
                 # A held update goes on once the slot it waited behind is settled,
                 # or once the awaited slot is in a closed session, which is never

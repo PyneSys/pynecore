@@ -1,6 +1,8 @@
 """
 @pyne
 
+``math.sum`` window growth
+
 Regression test: a grown ``math.sum`` window admits the raw values newest first
 down to the offset one PAST the new window, then the ordinary step evicts that
 offset again and adds the bar's own value, each a compensated add.

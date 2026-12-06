@@ -1,5 +1,7 @@
 """
 @pyne
+
+``ta.supertrend``
 """
 from pynecore.lib import script, ta, plot, na, color
 
@@ -14,7 +16,7 @@ def main():
 
 
 # noinspection PyShadowingNames
-def __test_sar__(csv_reader, runner, dict_comparator):
+def __test_supertrend__(csv_reader, runner, dict_comparator):
     """ Supertrend """
     with csv_reader('supertrend.csv', subdir="data") as cr:
         for i, (candle, plot) in enumerate(runner(cr).run_iter()):

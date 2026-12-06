@@ -1,5 +1,7 @@
 """
 @pyne
+
+Array functions skipping na like TradingView
 """
 from pynecore.lib import script, log, bar_index, array, na
 

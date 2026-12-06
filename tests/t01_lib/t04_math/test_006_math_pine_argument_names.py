@@ -1,6 +1,8 @@
 """
 @pyne
 
+Math argument names match Pine
+
 The math namespace must name its arguments exactly as Pine does, because a compiled
 script that passes them by keyword emits Pine's own name. A mismatch is a TypeError
 that halts the script at runtime.

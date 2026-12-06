@@ -1,5 +1,7 @@
 """
 @pyne
+
+TradingView-exact ``ta.ema`` and ``ta.rma``
 """
 from pynecore.lib import script, log, bar_index, ta, na
 

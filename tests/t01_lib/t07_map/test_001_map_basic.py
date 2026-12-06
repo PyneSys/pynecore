@@ -1,5 +1,7 @@
 """
 @pyne
+
+Map basics
 """
 from pynecore.lib import script, log, bar_index, map, na
 
@@ -93,8 +95,7 @@ def __test_map_basic__(runner, dummy_ohlcv_iter, file_reader, log_comparator):
 
 
 def __test_map_put_all_id2__():
-    """ map.put_all names its second parameter the way Pine names it, so a compiled
-    named argument binds """
+    """``map.put_all`` names its second parameter as Pine does, so a named argument binds."""
     from pynecore.lib import map as _map
     target = {"one": 1}
     source = {"two": 2}

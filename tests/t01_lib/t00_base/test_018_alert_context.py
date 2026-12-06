@@ -15,6 +15,7 @@ from pynecore.types.ohlcv import OHLCV
 @pytest.mark.parametrize('context', ['main', 'library', 'security'])
 @pytest.mark.parametrize('fallback', [False, True])
 def __test_alert_output_context__(monkeypatch, capsys, context, fallback):
+    """Alerts print only from the main context, with or without ``typer``."""
     monkeypatch.setattr(lib, '_lib_semaphore', context != 'main')
     monkeypatch.setattr(lib, '_in_lib_main', context == 'library')
     monkeypatch.setattr(lib, '_in_security', context == 'security')
@@ -37,6 +38,7 @@ def _syminfo():
 
 @pytest.mark.parametrize('mode', ['library', 'indicator', 'strategy'])
 def __test_alert_library_runner__(tmp_path, capsys, mode):
+    """A library run alerts from its main; an importing host only from the export it calls."""
     library = tmp_path / 'alert_context_lib.py'
     library.write_text('''"""@pyne"""
 from pynecore.lib import script, alert

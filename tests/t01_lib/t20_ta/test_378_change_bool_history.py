@@ -1,5 +1,7 @@
 """
 @pyne
+
+``ta.change`` of a bool before its history exists
 """
 from pynecore.lib import script, bar_index, ta
 

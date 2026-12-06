@@ -18,13 +18,13 @@ pointers.
   `unaryop_type`, `compare_type`, the `annotation_type` family,
   `LIB_TYPE_OVERRIDES`, `BUILTIN_CALL_TYPES` and the stamp accessors
   (`stamp_lowering`). Hermetic. Ported as `crates/pyne-transform/src/pine_type_rules.rs`,
-  gated against the Python module by `tests/t00_pynecore/ast/test_138_native_type_rules.py`
+  gated against the Python module by `tests/t00_pynecore/t00_transform/t80_native_parity/test_138_native_type_rules.py`
   through `_native._rules`.
 - **F2.** Ported as `crates/pyne-transform/src/pine_qualifier.rs`; `data.rs` carries
   the `routes`, `classes` and `scalar_classes` sections of `lib_types.json` whole,
   and of `names` the fields a native step reads so far (`data::LibName`: kind,
   value type, callable, return types). Both are gated against Python by
-  `tests/t00_pynecore/ast/test_139_native_qualifier.py` through `_native._qualifier`
+  `tests/t00_pynecore/t00_transform/t80_native_parity/test_139_native_qualifier.py` through `_native._qualifier`
   and `_native._data`. PineType needs the rest of `names` (parameters, defaults).
 - **F3.** The module's `_pine_types` (a `PineTypeTable` dataclass) crosses the
   bridge one of two ways, chosen per run:
@@ -54,7 +54,7 @@ pointers.
 
   `node_ids.rs` ports `assign_node_ids`: the operator and context objects take an
   id from the count though they are no arena nodes. Both are gated against Python
-  by `tests/t00_pynecore/ast/test_142_native_type_table.py` (`_native._type_table`,
+  by `tests/t00_pynecore/t00_transform/t80_native_parity/test_142_native_type_table.py` (`_native._type_table`,
   `_native._node_ids`) over the corpus and a two-module library that fills every
   field. The interface payload (`module_interface.interface_payload`) is no shape
   for the table: it serializes a `ModuleInterface`, which `build_interface`
@@ -115,7 +115,7 @@ pointers.
    `crate::sha1` (written out: a few dozen lines, nothing extra for the WebAssembly
    build; it covers F4's SHA-1). Its closure was cut to leaf modules
    (`script_entry`, `factory_fields`, `lib_series_attrs`, `security_dependencies`).
-   Gated by `tests/t00_pynecore/ast/test_143_native_security.py`. `Unsupported`:
+   Gated by `tests/t00_pynecore/t00_transform/t80_native_parity/test_143_native_security.py`. `Unsupported`:
    more than one write site the analysis's site walk never reaches (Python numbers
    them in string-set order, which follows the hash seed), a `__hist_N__` temp
    spelled with a non-ASCII digit, and a `_module_file_path` that is no str.
@@ -254,7 +254,7 @@ request from `ModuleLayout::new(pyne_mode == "lib")`, as the import hook does.
 4. **CallInline**. Hermetized first: the inline templates are the generated
    registry `transformers/call_inline_templates.json`, written by
    `scripts/call_inline_collector.py` (the body-shape derivation moved there from
-   the step) and guarded by `tests/t00_pynecore/ast/test_144_call_inline_templates.py`,
+   the step) and guarded by `tests/t00_pynecore/t00_transform/t70_pipeline/test_144_call_inline_templates.py`,
    which names the function whose template changed. Per function the registry holds
    its parameters and derived expression (a parameter read is `{"param": i}`, every
    other node its class and fields, no location: the emission is anchored at the

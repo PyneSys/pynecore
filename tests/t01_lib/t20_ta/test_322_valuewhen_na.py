@@ -1,6 +1,8 @@
 """
 @pyne
 
+``ta.valuewhen`` with na sources
+
 ``ta.valuewhen`` remembers the source value of the last matching bar, so a na
 source on a bar the condition is FALSE must not blank the remembered value --
 which an argument-level na guard used to do. A na source ON a matching bar is a

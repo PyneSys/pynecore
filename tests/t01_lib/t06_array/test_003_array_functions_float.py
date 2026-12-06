@@ -1,5 +1,7 @@
 """
 @pyne
+
+Array functions on float arrays
 """
 from pynecore.lib import script, log, bar_index, array, order
 

@@ -130,6 +130,11 @@ def __test_malformed_specifications_are_na__(monkeypatch):
         assert na(time("60", session, "UTC")), session
         assert na(time_close("60", session, "UTC")), session
         assert na(time("D", session)), session
+    # Measured zone-less too: "bad session - 0930" (CAPITALCOM:AAPL@10) and "Invalid days
+    # specification - 8" (CAPITALCOM:BTCUSD@10)
+    for session in ("0930", "0930-1600:8"):
+        assert na(time("60", session)), session
+        assert na(time_close("60", session)), session
 
 
 def __test_hours_and_minutes_are_counted_modulo_a_day__(monkeypatch):

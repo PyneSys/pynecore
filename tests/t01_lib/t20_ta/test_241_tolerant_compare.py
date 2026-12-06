@@ -1,5 +1,7 @@
 """
 @pyne
+
+Tolerant vs bit-exact comparisons in ``ta`` builtins
 """
 from pynecore.lib import script, log, bar_index, ta
 

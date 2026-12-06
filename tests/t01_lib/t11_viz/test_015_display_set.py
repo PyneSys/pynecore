@@ -1,6 +1,8 @@
 """
 @pyne
 
+``display.*`` as a set of chart places
+
 ``display.*`` is a set of chart places, combined with ``+`` (union) and ``-``
 (difference), and the visual-data stream names the places a value covers.
 

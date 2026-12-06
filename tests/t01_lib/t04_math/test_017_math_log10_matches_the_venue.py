@@ -15,7 +15,11 @@ import math as _math
 import struct
 from decimal import Decimal, localcontext
 
+import pytest
+
 from pynecore.lib import math
+
+from ._price_range_sample import __test_helper_price_range_sample
 
 # Arguments where macOS's ``math.log10`` differs from the venue, with the venue's value
 __test_helper_PLATFORM_DISAGREES = (
@@ -53,6 +57,12 @@ __test_helper_MEASURED_RECIPROCAL = (
     (1.0300963994121477, 0.012877869145691558),
 )
 
+# The full sweep's only arguments where the venue is already an ulp from the exact value
+__test_helper_SWEEP_AT_AN_ULP = (
+    float.fromhex('0x1.ff4b86ee0b4f3p-1'),
+    float.fromhex('0x1.888afebdcfcedp+1'),
+)
+
 
 def __test_helper_exact(x: float) -> float:
     with localcontext() as ctx:
@@ -72,6 +82,7 @@ def __test_helper_ulps(a: float, b: float) -> int:
 
 
 def __test_log10_matches_the_venue_where_macos_does_not__():
+    """``math.log10`` matches the venue where macOS's base-10 logarithm does not."""
     for x, expected in __test_helper_PLATFORM_DISAGREES:
         assert math.log10(x) == expected, x.hex()
 
@@ -82,6 +93,7 @@ def __test_log10_matches_the_venue_where_macos_does_not__():
 
 
 def __test_log10_matches_the_venue_where_it_is_not_correctly_rounded__():
+    """``math.log10`` matches the venue where the venue is not correctly rounded."""
     for x, expected in __test_helper_NOT_CORRECTLY_ROUNDED:
         assert math.log10(x) == expected, x.hex()
 
@@ -89,6 +101,7 @@ def __test_log10_matches_the_venue_where_it_is_not_correctly_rounded__():
 
 
 def __test_log10_matches_the_venue_where_the_reciprocal_decides__():
+    """``math.log10`` matches the venue where its approximate reciprocal decides."""
     for x, expected in __test_helper_MEASURED_RECIPROCAL:
         assert math.log10(x) == expected, x.hex()
 
@@ -96,7 +109,20 @@ def __test_log10_matches_the_venue_where_the_reciprocal_decides__():
                if __test_helper_exact(x) != e) == 6
 
 
+def __test_log10_stays_within_an_ulp_over_a_sample_of_the_price_range__():
+    """
+    The deterministic sample of the full sweep's range stays within an ulp.
+
+    About 21000 arguments placed where each way the kernel can drift shows (see
+    ``_price_range_sample``); the full sweep runs under ``-m exhaustive``.
+    """
+    for x in __test_helper_price_range_sample(10.0, __test_helper_SWEEP_AT_AN_ULP):
+        assert __test_helper_ulps(math.log10(x), __test_helper_exact(x)) <= 1, x
+
+
+@pytest.mark.exhaustive
 def __test_log10_stays_within_an_ulp_over_the_price_range__():
+    """``math.log10`` stays within an ulp of the exact value over the price range."""
     x = 1e-6
     while x < 1e9:
         assert __test_helper_ulps(math.log10(x), __test_helper_exact(x)) <= 1, x
@@ -104,12 +130,14 @@ def __test_log10_stays_within_an_ulp_over_the_price_range__():
 
 
 def __test_log10_handles_the_extremes__():
+    """``math.log10`` stays within an ulp on subnormal and extreme doubles."""
     for bits in (1, 2, 0x000fffffffffffff, 0x0010000000000000, 0x7fefffffffffffff):
         x = struct.unpack('<d', struct.pack('<Q', bits))[0]
         assert __test_helper_ulps(math.log10(x), __test_helper_exact(x)) <= 1, x.hex()
 
 
 def __test_log10_edge_values__():
+    """``math.log10`` of powers of ten, zeros, negatives, infinities and NaN is exact."""
     assert math.log10(1.0) == 0.0
     assert math.log10(10.0) == 1.0
     assert math.log10(1000.0) == 3.0

@@ -1,5 +1,7 @@
 """
 @pyne
+
+``chart.point`` constructors and keyword arguments
 """
 from pynecore.lib import (
     script, plot, chart, line, box, label, polyline, bar_index, close, high, low, na

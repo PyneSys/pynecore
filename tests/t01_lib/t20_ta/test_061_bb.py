@@ -1,5 +1,7 @@
 """
 @pyne
+
+``ta.bb`` and ``ta.bbw``
 """
 from pynecore.lib import script, ta, close
 

@@ -1,5 +1,7 @@
 """
 @pyne
+
+na index tolerance across the array functions
 """
 from pynecore.lib import script, log, bar_index, array, ta, close
 

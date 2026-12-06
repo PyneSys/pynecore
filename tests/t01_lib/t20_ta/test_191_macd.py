@@ -1,5 +1,7 @@
 """
 @pyne
+
+``ta.macd``
 """
 from pynecore.lib import script, ta, plot, close, color
 

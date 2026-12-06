@@ -1,5 +1,7 @@
 """
 @pyne
+
+TradingView-exact ``ta.variance``, ``ta.stdev`` and ``ta.dev``
 """
 from pynecore.lib import script, log, bar_index, ta
 

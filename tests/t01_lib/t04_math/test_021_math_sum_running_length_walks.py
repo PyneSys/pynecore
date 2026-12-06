@@ -1,6 +1,8 @@
 """
 @pyne
 
+``math.sum`` length moving on consecutive bars
+
 Regression test: a ``math.sum`` length that moves on consecutive bars walks
 every change as ordinary compensated adds, exactly as an isolated change does:
 leaving offsets are evicted oldest first, one add of the negated raw value each,

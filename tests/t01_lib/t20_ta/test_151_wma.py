@@ -1,5 +1,7 @@
 """
 @pyne
+
+``ta.wma``
 """
 from pynecore.lib import script, ta, close
 

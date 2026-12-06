@@ -1,6 +1,8 @@
 """
 @pyne
 
+``matrix.pinv`` and ``matrix.inv`` vs TradingView
+
 TradingView measurements (CAPITALCOM:EURUSD 60): matrix.pinv() of 29 float matrices, square,
 wide and tall, full-rank, rank-deficient, near-singular and zero ones, matrix.inv() of two of
 them, and matrix.pinv() of two int matrices, printed with str.tostring(x, "#.####################").
@@ -401,6 +403,8 @@ def __test_helper_diagonal(first_half: float, second_half: float) -> Matrix:
 ])
 def __test_large_svd_pinv_matches_tv__(rows, columns, rank_deficient, cells):
     """
+    The SVD pseudoinverse sums a cell in 52-term blocks once V holds over 4096 cells.
+
     TV-measured (CAPITALCOM:EURUSD 30, full-precision plots): the SVD pseudoinverse sums a cell
     in blocks of 52 terms when V holds more than 4096 cells and in one run otherwise. Every cell
     here differs between the two summations.
@@ -412,6 +416,8 @@ def __test_large_svd_pinv_matches_tv__(rows, columns, rank_deficient, cells):
 
 def __test_pinv_of_an_underflowed_determinant_is_the_svd__():
     """
+    A determinant underflowing to zero makes ``pinv()`` return the SVD pseudoinverse.
+
     TV-measured: 60 healthy pivots whose product underflows to zero make the matrix singular, so
     pinv() returns the SVD pseudoinverse instead of the LU inverse.
     """
@@ -447,6 +453,8 @@ def __test_pinv_of_a_subnormal_determinant_is_the_lu_inverse__():
 
 def __test_the_determinant_is_the_running_product_of_the_pivots__():
     """
+    The determinant is the running product of the pivots, underflow and overflow included.
+
     TV-measured: 60 pivots of 2^-20 followed by 60 of 2^20 underflow the running product, and
     inv() is a runtime error although the determinant is 1; in the opposite order the product
     overflows to infinity, which is not zero, and inv() succeeds.

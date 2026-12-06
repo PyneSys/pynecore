@@ -1,5 +1,7 @@
 """
 @pyne
+
+``ta.wpr``
 """
 from pynecore.lib import script, ta, plot
 

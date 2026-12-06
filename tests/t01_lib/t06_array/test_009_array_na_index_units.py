@@ -209,8 +209,7 @@ def __test_max_min_nth_past_the_non_na_values__():
 
 
 def __test_percentile_na_percentage__():
-    """ An na percentage counts as 0 for the nearest rank and yields na for the
-    interpolation """
+    """An na percentage counts as 0 for the nearest rank and yields na for the interpolation."""
     # Measured on TradingView (FX:EURUSD 240, bar 100): nearest_rank answers an na
     # percentage exactly like 0 does. The reversed array proves it is the smallest
     # value and not the first element; an na element in the array does not change

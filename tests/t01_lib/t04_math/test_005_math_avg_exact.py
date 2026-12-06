@@ -1,5 +1,7 @@
 """
 @pyne
+
+``math.avg()`` TradingView-exact summation
 """
 from pynecore.lib import script, log, bar_index, math
 

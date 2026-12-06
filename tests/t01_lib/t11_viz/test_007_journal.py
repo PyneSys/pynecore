@@ -1,5 +1,7 @@
 """
 @pyne
+
+Drawing journal mode
 """
 from pynecore.lib import script, line, color, bar_index
 from pynecore.types import Persistent, Line

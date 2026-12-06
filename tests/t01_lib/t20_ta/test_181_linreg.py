@@ -1,5 +1,7 @@
 """
 @pyne
+
+``ta.linreg``
 """
 from pynecore.lib import script, ta, close, color, plot
 

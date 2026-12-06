@@ -1,5 +1,7 @@
 """
 @pyne
+
+``ta.falling`` and ``ta.rising``
 """
 from pynecore.lib import script, ta, close
 

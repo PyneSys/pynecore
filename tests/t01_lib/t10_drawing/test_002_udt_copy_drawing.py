@@ -1,5 +1,7 @@
 """
 @pyne
+
+Drawings copied with ``udt_copy``
 """
 from pynecore.core.pine_udt import udt_copy
 from pynecore.lib import script, label, line, box, bar_index, high, low

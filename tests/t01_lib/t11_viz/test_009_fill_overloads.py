@@ -1,5 +1,7 @@
 """
 @pyne
+
+Positional ``fill`` overloads
 """
 from pynecore.lib import (
     script, plot, fill, hline, color, close, open,
@@ -72,23 +74,3 @@ def __test_fill_positional_overloads__(runner, tmp_path):
     first_bar = next(rec for rec in lines if rec["t"] == "bar")
     assert first_bar["c"]["fill#2"] == [110.0, 90.0, color_str(color.green), color_str(color.red)]
 
-
-def __test_table_merge_serialization__():
-    """Merged table cells carry their merge range in the serialized cell dict."""
-    import json
-    from pynecore.lib import position
-    from pynecore.types.table import Table
-    from pynecore.core.viz import _table_dict
-
-    tbl = Table(position=position.top_right, columns=2, rows=2)
-    tbl.get_cell(0, 0).text = "A"
-    tbl.get_cell(1, 1).text = "B"
-    tbl.merge_cells(0, 0, 1, 0)
-    tbl.vid = 1
-
-    d = _table_dict(tbl)
-    by_pos = {(c["col"], c["row"]): c for c in d["cells"]}
-    assert by_pos[(0, 0)]["merge"] == [0, 0, 1, 0]
-    assert by_pos[(1, 0)]["merge"] == [0, 0, 1, 0]
-    assert "merge" not in by_pos[(1, 1)]
-    json.dumps(d)  # remains JSON-serializable

@@ -1,5 +1,7 @@
 """
 @pyne
+
+Rolling ``ta`` functions with a falling and rising length
 """
 from pynecore.lib import script, close, ta, bar_index
 

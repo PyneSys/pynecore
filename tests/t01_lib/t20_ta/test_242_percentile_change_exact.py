@@ -1,5 +1,7 @@
 """
 @pyne
+
+Exact percentile rank formulas and ``ta.change``
 """
 from pynecore.lib import script, log, bar_index, ta
 

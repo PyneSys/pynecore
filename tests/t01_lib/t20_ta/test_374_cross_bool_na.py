@@ -1,5 +1,7 @@
 """
 @pyne
+
+Crosses over an na source under the three-state bool
 """
 from pynecore import Series
 from pynecore.lib import script, bar_index, na, ta

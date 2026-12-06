@@ -1,5 +1,7 @@
 """
 @pyne
+
+``ta.min``, ``ta.max``, ``ta.median`` and ``ta.mode``
 """
 from pynecore.lib import script, ta, close
 

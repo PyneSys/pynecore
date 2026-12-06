@@ -1,5 +1,7 @@
 """
 @pyne
+
+Crosses after an equality plateau from the start
 """
 from pynecore import Series
 from pynecore.lib import script, bar_index, ta

@@ -41,7 +41,9 @@ def __test_get_na_index_returns_na__():
 
 
 def __test_get_na_index_matches_the_element_type__():
-    """ The na handed back carries the matrix's element type: the string na is the
+    """``matrix.get`` with an na index returns the na of the element type.
+
+    The na handed back carries the matrix's element type: the string na is the
     empty string """
     m = matrix.new(1, 1, "x")
     assert matrix.get(m, NA(int), 0) == ""

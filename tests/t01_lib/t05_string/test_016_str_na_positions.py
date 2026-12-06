@@ -71,7 +71,9 @@ def __test_replace_na_occurrence_is_the_first__(na):
 
 @pytest.mark.parametrize('na', NAS)
 def __test_na_source_is_the_empty_string__(na):
-    """An na source is the empty string at every position combination (MEASURED on
+    """An na source is the empty string at every position combination.
+
+    An na source is the empty string at every position combination (MEASURED on
     TradingView: ``str.substring(na, 0)`` is ``""``)
 
     The end position defaults to ``len(source)``, which a typeless na source cannot
@@ -89,11 +91,3 @@ def __test_repeat_na_count_yields_na__(na):
     """A typeless na repeat count is the string na, the empty string, not a TypeError"""
     assert string.repeat("a", NA(None)) == ""
     assert string.repeat("a", na) == ""
-
-
-@pytest.mark.parametrize('na', NAS)
-def __test_repeat_na_count_is_na__(na):
-    """An na repeat count answers the string na, the empty string, instead of raising"""
-    # The guard read ``repeat != repeat``, which is False for the NA object --
-    # only the nan spelling ever reached it.
-    assert string.repeat("ab", na) == ""

@@ -60,6 +60,9 @@ from pynecore.core.broker.store_helpers import (
     STATE_DISPOSITION_UNKNOWN,
     STATE_REJECTED,
 )
+# The closed trades of the strategy statistics a run lists at most, re-exported
+# from the module its users read it from.
+from pynecore.core.closed_trade_stats import STRATEGY_CLOSED_TRADES_LIMIT
 
 __all__ = [
     'BrokerStore',
@@ -103,10 +106,6 @@ STALE_THRESHOLD_MS: Final[int] = 5 * HEARTBEAT_INTERVAL_MS  # 5 minutes
 # See :meth:`BrokerStore.cleanup_old_data` for what is protected from purging
 # regardless of age.
 RETENTION_DAYS: Final[int] = 180
-# The closed trades of the strategy statistics a run lists at most, newest
-# first: the size of the in-memory history
-# (:attr:`~pynecore.core.broker.position.BrokerPosition.closed_trades`).
-STRATEGY_CLOSED_TRADES_LIMIT: Final[int] = 9000
 # The purge runs at ``open_run()`` and then at most once per this
 # interval, piggybacking on ``RunContext.heartbeat()`` — a bot that runs
 # for months never revisits ``open_run()``, so the heartbeat path is

@@ -1,5 +1,7 @@
 """
 @pyne
+
+``ta.highest``, ``ta.lowest`` and their ``bars`` variants
 """
 from pynecore.lib import script, ta, close
 

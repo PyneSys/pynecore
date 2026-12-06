@@ -1,5 +1,7 @@
 """
 @pyne
+
+Percentile functions and ``ta.percentrank``
 """
 from pynecore.lib import script, ta, close, color, plot
 

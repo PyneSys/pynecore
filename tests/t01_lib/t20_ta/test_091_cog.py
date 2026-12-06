@@ -1,5 +1,7 @@
 """
 @pyne
+
+``ta.cog``
 """
 from pynecore.lib import script, ta, close
 

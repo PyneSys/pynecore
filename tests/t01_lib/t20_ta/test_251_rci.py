@@ -1,5 +1,7 @@
 """
 @pyne
+
+``ta.rci``
 """
 from pynecore.lib import script, ta, close, hl2, plot
 

@@ -57,7 +57,9 @@ def __test_helper_flags() -> tuple[bool, ...]:
 
 
 def __test_extended_chart_flags_by_bar_open__(monkeypatch):
-    """ 2025-01-06: the 04:00 bar opens the day, 10:00 opens the regular hours, 15:00 holds
+    """On the extended chart the pre-market, market and post-market flags follow the bar open.
+
+    2025-01-06: the 04:00 bar opens the day, 10:00 opens the regular hours, 15:00 holds
     the close, 19:00 holds the extended close; pre/market/post by the bar's open """
     expected = {
         4: (True, False, False, False, False, True, False),
@@ -74,7 +76,9 @@ def __test_extended_chart_flags_by_bar_open__(monkeypatch):
 
 
 def __test_extended_chart_early_close__(monkeypatch):
-    """ 2024-11-29 closes at 13:00 (extended 17:00): 12:00 holds the regular close, the
+    """An early-close day moves the regular and extended closes on the extended chart.
+
+    2024-11-29 closes at 13:00 (extended 17:00): 12:00 holds the regular close, the
     13:00 bar is post-market, 16:00 holds the extended close """
     expected = {
         12: (False, False, False, True, True, False, False),
@@ -87,7 +91,9 @@ def __test_extended_chart_early_close__(monkeypatch):
 
 
 def __test_regular_chart_flags__(monkeypatch):
-    """ On the regular chart every bar is a market bar; 09:30 opens and 15:30 holds the
+    """On the regular chart every bar is a market bar, early close included.
+
+    On the regular chart every bar is a market bar; 09:30 opens and 15:30 holds the
     close, 12:30 holds the 13:00 early close """
     __test_helper_bar(monkeypatch, datetime(2025, 1, 6, 9, 30, tzinfo=NY), extended=False)
     assert __test_helper_flags() == (True, True, False, False, True, False, False)
@@ -98,7 +104,9 @@ def __test_regular_chart_flags__(monkeypatch):
 
 
 def __test_session_names_pick_the_template__(monkeypatch):
-    """ "regular" is the regular hours and "extended" the extended ones on both charts,
+    """The "regular" and "extended" session names pick their hours on both charts.
+
+    "regular" is the regular hours and "extended" the extended ones on both charts,
     the chart's own hours being what an unnamed session gives """
     ten = datetime(2025, 1, 6, 10, tzinfo=NY)
     ms = lambda h, m=0: int(datetime(2025, 1, 6, h, m, tzinfo=NY).timestamp()) * 1000

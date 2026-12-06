@@ -1,6 +1,8 @@
 """
 @pyne
 
+Row and column insertion sizes of a matrix
+
 TradingView measurements (CAPITALCOM:EURUSD 60): a supplied row/column array
 must match the opposite dimension, including an empty supplied array and a
 matrix that has rows but no columns (or columns but no rows). Only a 0x0 matrix
@@ -190,8 +192,3 @@ def __test_na_index_on_a_matrix_without_cells_is_its_element_na__():
     assert __test_helper_is_float_na(matrix.get(matrix.new(0, 2, NA(float)), NA(int), 0))
     assert matrix.get(matrix.new(0, 2, ''), NA(int), 0) == ''
 
-
-def __test_zeroth_power_is_the_identity__():
-    """The zeroth power has zeros off the diagonal, not na cells (TV-measured: 1.0 / 0.0)."""
-    m = matrix.new(2, 2, 3.0)
-    assert matrix.pow(m, 0).data == [[1, 0], [0, 1]]

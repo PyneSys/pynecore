@@ -1,5 +1,7 @@
 """
 @pyne
+
+``ta.cmo``
 """
 from pynecore.lib import script, ta, close
 

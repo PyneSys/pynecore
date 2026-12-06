@@ -1,5 +1,7 @@
 """
 @pyne
+
+Tolerant array search vs bit-exact binary search
 """
 from pynecore.lib import script, log, bar_index, array
 

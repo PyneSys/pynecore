@@ -25,3 +25,5 @@ def __test_new_int_truncates_the_size__():
     """The size is a count, so it is consumed as an integer"""
     assert array.size(array.new_int(7 / 4)) == array.size(array.new_int(1)) == 1
     assert array.size(array.new_int(9 / 2)) == 4
+    # A float-carried integer size gives exactly that many initial values
+    assert array.new_int(3.0, 0) == [0, 0, 0]

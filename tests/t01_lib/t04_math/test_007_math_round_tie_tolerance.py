@@ -10,16 +10,6 @@ literal probes for the boundary cases below.
 from pynecore.lib import math
 
 
-def __test_ties_round_away_from_zero__():
-    """A tie in the shortest decimal form rounds away from zero, not half-even"""
-    assert math.round(2.5) == 3
-    assert math.round(-2.5) == -3
-    # 2.675 is 2.67499999999999982 as a double: 1.8e-14 short of the scaled tie,
-    # well inside the tolerance, so it rounds up like the decimal it prints as.
-    assert math.round(2.675, 2) == 2.68
-    assert math.round(-2.675, 2) == -2.68
-
-
 def __test_tolerance_admits_a_near_tie__():
     """A value just short of the tie still rounds up while it is within 1e-10"""
     # 118152.265 * 100 falls 5.8e-11 short of 11815226.5 in exact arithmetic.

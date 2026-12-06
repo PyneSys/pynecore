@@ -23,7 +23,6 @@ The last two rows use the fractional precision continuously; the formula behind
 them is pinned in ``test_085_math_round_tv``.
 """
 from pynecore.lib import math
-from pynecore.types.na import NA
 
 
 def __test_integral_float_precision_rounds__():
@@ -34,18 +33,3 @@ def __test_integral_float_precision_rounds__():
     # The int-typed division that produced the divergence in the first place
     assert math.round(2.34567, 14 / 14) == 2.3
     assert math.round(2.34567, 14 / 14 + 1) == 2.35
-
-
-def __test_negative_float_precision_rounds_to_an_integer__():
-    """A negative precision is integer rounding, whether it arrives as a float or an int"""
-    # MEASURED: 1234.5678 @ -0.5 and @ -1.5 -> 1235, 2.5 @ -3 -> 3 (mr1, mr3)
-    assert math.round(1234.5678, -2.0) == math.round(1234.5678, -2) == 1235.0
-
-
-def __test_missing_precision_keeps_the_int_contract__():
-    """Without a precision the one-argument overload still returns an int"""
-    assert math.round(2.34567) == 2
-    # A Pine int is a double at runtime: the integral result is a float
-    assert math.round(2.5) == 3 and isinstance(math.round(2.5), float)
-    # An explicit na precision is the same "not given"
-    assert math.round(2.34567, NA(int)) == 2

@@ -1,5 +1,7 @@
 """
 @pyne
+
+Plot ids and data keys stay unique per bar
 """
 from pynecore.lib import (
     script, plot, plotcandle, plotbar, bgcolor, color, close, open, high, low,

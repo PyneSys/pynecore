@@ -1,5 +1,7 @@
 """
 @pyne
+
+``ta.iii``, ``ta.nvi`` and ``ta.obv``
 """
 from pynecore.lib import script, ta
 

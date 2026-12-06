@@ -1,5 +1,7 @@
 """
 @pyne
+
+``math.sum()`` and ``ta.sma()`` on flat windows
 """
 from pynecore import Persistent
 from pynecore.lib import script, log, bar_index, math, ta

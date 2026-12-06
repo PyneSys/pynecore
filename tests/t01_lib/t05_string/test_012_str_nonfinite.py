@@ -62,13 +62,3 @@ def __test_format_non_finite__(value: float, fmt_type: str, precision: str, expe
     """str.format's DecimalFormat affixes the infinity symbol but not NaN"""
     assert _format_number(value, fmt_type=fmt_type, precision=precision,
                           decimal_format=True) == expected
-
-
-def __test_finite_values_untouched__(log):
-    """the non-finite branch does not disturb ordinary numbers"""
-    from pynecore.lib import syminfo
-
-    syminfo.mintick = 0.01
-    assert _format_number(1234.5678, fmt_type=_format.mintick) == '1234.57'
-    assert _format_number(0.25, fmt_type=_format.percent) == '0.25%'
-    assert _format_number(-3.5, precision='+#.##;-#.##') == '-3.5'

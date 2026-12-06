@@ -18,7 +18,11 @@ import math as _math
 import struct
 from decimal import Decimal, localcontext
 
+import pytest
+
 from pynecore.lib import math
+
+from ._price_range_sample import __test_helper_price_range_sample
 
 
 # Arguments where macOS's ``math.log`` differs from the venue, with the
@@ -66,6 +70,9 @@ _TV_APPROXIMATE_RECIPROCAL = (
     (1.002007332005773, 0.002005320006932131),
 )
 
+# The full sweep's only argument where the venue is already an ulp from the exact value
+_SWEEP_AT_AN_ULP = (float.fromhex('0x1.fe0846c66c8d8p-1'),)
+
 
 def _exact(x: float) -> float:
     with localcontext() as ctx:
@@ -85,11 +92,13 @@ def _ulps(a: float, b: float) -> int:
 
 
 def __test_log_matches_the_venue_where_macos_does_not__():
+    """``math.log`` matches the venue on prices where macOS's logarithm does not."""
     for x, expected in _TV_DISAGREEING:
         assert math.log(x) == expected
 
 
 def __test_log_matches_the_venue_near_one__():
+    """``math.log`` matches the venue near 1, where the venue is not correctly rounded."""
     for x, expected in _TV_NEAR_ONE:
         assert math.log(x) == expected, x.hex()
 
@@ -99,13 +108,27 @@ def __test_log_matches_the_venue_near_one__():
 
 
 def __test_log_matches_the_venue_where_the_reciprocal_decides__():
+    """``math.log`` matches the venue where its approximate reciprocal decides the last bit."""
     for x, expected in _TV_APPROXIMATE_RECIPROCAL:
         assert math.log(x) == expected, x.hex()
 
     assert sum(1 for x, e in _TV_APPROXIMATE_RECIPROCAL if _exact(x) != e) == 6
 
 
+def __test_log_stays_within_an_ulp_over_a_sample_of_the_price_range__():
+    """
+    The deterministic sample of the full sweep's range stays within an ulp.
+
+    About 21000 arguments placed where each way the kernel can drift shows (see
+    ``_price_range_sample``); the full sweep runs under ``-m exhaustive``.
+    """
+    for x in __test_helper_price_range_sample(_math.e, _SWEEP_AT_AN_ULP):
+        assert _ulps(math.log(x), _exact(x)) <= 1, x
+
+
+@pytest.mark.exhaustive
 def __test_log_stays_within_an_ulp_over_the_price_range__():
+    """``math.log`` stays within an ulp of the exact logarithm over the price range."""
     x = 1e-6
     while x < 1e9:
         assert _ulps(math.log(x), _exact(x)) <= 1, x
@@ -120,12 +143,14 @@ def __test_log_stays_within_an_ulp_near_one__():
 
 
 def __test_log_handles_the_extremes__():
+    """``math.log`` stays within an ulp on subnormal and extreme doubles."""
     for bits in (1, 2, 0x000fffffffffffff, 0x0010000000000000, 0x7fefffffffffffff):
         x = struct.unpack('<d', struct.pack('<Q', bits))[0]
         assert _ulps(math.log(x), _exact(x)) <= 1, x.hex()
 
 
 def __test_log_edge_values__():
+    """``math.log`` of 1, e, zeros, negatives, infinities and NaN gives the IEEE results."""
     assert math.log(1.0) == 0.0
     assert math.log(_math.e) == 1.0
     assert math.log(0.0) == float('-inf')

@@ -1,5 +1,7 @@
 """
 @pyne
+
+``ta`` parameter names match Pine
 """
 from pynecore.lib import script, ta, close, bar_index
 
