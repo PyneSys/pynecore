@@ -1200,6 +1200,7 @@ class SimPosition(PositionBase):
         'risk_intraday_filled_orders', 'risk_intraday_start_equity',
         '_deferred_margin_call', '_mc_stage2', '_mc_ghosts', '_bar_start_size', '_bar_start_equity',
         '_fill_counter', '_last_fill_price', '_partial_close_bar', '_batch_waiting',
+        '_open_batch_carried',
         '_entry_book', '_entry_seq', '_act_counter', '_deferred_immediate_closes', '_coof_cursor', '_market_fill_price',
         '_walk_node', '_path_node', '_leg_start', '_spawned_trail_legs', '_triggered_stop_limits',
         '_spread_nodes', '_spread_at_close', '_spread_opposite',
@@ -1360,6 +1361,10 @@ class SimPosition(PositionBase):
         # ``id()`` of every market order of the running market-order batch that has
         # not had its turn yet; empty outside the batch (see _close_outlives_position).
         self._batch_waiting: set[int] = set()
+        # Exit legs ``_drop_binding`` carried over to a pending same-id entry while
+        # the bar-open batch runs; ``None`` outside that batch (see
+        # :meth:`~SimPosition._process_at_bar_open`).
+        self._open_batch_carried: list[Order] | None = None
         # FIFO buffer of strategy.close/close_all(immediately=True) orders enqueued
         # during the body; drained by settle_immediate_closes() right after the body
         # so position series stay constant for the rest of the bar (TV semantics).
@@ -1934,7 +1939,7 @@ class SimPosition(PositionBase):
         except ValueError:
             return
         for exit_order in list(self.exit_orders.values()):
-            if exit_order.gap_committed:
+            if exit_order.gap_committed or exit_order.cancelled:
                 continue
             bound_here = exit_order.entry_seq == binding.seq
             if not (bound_here
@@ -1946,7 +1951,10 @@ class SimPosition(PositionBase):
             # carries over to that order's fill instead of dying with the binding
             # ``close_all`` just spent, and is walked on the entry bar itself. It is
             # re-keyed off the retired binding so ``_bind_entry`` hands it to the new
-            # fill, and ``_exit_awaits_entry`` keeps it inert until then.
+            # fill, and ``_exit_awaits_entry`` keeps it inert until then. The carry
+            # lasts only for an order that fills in the same bar-open batch: the end
+            # of that batch drops a carried leg still unbound (see
+            # ``_process_at_bar_open``).
             #
             # The long-only restriction is TradingView's, not a simplification.
             # Measured on `Gap Filling Strategy` (NASDAQ:AAPL 30m, 906 trades), where
@@ -1974,7 +1982,20 @@ class SimPosition(PositionBase):
             if (pending is not None and pending.sign > 0.0
                     and exit_order.order_id != reversing_id):
                 if bound_here:
+                    # The pending order's own leg, issued by the same call while
+                    # this binding was still open, sits on the key the carried leg
+                    # moves to. TradingView keeps one leg there, the carried one:
+                    # the pending order gets no leg of its own while its id is open
+                    # (MEASURED, CAPITALCOM:EURUSD 60, 2026-12-06; `Babypips:
+                    # Inside Bar Momentum Strategy` would otherwise keep the rival
+                    # as an orphan that sells into a flat position at the open).
+                    rival = self.exit_orders.get(_exit_key(
+                        exit_order.exit_id, exit_order.order_id, None, exit_order.book_seq))
+                    if rival is not None and rival is not exit_order:
+                        self._remove_order(rival)
                     self._rebind_exit(exit_order, None)
+                if self._open_batch_carried is not None:
+                    self._open_batch_carried.append(exit_order)
                 continue
             self._remove_order(exit_order)
 
@@ -5413,6 +5434,7 @@ class SimPosition(PositionBase):
         # an empty one has nothing to mutate, so it is not copied at all.
         batch = list(self.market_orders.values()) if self.market_orders else []
         self._batch_waiting = {id(order) for order in batch}
+        self._open_batch_carried = carried = []
         for index, order in enumerate(batch):
             self._batch_waiting.discard(id(order))
             if index == queued_before_bar:
@@ -5581,6 +5603,17 @@ class SimPosition(PositionBase):
                 same_bar_entry_sign = order.sign
 
         self._batch_waiting = set()
+        self._open_batch_carried = None
+        # A leg carried over to a pending entry of its id (see _drop_binding) lives
+        # on only when that entry filled in this same batch, a gapped stop or limit
+        # included. MEASURED on TradingView (CAPITALCOM:EURUSD 60, 2026-12-06): a
+        # `strategy.exit(from_entry)` re-issued with a stop re-entry after
+        # `close_all` closes nothing when the entry fills intrabar or on a later
+        # bar (811/811 events; `Babypips: Inside Bar Momentum Strategy` 68/68),
+        # while the same entry gapping through at the open keeps the leg live.
+        for leg in carried:
+            if leg.entry_seq is None and not leg.cancelled and not leg.is_market_order:
+                self._remove_order(leg)
         # The batch is over: a leg that outlived it (its fill was a no-op) is
         # cancellable again from here on.
         for order in (self.exit_orders.values() if self.exit_orders else ()):
