@@ -4882,6 +4882,7 @@ def setup_security_states(
     chart_symbol: str | None = None,
     chart_syminfo: 'SymInfo | None' = None,
     sec_syminfos: 'dict[str, SymInfo] | None' = None,
+    other_listing_ids: 'set[str] | frozenset[str]' = frozenset(),
 ) -> tuple[dict[str, SecurityState], SyncBlock, dict[str, ResultBlock]]:
     """
     Initialize security states, shared memory, and events from ``__security_contexts__``.
@@ -4906,6 +4907,10 @@ def setup_security_states(
     :param sec_syminfos: ``sec_id → SymInfo`` for cross-symbol contexts, used so
                         each security anchors to its own session/timezone. ``None``
                         falls back to ``chart_syminfo``.
+    :param other_listing_ids: Contexts that name the chart's bare ticker but are
+                        mapped to another listing of it
+                        (:meth:`~pynecore.core.script_runner.ScriptRunner._bare_ticker_names_other_listing`):
+                        cross-symbol, whatever their spelling.
     :return: (states, sync_block, result_blocks)
     """
     from pynecore.lib import barmerge
@@ -5016,7 +5021,7 @@ def setup_security_states(
                     # (and gets an aggregator), not misrouted as cross-symbol.
                     from ..lib.ticker import _split_chart_type
                     sym, _ = _split_chart_type(str(sym))
-                is_same_symbol = (
+                is_same_symbol = sec_id not in other_listing_ids and (
                     chart_symbols is None
                     or sym is None
                     or str(sym) in chart_symbols

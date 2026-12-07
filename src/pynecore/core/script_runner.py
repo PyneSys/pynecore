@@ -3047,6 +3047,11 @@ class ScriptRunner:
                 # '' is the chart's own instrument in Pine, so a runtime-deferred
                 # empty symbol short-circuits here too
                 own_symbols = {'', chart_ticker, lib.syminfo.tickerid}
+                # The bare chart ticker mapped to a data file of another listing
+                # is that listing (``_bare_ticker_names_other_listing``), a
+                # chart-type marked one included
+                from ..lib.ticker import _split_chart_type
+                other_listing_ids: set[str] = set()
                 same_context_ids: set[str] = set()
                 for sec_id, ctx in sec_contexts.items():
                     sym = ctx.get('symbol')
@@ -3055,6 +3060,11 @@ class ScriptRunner:
                         # An empty string selects the chart's timeframe (Pine semantics)
                         tf_val = chart_tf
                     tf = str(tf_val)
+                    if (sym is not None and tf_val is not None
+                            and self._bare_ticker_names_other_listing(
+                                _split_chart_type(str(sym))[0], tf)):
+                        other_listing_ids.add(sec_id)
+                        continue
                     if (sym is not None and str(sym) in own_symbols
                             and _same_timeframe(tf, chart_tf)):
                         same_context_ids.add(sec_id)
@@ -3133,12 +3143,12 @@ class ScriptRunner:
                 sec_states, sec_sync_block, sec_result_blocks = setup_security_states(
                     sec_contexts, chart_tf, self.tz, chart_symbol=chart_ticker,
                     chart_syminfo=self.syminfo, sec_syminfos=self._sec_syminfos,
+                    other_listing_ids=other_listing_ids,
                 )
 
                 # Tag static (module-level) chart-type contexts so the child
                 # applies the per-bar transform. Deferred contexts (symbol only
                 # known at runtime) are tagged in ``_deferred_resolve`` instead.
-                from ..lib.ticker import _split_chart_type
                 for _sid, _ctx in static_contexts.items():
                     _, _ct = _split_chart_type(str(_ctx.get('symbol', '')))
                     if _ct is not None:
@@ -3580,8 +3590,10 @@ class ScriptRunner:
                     # inline same-context write/read path serves it. A chart-type
                     # request (Heikin Ashi) is excluded — it always needs a
                     # subprocess that applies the per-bar transform.
+                    other_listing = self._bare_ticker_names_other_listing(
+                        str(base_symbol), resolved_tf)
                     if (chart_type is None and chart_ticker is not None
-                            and str(base_symbol) in own_symbols
+                            and str(base_symbol) in own_symbols and not other_listing
                             and _same_timeframe(resolved_tf, current_chart_tf)):
                         _state.timeframe = resolved_tf
                         _state.same_timeframe = True
@@ -3670,7 +3682,8 @@ class ScriptRunner:
                     # qualified, empty) is the same instrument, so all of them
                     # keep the chart-side HTF transport
                     is_same_symbol = (chart_ticker is None
-                                      or str(base_symbol) in own_symbols)
+                                      or (str(base_symbol) in own_symbols
+                                          and not other_listing))
                     needs_aggregator = (not same_tf) and (not plain_ltf) and is_same_symbol
                     if needs_aggregator and sec_state.htf_aggregator is None:
                         from .htf_aggregator import HTFAggregator
@@ -5529,7 +5542,8 @@ class ScriptRunner:
 
             sym_str = str(sym)
             tf_str = str(tf_val)
-            if sym_str in chart_spellings:
+            if (sym_str in chart_spellings
+                    and not self._bare_ticker_names_other_listing(sym_str, tf_str)):
                 sym_str = chart_symbol
             # Mirror _resolve_security_data's key precedence: "SYMBOL:TF",
             # then "SYMBOL", then "TF".
@@ -5667,6 +5681,41 @@ class ScriptRunner:
                 out.append(ohlcv_path.stem)
         return out
 
+    def _bare_ticker_names_other_listing(self, symbol: str, timeframe: str | None) -> bool:
+        """
+        Whether the chart's bare ticker, as a security symbol, names another listing.
+
+        TradingView resolves a bare ticker (``syminfo.ticker``) through its own
+        symbol search, to the instrument's default listing, which need not be the
+        chart's exchange: ``request.security(syminfo.ticker, "D", ...)`` on a
+        CAPITALCOM:EURUSD chart reads FX_IDC:EURUSD (measured on 24020 of 24020
+        bars). PyneCore cannot search TradingView's listings, so it reads the bare
+        chart ticker as the chart's own instrument, unless a ``--security`` mapping
+        keyed by the bare spelling (``EURUSD:D`` or ``EURUSD``) is a data file whose
+        own syminfo names another listing. Such a context is then that listing,
+        served from the file like any other symbol. A mapping without a syminfo
+        file, a live :class:`PluginSymbol`, or a file of the chart's own listing
+        keeps the chart reading.
+
+        :param symbol: The context's symbol, without a chart-type marker.
+        :param timeframe: The context's timeframe; ``None`` or empty selects the
+                          chart's own, as it does for the context.
+        :return: ``True`` when the bare chart ticker is mapped to another listing.
+        """
+        ticker = self.syminfo.ticker
+        if not ticker or symbol != ticker:
+            return False
+        entry = self._security_data.get(f"{symbol}:{timeframe or self.syminfo.period}")
+        if entry is None:
+            entry = self._security_data.get(symbol)
+        if entry is None or isinstance(entry, PluginSymbol):
+            return False
+        toml_path = with_data_extension(entry, '.toml')
+        if not toml_path.exists():
+            return False
+        mapped = SymInfo.load_toml(toml_path)
+        return (mapped.prefix, mapped.ticker) != (self.syminfo.prefix, ticker)
+
     def _resolve_security_data(
             self, contexts: dict, *, defer_missing: bool = False,
     ) -> 'dict[str, str | PluginSymbol | None]':
@@ -5715,8 +5764,10 @@ class ScriptRunner:
             # A runtime-deferred symbol may still arrive empty, which Pine reads
             # as the chart's own instrument (static contexts are normalized when
             # they are merged), and the chart's bare name (``syminfo.ticker``)
-            # is that instrument too: both look up the qualified keys
-            if not symbol or symbol == self.syminfo.ticker:
+            # is that instrument too, unless its own mapping names another
+            # listing: both look up the qualified keys
+            if not symbol or (symbol == self.syminfo.ticker
+                              and not self._bare_ticker_names_other_listing(symbol, timeframe)):
                 symbol = f"{self.syminfo.prefix}:{self.syminfo.ticker}"
             chart_tf = str(self.syminfo.period)
             # The chart's own symbol at a coarser intraday timeframe whose periods
