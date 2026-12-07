@@ -137,12 +137,13 @@ def _population_stats(values: list[float]) -> tuple[float, float]:
     Population mean and variance in TradingView's own arithmetic.
 
     :param values: Numeric elements as floats, na already removed
-    :return: ``(mean, variance)``; the variance is clamped at zero
+    :return: ``(mean, variance)``; the variance is not clamped, so cancellation can
+             leave it slightly negative (see :func:`variance`)
     """
     length = len(values)
     p, q = _moments(values)
     mean = p / length
-    return mean, builtins.max(0.0, q / length - mean * mean)
+    return mean, q / length - mean * mean
 
 
 def _numeric(values: list[Number]) -> list[float]:
@@ -1453,8 +1454,9 @@ def standardize(id: list[Number]) -> list[Any]:
 
     na elements are left out of both statistics and stay na in the result, so the
     population divisor is the number of numeric elements. An array whose numeric
-    elements are all equal standardizes to 1.0, and one with no numeric element at
-    all to na.
+    elements are all equal standardizes to 1.0 when their variance comes out as
+    exactly 0, and to na when cancellation leaves it negative; one with no numeric
+    element at all standardizes to na.
 
     :param id: A list of numeric values (int or float), possibly holding na
     :return: A new list containing the standardized values
@@ -1471,6 +1473,8 @@ def standardize(id: list[Number]) -> list[Any]:
     # so the three agree to the last bit (TV-verified over 29k bars on both ends
     # of a growing array).
     mean, var = _population_stats(values)
+    if var < 0:
+        return [na_float] * len(id)
     stdev = math.sqrt(var)
     if stdev == 0:
         return [1.0 if v == v else na_float for v in id]
@@ -1496,11 +1500,14 @@ def stdev(id: list[Any], biased: bool = True) -> float:
     :param biased: If True, calculates the biased standard deviation. If False, calculates the
                    unbiased standard deviation.
     :return: Standard deviation of the elements in the array, or na if the array is empty
+             or its variance is negative
     """
     # The square root of ``variance`` with the same divisor -- TV-verified on the
-    # same 29k-bar probe for both the biased and the unbiased path.
+    # same 29k-bar probe for both the biased and the unbiased path. A negative
+    # variance (cancellation, see ``variance``) has no square root: na, as Pine's
+    # ``math.sqrt`` of a negative number.
     var = variance(id, biased)
-    if not (var == var):
+    if not (var >= 0):
         return na_float
     return math.sqrt(var)
 
@@ -1563,10 +1570,14 @@ def variance(id: list[Number], biased: bool = True) -> float:
     # bar indices, every bar bit-identical): with p and q the front-to-back sums
     # of the elements and of their squares and m = p / length, TradingView
     # computes
-    #   biased:   max(0, q / length - m * m)
-    #   unbiased: max(0, q / (length - 1) - (p / (length - 1)) * m)
+    #   biased:   q / length - m * m
+    #   unbiased: q / (length - 1) - (p / (length - 1)) * m
     # The unbiased division is distributed over p, not over the product, exactly
     # as written. A single numeric element is 0.0 biased and na unbiased.
+    # Unlike ``ta.variance``, the result is NOT clamped at 0: an array of equal
+    # large values (1850881427649.2317 repeated, CAPITALCOM:EURUSD 30, 2026-12-07)
+    # comes out negative on 820 of 1000 bars, e.g. -3758096384.0 biased at length 46,
+    # identical to TradingView on all 1000 bars for both paths.
     a = _numeric(id)
     if not a:
         return na_float
@@ -1577,5 +1588,5 @@ def variance(id: list[Number], biased: bool = True) -> float:
     p, q = _moments(a)
     mean = p / length
     if biased:
-        return builtins.max(0.0, q / length - mean * mean)
-    return builtins.max(0.0, q / (length - 1) - (p / (length - 1)) * mean)
+        return q / length - mean * mean
+    return q / (length - 1) - (p / (length - 1)) * mean
