@@ -619,6 +619,33 @@ def __test_a_modify_behind_a_held_partial_close_waits_for_its_settlement__(caplo
     assert len(deferrals) == 1
 
 
+def __test_a_sibling_modify_behind_a_held_partial_close_waits_for_its_settlement__(caplog):
+    """A sibling bracket's modify behind a held partial close waits for its settlement.
+
+    Measured live (bybit-spot cycle 530): ``L-X1``'s TP close filled while its leg was
+    held, and on the same bar Pine clamped ``L-X2`` to the shrunk position; the builder
+    read it whole-row and the modify logged the §12 #4 refusal as an ERROR, though the
+    script cancelled nothing it should have. While any leg of the parent holds a close,
+    no bracket of the parent is replaced: the modify defers with one INFO line, no
+    warning or error, and every leg stays as it is for the settlement of the next sync.
+    """
+    b, engine, _x1 = __test_helper_scale_out_engine(held_x1_tp=True)
+    x2 = ExitIntent(pine_id="L-X2", from_entry="L", symbol=SYMBOL, side="sell", qty=0.002,
+                    tp_price=59_333.1, sl_price=58_789.0, is_partial_qty_bracket=True)
+    engine._active_intents[x2.intent_key] = x2  # type: ignore[attr-defined]
+    before = __test_helper_leg_states(engine)
+    clamped = replace(x2, qty=0.0019966, is_partial_qty_bracket=False)
+    with caplog.at_level(logging.INFO, logger="pyne_core_logger"):
+        for _ in range(2):
+            with pytest.raises(_PartialBracketModifyDeferred):
+                engine._dispatch_modify(x2, clamped)  # type: ignore[attr-defined]
+    assert __test_helper_leg_states(engine) == before
+    assert b.exit_calls == [] and b.cancel_calls == []
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+    deferrals = [r for r in caplog.records if "is held until" in r.getMessage()]
+    assert len(deferrals) == 1
+
+
 def __test_a_whole_row_modify_beside_scale_out_siblings_is_refused_not_fatal__(caplog):
     """A whole-row modify beside armed scale-out siblings is refused, never fatal.
 

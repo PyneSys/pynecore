@@ -1580,7 +1580,7 @@ def _fill_fee_total(event: OrderEvent, receipt: FillReceipt | None) -> float:
     default) is also what a fill carries when its source had no commission
     data (a fill booked from a snapshot). When a fee event already accounted
     a commission of the fill (its receipt's
-    :attr:`~pynecore.core.broker.storage.FillReceipt.fee`), a fill event of
+    :attr:`~FillReceipt.fee`), a fill event of
     ``0.0`` brings no commission data: the known total stands, rather than a
     reversal of the commission already booked. A non-zero ``fee`` is the
     total as now known.
@@ -10875,7 +10875,7 @@ class OrderSyncEngine:
         such a fill gets one from what identifies its slice: the leg type, the
         side, the order (its client order id, else its venue id) and the
         order's cumulative executed quantity after the slice
-        (:attr:`~pynecore.core.broker.models.ExchangeOrder.filled_qty`, which
+        (:attr:`~ExchangeOrder.filled_qty`, which
         grows with every slice). The same slice delivered again, also as
         journaled before a restart, carries the same id, so it finds the
         receipt and the netting record its first delivery wrote. A fill
@@ -31028,18 +31028,22 @@ class OrderSyncEngine:
                 and self._partial_bracket_engine.has_active_legs_for_intent(
                     old.intent_key,
                 )):
-            # A leg of the bracket holds a close the venue may be executing:
-            # nothing of the bracket is replaced until that close settles from
-            # its evidence (:meth:`_settle_held_partial_bracket_close`, at the
-            # start of the next sync). Cancelling the held leg would race its
-            # own close, and the new intent is no measure of the script's will
-            # yet: the close's fill already shrank the position, so Pine clamps
-            # the exit to it and the builder reads a whole-row exit (measured
-            # live: bybit-inverse cycle 440 ended on the §12 #4 refusal below).
+            # A leg of the bracket, or of a sibling bracket of the same
+            # parent, holds a close the venue may be executing: nothing of the
+            # bracket is replaced until that close settles from its evidence
+            # (:meth:`_settle_held_partial_bracket_close`, at the start of the
+            # next sync). Cancelling the held leg would race its own close, and
+            # the new intent is no measure of the script's will yet: the
+            # close's fill already shrank the position, so Pine clamps every
+            # exit of the parent to it and the builder reads a whole-row exit
+            # (measured live: bybit-inverse cycle 440 ended on the §12 #4
+            # refusal below for the bracket's own close; bybit-spot cycle 530
+            # logged it for ``L-X2`` behind ``L-X1``'s held close).
             held_close = next(
                 (leg.close_attempt_coid
                  for leg in self._partial_bracket_engine.iter_held_trigger_legs()
-                 if leg.intent_key == old.intent_key),
+                 if leg.intent_key == old.intent_key
+                 or (leg.symbol == old.symbol and leg.from_entry == old.from_entry)),
                 None,
             )
             if held_close is not None:
@@ -32097,15 +32101,17 @@ class OrderSyncEngine:
             quarantine forbids venue writes (nothing is scheduled).
         """
         self._raise_if_venue_writes_blocked(coro)
+        future: futures.Future[Any] | None = None
         try:
             if self._loop is None:
                 return asyncio.run(coro)
-            future = asyncio.run_coroutine_threadsafe(coro, self._loop)
-            return future.result(timeout=self._timeout)
+            pending = asyncio.run_coroutine_threadsafe(coro, self._loop)
+            future = pending
+            return pending.result(timeout=self._timeout)
         except _CLASSIFIED_WRITE_ERRORS:
             raise
         except TimeoutError as exc:
-            if self._loop is None or future.done():
+            if future is None or future.done():
                 raise self._untranslated_dispatch_fault(exc, client_order_id) from exc
             _blog_warning(
                 "one-way recovery step outran the %.0fs bridge window; its "
