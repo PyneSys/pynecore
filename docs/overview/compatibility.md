@@ -31,17 +31,17 @@ with PyneComp, run by PyneCore, and every comparable output is compared with Tra
 
 > **Validation status** — snapshot <!--wild:generated_at-->2026-12-07<!--/wild-->, [Pyne in the Wild](https://wild.pynesys.io/)
 >
-> - **<!--wild:scripts_total-->1,307<!--/wild-->** published open-source TradingView scripts (<!--wild:indicators-->656<!--/wild--> indicators,
->   <!--wild:strategies-->651<!--/wild--> strategies; Pine Script v1: <!--wild:pine_v1-->120<!--/wild-->,
->   v2: <!--wild:pine_v2-->73<!--/wild-->, v3: <!--wild:pine_v3-->65<!--/wild-->, v4: <!--wild:pine_v4-->339<!--/wild-->, v5: <!--wild:pine_v5-->381<!--/wild-->,
+> - **<!--wild:scripts_total-->1,317<!--/wild-->** published open-source TradingView scripts (<!--wild:indicators-->661<!--/wild--> indicators,
+>   <!--wild:strategies-->656<!--/wild--> strategies; Pine Script v1: <!--wild:pine_v1-->122<!--/wild-->,
+>   v2: <!--wild:pine_v2-->75<!--/wild-->, v3: <!--wild:pine_v3-->67<!--/wild-->, v4: <!--wild:pine_v4-->342<!--/wild-->, v5: <!--wild:pine_v5-->382<!--/wild-->,
 >   v6: <!--wild:pine_v6-->329<!--/wild-->), all converted and run
-> - **<!--wild:tv_verified-->1,742<!--/wild--> / <!--wild:tv_comparable-->1,742<!--/wild-->** outputs comparable with
->   TradingView verified (<!--wild:plot_outputs-->1,137<!--/wild--> plot outputs, <!--wild:trade_outputs-->605<!--/wild--> strategy trade
+> - **<!--wild:tv_verified-->1,756<!--/wild--> / <!--wild:tv_comparable-->1,756<!--/wild-->** outputs comparable with
+>   TradingView verified (<!--wild:plot_outputs-->1,146<!--/wild--> plot outputs, <!--wild:trade_outputs-->610<!--/wild--> strategy trade
 >   lists)
-> - **<!--wild:bars_exact_pct-->100.000<!--/wild-->%** of <!--wild:bars_compared-->177,461,438<!--/wild--> plotted values identical to
+> - **<!--wild:bars_exact_pct-->100.000<!--/wild-->%** of <!--wild:bars_compared-->178,671,575<!--/wild--> plotted values identical to
 >   TradingView to the bit; the largest relative gap anywhere is <!--wild:max_rel-->0<!--/wild--> (about
 >   <!--wild:max_rel_sig_figures-->17<!--/wild--> significant figures)
-> - **<!--wild:strategy_trades-->542,427<!--/wild-->** strategy trades in <!--wild:strategies_compared-->605<!--/wild--> strategies:
+> - **<!--wild:strategy_trades-->546,954<!--/wild-->** strategy trades in <!--wild:strategies_compared-->610<!--/wild--> strategies:
 >   entry and exit timing and trade counts match
 > - Chart: <!--wild:symbol-->BINANCE:BTCUSDT<!--/wild-->, <!--wild:timeframe_min-->30<!--/wild-->-minute bars; per-script results and methodology are
 >   public
@@ -312,11 +312,11 @@ the quirk needs a rule of its own for `time_close()` on that single bar.
 What "matches TradingView" means, measured on the validation corpus (snapshot
 <!--wild:generated_at-->2026-12-07<!--/wild-->):
 
-- **Plotted values**: <!--wild:bars_exact_pct-->100.000<!--/wild-->% of <!--wild:bars_compared-->177,461,438<!--/wild--> values are identical to
-  TradingView to the bit. In <!--wild:scripts_bit_exact-->1,135<!--/wild--> of the <!--wild:scripts_fidelity_compared-->1,135<!--/wild--> compared plot
+- **Plotted values**: <!--wild:bars_exact_pct-->100.000<!--/wild-->% of <!--wild:bars_compared-->178,671,575<!--/wild--> values are identical to
+  TradingView to the bit. In <!--wild:scripts_bit_exact-->1,144<!--/wild--> of the <!--wild:scripts_fidelity_compared-->1,144<!--/wild--> compared plot
   outputs every single value is bit-identical. The largest relative gap anywhere is
   <!--wild:max_rel-->0<!--/wild--> (about <!--wild:max_rel_sig_figures-->17<!--/wild--> significant figures).
-- **Strategy trades**: <!--wild:strategy_trades-->542,427<!--/wild--> trades in <!--wild:strategies_compared-->605<!--/wild--> strategies;
+- **Strategy trades**: <!--wild:strategy_trades-->546,954<!--/wild--> trades in <!--wild:strategies_compared-->610<!--/wild--> strategies;
   entry and exit timing and trade counts match TradingView in every one of them.
 - **OHLCV data**: the v2 `.ohlcv` format stores int64 millisecond timestamps, float64 open and
   volume, and high/low/close as float32 deltas from the open — promoted to float64 whenever a
