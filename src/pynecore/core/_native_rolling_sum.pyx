@@ -234,13 +234,14 @@ cdef class SumMachine:
         cdef double* vals
         cdef object bar
 
+        # An infinity is na here too (``x - x`` is nan for nan and +-inf alike)
         if type(source) is float:
             value = PyFloat_AS_DOUBLE(source)
-            source_na = value != value
+            source_na = value - value != 0.0
             if source_na:
                 value = 0.0
         else:
-            source_na = not (source == source)
+            source_na = not (source - source == 0)
             if not source_na:
                 value = float(source)
 

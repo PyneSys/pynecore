@@ -140,10 +140,14 @@ class SumMachine:
         # the window fills a bar evicts nothing. The pair is never renormalized
         # (MEASURED, see the module docstring).
 
-        # Representation-agnostic na test: an na source is either an NA object or a
-        # native nan (OHLCV gaps can already deliver a bare nan). Both must be
-        # excluded from the na-compacted window, or a window read would poison ``summ``.
-        source_na = not (source == source)
+        # Representation-agnostic na test: an na source is an NA object, a native nan
+        # (OHLCV gaps can already deliver a bare nan) or an infinity. All of them stay
+        # out of the na-compacted window, or a window read would poison ``summ``.
+        # MEASURED (CAPITALCOM:EURUSD 30, 24k bars, ``1 / 0`` and ``-1 / 0`` sources):
+        # an infinite bar is an na bar to ``math.sum``, ``ta.sma``, ``ta.variance`` and
+        # ``ta.stdev`` alike, so it echoes the standing sum and the window skips it.
+        # ``x - x`` is nan for all four and 0 for every finite number.
+        source_na = not (source - source == 0)
 
         # One conversion up front so every later use is a plain int compare.
         if type(length) is not int:
