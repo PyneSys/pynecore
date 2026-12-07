@@ -29,19 +29,19 @@ API is covered, how closely the results match, and where PyneCore differs on pur
 The match with TradingView is measured, not assumed: published TradingView scripts are converted
 with PyneComp, run by PyneCore, and every comparable output is compared with TradingView's own.
 
-> **Validation status** — snapshot <!--wild:generated_at-->2026-12-06<!--/wild-->, [Pyne in the Wild](https://wild.pynesys.io/)
+> **Validation status** — snapshot <!--wild:generated_at-->2026-12-07<!--/wild-->, [Pyne in the Wild](https://wild.pynesys.io/)
 >
-> - **<!--wild:scripts_total-->1,269<!--/wild-->** published open-source TradingView scripts (<!--wild:indicators-->636<!--/wild--> indicators,
->   <!--wild:strategies-->633<!--/wild--> strategies; Pine Script v1: <!--wild:pine_v1-->108<!--/wild-->,
->   v2: <!--wild:pine_v2-->66<!--/wild-->, v3: <!--wild:pine_v3-->59<!--/wild-->, v4: <!--wild:pine_v4-->337<!--/wild-->, v5: <!--wild:pine_v5-->377<!--/wild-->,
->   v6: <!--wild:pine_v6-->322<!--/wild-->), all converted and run
-> - **<!--wild:tv_verified-->1,696<!--/wild--> / <!--wild:tv_comparable-->1,696<!--/wild-->** outputs comparable with
->   TradingView verified (<!--wild:plot_outputs-->1,106<!--/wild--> plot outputs, <!--wild:trade_outputs-->590<!--/wild--> strategy trade
+> - **<!--wild:scripts_total-->1,279<!--/wild-->** published open-source TradingView scripts (<!--wild:indicators-->641<!--/wild--> indicators,
+>   <!--wild:strategies-->638<!--/wild--> strategies; Pine Script v1: <!--wild:pine_v1-->110<!--/wild-->,
+>   v2: <!--wild:pine_v2-->70<!--/wild-->, v3: <!--wild:pine_v3-->61<!--/wild-->, v4: <!--wild:pine_v4-->337<!--/wild-->, v5: <!--wild:pine_v5-->377<!--/wild-->,
+>   v6: <!--wild:pine_v6-->324<!--/wild-->), all converted and run
+> - **<!--wild:tv_verified-->1,708<!--/wild--> / <!--wild:tv_comparable-->1,708<!--/wild-->** outputs comparable with
+>   TradingView verified (<!--wild:plot_outputs-->1,114<!--/wild--> plot outputs, <!--wild:trade_outputs-->594<!--/wild--> strategy trade
 >   lists)
-> - **<!--wild:bars_exact_pct-->100.000<!--/wild-->%** of <!--wild:bars_compared-->171,519,306<!--/wild--> plotted values identical to
+> - **<!--wild:bars_exact_pct-->100.000<!--/wild-->%** of <!--wild:bars_compared-->172,538,059<!--/wild--> plotted values identical to
 >   TradingView to the bit; the largest relative gap anywhere is <!--wild:max_rel-->0<!--/wild--> (about
 >   <!--wild:max_rel_sig_figures-->17<!--/wild--> significant figures)
-> - **<!--wild:strategy_trades-->525,767<!--/wild-->** strategy trades in <!--wild:strategies_compared-->590<!--/wild--> strategies:
+> - **<!--wild:strategy_trades-->530,679<!--/wild-->** strategy trades in <!--wild:strategies_compared-->594<!--/wild--> strategies:
 >   entry and exit timing and trade counts match
 > - Chart: <!--wild:symbol-->BINANCE:BTCUSDT<!--/wild-->, <!--wild:timeframe_min-->30<!--/wild-->-minute bars; per-script results and methodology are
 >   public
@@ -310,13 +310,13 @@ the quirk needs a rule of its own for `time_close()` on that single bar.
 ## Precision
 
 What "matches TradingView" means, measured on the validation corpus (snapshot
-<!--wild:generated_at-->2026-12-06<!--/wild-->):
+<!--wild:generated_at-->2026-12-07<!--/wild-->):
 
-- **Plotted values**: <!--wild:bars_exact_pct-->100.000<!--/wild-->% of <!--wild:bars_compared-->171,519,306<!--/wild--> values are identical to
-  TradingView to the bit. In <!--wild:scripts_bit_exact-->1,105<!--/wild--> of the <!--wild:scripts_fidelity_compared-->1,105<!--/wild--> compared plot
+- **Plotted values**: <!--wild:bars_exact_pct-->100.000<!--/wild-->% of <!--wild:bars_compared-->172,538,059<!--/wild--> values are identical to
+  TradingView to the bit. In <!--wild:scripts_bit_exact-->1,112<!--/wild--> of the <!--wild:scripts_fidelity_compared-->1,112<!--/wild--> compared plot
   outputs every single value is bit-identical. The largest relative gap anywhere is
   <!--wild:max_rel-->0<!--/wild--> (about <!--wild:max_rel_sig_figures-->17<!--/wild--> significant figures).
-- **Strategy trades**: <!--wild:strategy_trades-->525,767<!--/wild--> trades in <!--wild:strategies_compared-->590<!--/wild--> strategies;
+- **Strategy trades**: <!--wild:strategy_trades-->530,679<!--/wild--> trades in <!--wild:strategies_compared-->594<!--/wild--> strategies;
   entry and exit timing and trade counts match TradingView in every one of them.
 - **OHLCV data**: the v2 `.ohlcv` format stores int64 millisecond timestamps, float64 open and
   volume, and high/low/close as float32 deltas from the open — promoted to float64 whenever a
