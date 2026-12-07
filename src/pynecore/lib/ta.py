@@ -16,8 +16,8 @@ from ..types import (Series, Persistent, IBPersistent, NA, PyneFloat, PyneInt, P
                      na_float)
 from ..types.na import na_int
 from ..errorcodes import (ArgumentNegativeError as _ArgumentNegativeError,
-                     ArgumentNotPositiveError as _ArgumentNotPositiveError,
-                     PercentageOutOfRangeError as _PercentageOutOfRangeError)
+                          ArgumentNotPositiveError as _ArgumentNotPositiveError,
+                          PercentageOutOfRangeError as _PercentageOutOfRangeError)
 from ..core.module_property import module_property, module_function_property
 from pynecore.core.overload import overload
 
@@ -106,6 +106,7 @@ __all__ = [
     "wpr",
     "wvad"
 ]
+
 
 #
 # Helper functions
@@ -1269,7 +1270,6 @@ def median(source: Series[TFI], length: int) -> TFI:
             return -heap_low[0]
         # An int-typed median keeps the .5 of an even window (a Pine int is a double);
         # pyright needs the cast to the source type
-        # noinspection PyUnnecessaryCast
         return cast(TFI, (-heap_low[0] + heap_high[0]) / 2)
 
     if length != prev_length and prev_length != 0:
@@ -1327,7 +1327,6 @@ def median(source: Series[TFI], length: int) -> TFI:
     if len(heap_low) > len(heap_high):
         return -heap_low[0]  # Max heap root
     # MEASURED: an int source gets the mean of the two middle values too (1.5 for 0,1,2,3)
-    # noinspection PyUnnecessaryCast
     return cast(TFI, (-heap_low[0] + heap_high[0]) / 2)
 
 
