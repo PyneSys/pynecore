@@ -659,10 +659,10 @@ def main():
 
 @pytest.mark.parametrize("bare,expected", [
     # Unannotated: the selector checks the position against ``Any``
-    ('11', 0),
+    pytest.param('11', 0, id='unannotated'),
     # A type this pass cannot read may reject the value: nothing is claimed
-    ('', None),
-    ('10', None),
+    pytest.param('', None, id='published_shape'),
+    pytest.param('10', None, id='second_annotated'),
 ])
 def __test_an_unannotated_position_takes_every_argument__(bare: str, expected: int | None):
     """ The exact pass takes any value for a parameter without an annotation """
@@ -676,7 +676,10 @@ def __test_an_unannotated_position_takes_every_argument__(bare: str, expected: i
     assert overload_candidates(impls, '*f', ['a:i', 'f']) == [0]
 
 
-@pytest.mark.parametrize("bare,expected", [('11', 0), ('', None)])
+@pytest.mark.parametrize("bare,expected", [
+    pytest.param('11', 0, id='unannotated'),
+    pytest.param('', None, id='published_shape'),
+])
 def __test_an_unannotated_position_takes_every_keyword_argument__(bare: str,
                                                                   expected: int | None):
     """ A keyword bound to a parameter without an annotation is taken like a positional one """

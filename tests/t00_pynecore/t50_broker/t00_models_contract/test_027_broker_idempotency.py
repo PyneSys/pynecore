@@ -266,7 +266,7 @@ def __test_build_rejects_bad_run_tag__(bad_run_tag):
         )
 
 
-@pytest.mark.parametrize('bad_kind', ['', 'entry', 'E', 'exit', 'z'])
+@pytest.mark.parametrize('bad_kind', [pytest.param('', id='empty'), 'entry', 'E', 'exit', 'z'])
 def __test_build_rejects_bad_kind__(bad_kind):
     """A ``kind`` outside ``VALID_KINDS`` raises ``ValueError``."""
     with pytest.raises(ValueError, match='kind'):
@@ -431,7 +431,7 @@ def __test_parse_bar_ts_zero__():
 
 
 @pytest.mark.parametrize('bad', [
-    '',
+    pytest.param('', id='empty'),
     'abcd',
     'abcd-1234',
     'abcd-12345678-000000001',          # missing kind+retry segment
@@ -551,7 +551,7 @@ def __test_parse_wire_rejects_canonical_id__():
 
 
 @pytest.mark.parametrize('bad', [
-    '',
+    pytest.param('', id='empty'),
     'ab12' + '0' * 9 + 'e',              # below the wire floor
     'ab12' + '0' * 9 + 'z' + '0' * 6,    # unknown kind code
     'AB12' + '0' * 9 + 'e' + '0' * 6,    # uppercase (not base36 lowercase)

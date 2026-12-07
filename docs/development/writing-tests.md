@@ -62,7 +62,9 @@ A test that passes whatever the code does is worse than no test: it reports cove
 
 A parametrized test prints its summary once and each case on its own line, by its parameter id. The id is also what `-v`, a failure header and `-k` show, so it names the case: a short `snake_case` label (`helper_fed_bool`, `cancel_without_pine_id`), or the value itself when that is short and says it all (`nan`, `1D`, `close > open`).
 
-Without an explicit id, pytest builds one from the values: a source snippet goes in whole with its newlines escaped, and any other object is numbered (`args0`). So when a value is code, a long number or an object, give the case an id with `pytest.param(..., id='...')` or `ids=[...]`.
+Without an explicit id, pytest builds one from the values: a source snippet goes in whole with its newlines escaped, an empty string leaves an empty label, and any other object is numbered (`args0`). So when a value is code, an empty string, a long number or an object, give the case an id with `pytest.param(..., id='...')` or `ids=[...]`.
+
+A test parametrized over test files names each case by its path below `tests/`, not by the bare file name: the file numbers restart in every directory, so a list of bare names reads out of order and hides the category (`t01_lib/t40_security/t00_basics/001_advance_decline_ratio`, not `test_001_advance_decline_ratio`).
 
 ## Data files
 
@@ -108,4 +110,4 @@ Test files whose module docstring starts with `@pyne` are Pyne code, and an exte
 - a test file has no title or a wrapped one;
 - a test has no docstring or a wrapped summary.
 
-`tests/conftest.py` fails a parametrized case at setup when its id is escaped text (a newline or a non-ASCII character in a string value), is longer than 90 characters, or numbers a value (`args0`).
+`tests/conftest.py` fails a parametrized case at setup when its id is escaped text (a newline or a non-ASCII character in a string value), is longer than 90 characters, numbers a value (`args0`), takes a blank string value as its label, or is a bare test file name (`test_001_name`).

@@ -35,7 +35,7 @@ def main():
     (INF, _format.mintick, "Infinity"),
     (NEG_INF, _format.mintick, "-Infinity"),
     (NAN, _format.mintick, "NaN"),
-    (INF, '', "NaN"),
+    pytest.param(INF, '', "NaN", id='inf-no_format-NaN'),
     (INF, _format.percent, "NaN%"),
     (INF, _format.volume, "NaNT"),
     (INF, _format.price, "NaN"),

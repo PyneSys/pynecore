@@ -112,7 +112,10 @@ def main(first=input.int(1), second=input.int(undefined)):
     assert script_mod._resolved_configs is None
 
 
-@pytest.mark.parametrize('suffix', ['', '__global__'])
+@pytest.mark.parametrize('suffix', [
+    pytest.param('', id='plain_name'),
+    pytest.param('__global__', id='renamed_global_edge'),
+])
 def __test_snapshot_skips_toml_and_transports_value_types__(tmp_path, monkeypatch, suffix):
     """A replica rebuilds the resolved inputs and settings from the snapshot, never from TOML.
 

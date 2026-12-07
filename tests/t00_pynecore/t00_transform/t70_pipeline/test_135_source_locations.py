@@ -151,6 +151,18 @@ def _transform(path: Path, source: str, monkeypatch: pytest.MonkeyPatch | None =
 _CORPUS = _corpus()
 
 
+def _case_id(path: Path) -> str:
+    """A corpus module's path below its root, without ``.py`` and the ``test_`` prefix.
+
+    The categories keep the cases readable in corpus order, where the file numbers
+    restart in every directory: ``lib/ta``,
+    ``t01_lib/t40_security/t00_basics/001_advance_decline_ratio``.
+    """
+    root = _TESTS if _TESTS in path.parents else _LIB.parent
+    relative = path.relative_to(root).with_suffix('')
+    return relative.with_name(relative.name.removeprefix('test_')).as_posix()
+
+
 def _report(violations: list[str]) -> str:
     return f"{len(violations)} violation(s):\n" + "\n".join(violations[:40])
 
@@ -233,7 +245,7 @@ def __test_the_corpus_has_its_modules__():
     assert len(_CORPUS) > 400, "the corpus lost its modules"
 
 
-@pytest.mark.parametrize('path', _CORPUS, ids=lambda path: path.stem)
+@pytest.mark.parametrize('path', _CORPUS, ids=_case_id)
 def __test_transformed_module_keeps_source_locations__(path, monkeypatch):
     """A transformed ``@pyne`` module runs only at its own lines and keeps its docstrings.
 

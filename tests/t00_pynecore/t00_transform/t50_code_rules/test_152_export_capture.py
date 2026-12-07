@@ -123,13 +123,13 @@ def main():
 ''')
 
 
-@pytest.mark.parametrize('mode', ['', ' edge'])
+@pytest.mark.parametrize('mode', [pytest.param('', id='hand_written'), pytest.param(' edge', id='edge')])
 @pytest.mark.parametrize('annotation, read', [
-    ('', 'spread'),
-    (': Series[float]', 'spread'),
-    (': Persistent[float]', 'spread'),
-    (': IBPersistent[float]', 'spread'),
-    (': Series[float]', 'spread[1]'),
+    pytest.param('', 'spread', id='unannotated'),
+    pytest.param(': Series[float]', 'spread', id='series'),
+    pytest.param(': Persistent[float]', 'spread', id='persistent'),
+    pytest.param(': IBPersistent[float]', 'spread', id='ibpersistent'),
+    pytest.param(': Series[float]', 'spread[1]', id='series_history'),
 ])
 @pytest.mark.parametrize('indirect', [False, True])
 def __test_scalar_capture_updates_across_bars__(
@@ -224,7 +224,7 @@ def main():
 ''')
 
 
-@pytest.mark.parametrize('mode', ['', ' edge'])
+@pytest.mark.parametrize('mode', [pytest.param('', id='hand_written'), pytest.param(' edge', id='edge')])
 def __test_loader_rejects_before_execution__(tmp_path, mode):
     """The import hook rejects a capturing export at compile time, before execution."""
     source = f'"""\n@pyne{mode}\n"""\n' + HEAD + '''
@@ -425,7 +425,7 @@ def main():
     assert 'capture_namespace' not in sys.modules
 
 
-@pytest.mark.parametrize('mode', ['', ' edge'])
+@pytest.mark.parametrize('mode', [pytest.param('', id='hand_written'), pytest.param(' edge', id='edge')])
 def __test_enum_source_change_invalidates_capture_cache__(tmp_path, monkeypatch, mode):
     """Editing the captured enum's source invalidates the cached bytecode and rechecks it."""
     monkeypatch.syspath_prepend(str(tmp_path))
@@ -452,7 +452,7 @@ def main():
         loader.get_code('capture')
 
 
-@pytest.mark.parametrize('mode', ['', ' edge'])
+@pytest.mark.parametrize('mode', [pytest.param('', id='hand_written'), pytest.param(' edge', id='edge')])
 def __test_imported_enum_export_executes_across_bars__(tmp_path, monkeypatch, syminfo, mode):
     """An export returning an imported enum member runs correctly on every bar."""
     monkeypatch.syspath_prepend(str(tmp_path))

@@ -225,19 +225,40 @@ def _test_summary(item: pytest.Item) -> str:
 #: The longest parameter id a case may have; it is a label, not the value itself.
 MAX_CASE_ID_LENGTH = 90
 
+#: A test file's name standing alone in a parameter id, e.g. ``test_001_advance_decline_ratio``
+_BARE_TEST_FILE = re.compile(r'test_\d+_\w+')
+
+#: The id pytest gets for a blank string value, which it would print as an empty label
+_BLANK_VALUE_ID = '<blank>'
+
+
+def pytest_make_parametrize_id(val: object) -> str | None:
+    """Give a blank string value an id :func:`_case_id_problem` rejects.
+
+    pytest uses a string value as its own id, so ``''`` prints as an empty line in
+    the tree and vanishes from a combined id (``crypto--earnings``). The hook only
+    runs for a value without an explicit id.
+    """
+    if isinstance(val, (str, bytes)) and not val.strip():
+        return _BLANK_VALUE_ID
+    return None
+
 
 def _case_id_problem(callspec: Any) -> str | None:
     """Why the id of a parametrized case is not a readable label, or ``None`` when it is.
 
     pytest builds an id from the parameter values: a string value goes in whole, with
-    newlines and non-ASCII characters escaped, and any other object becomes its
-    argument name and index (``args0``). Such an id fills the tree, ``-v`` and the
-    failure headers with source code or numbering instead of naming the case.
+    newlines and non-ASCII characters escaped, a blank one leaves an empty label, and
+    any other object becomes its argument name and index (``args0``). Such an id fills
+    the tree, ``-v`` and the failure headers with source code, nothing or numbering
+    instead of naming the case.
     """
     case_id: str = callspec.id
     hint = "name the case with pytest.param(..., id=...) or ids=[...]"
     if '\\' in case_id:
         return f"the parameter id {case_id[:60]!r} is escaped text: {hint}"
+    if _BLANK_VALUE_ID in case_id:
+        return f"the parameter id {case_id!r} has a blank string value: {hint}"
     if len(case_id) > MAX_CASE_ID_LENGTH:
         return (f"the parameter id {case_id[:60]!r}... is longer than "
                 f"{MAX_CASE_ID_LENGTH} characters: {hint}")
@@ -245,6 +266,10 @@ def _case_id_problem(callspec: Any) -> str | None:
         for argname in callspec.params:
             if re.fullmatch(re.escape(argname) + r'\d+', part):
                 return f"the parameter id {case_id!r} numbers the value {argname!r}: {hint}"
+        if _BARE_TEST_FILE.fullmatch(part):
+            return (f"the parameter id {case_id!r} is a test file name without its category: "
+                    f"the file numbers restart in every directory, so name the case by its "
+                    f"path below tests/")
     return None
 
 

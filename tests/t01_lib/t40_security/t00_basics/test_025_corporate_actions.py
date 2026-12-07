@@ -34,14 +34,14 @@ def __test_crypto_chart_corporate_actions_are_empty__(
     (request.splits, splits.denominator),
 ])
 @pytest.mark.parametrize(('chart_type', 'chart_ticker', 'requested_ticker'), [
-    ('stock', 'NASDAQ:AAPL', 'NASDAQ:AAPL'),
-    ('crypto', 'BINANCE:BTCUSDT', 'NASDAQ:AAPL'),
-    ('crypto', 'BINANCE:BTCUSDT', 'OTHER:BTCUSDT'),
-    ('crypto', 'BINANCE:BTCUSDT', 'BINANCE:UNKNOWN'),
-    ('crypto', 'BINANCE:BTCUSDT', ''),
-    ('crypto', 'BINANCE:BTCUSDT', None),
-    ('crypto', '', ''),
-    ('', 'BINANCE:BTCUSDT', 'BINANCE:BTCUSDT'),
+    pytest.param('stock', 'NASDAQ:AAPL', 'NASDAQ:AAPL', id='stock_own_symbol'),
+    pytest.param('crypto', 'BINANCE:BTCUSDT', 'NASDAQ:AAPL', id='crypto_requests_a_stock'),
+    pytest.param('crypto', 'BINANCE:BTCUSDT', 'OTHER:BTCUSDT', id='crypto_other_exchange'),
+    pytest.param('crypto', 'BINANCE:BTCUSDT', 'BINANCE:UNKNOWN', id='crypto_unknown_ticker'),
+    pytest.param('crypto', 'BINANCE:BTCUSDT', '', id='crypto_empty_ticker'),
+    pytest.param('crypto', 'BINANCE:BTCUSDT', None, id='crypto_none_ticker'),
+    pytest.param('crypto', '', '', id='empty_chart_ticker'),
+    pytest.param('', 'BINANCE:BTCUSDT', 'BINANCE:BTCUSDT', id='empty_chart_type'),
 ])
 def __test_unsupported_corporate_action_feed_stays_explicit__(
         monkeypatch: pytest.MonkeyPatch, operation: Callable[..., float], field: str,

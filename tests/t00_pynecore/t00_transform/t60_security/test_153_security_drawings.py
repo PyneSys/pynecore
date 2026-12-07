@@ -18,7 +18,7 @@ def _load(tmp_path, source, mode=''):
     return PyneLoader('security_drawing_probe', str(path)).get_code('security_drawing_probe')
 
 
-@pytest.mark.parametrize('mode', ['', ' edge'])
+@pytest.mark.parametrize('mode', [pytest.param('', id='hand_written'), pytest.param(' edge', id='edge')])
 @pytest.mark.parametrize('expression,setup', [
     pytest.param('label.new(bar_index, close)', '', id='direct_constructor'),
     pytest.param('helper()', '    def helper():\n        return label.new(bar_index, close)\n',
@@ -44,7 +44,7 @@ def __test_reject_drawing_dependencies__(tmp_path, expression, setup, mode, requ
               + f'    x = request.{request_name}(syminfo.tickerid, "D", {expression})\n', mode)
 
 
-@pytest.mark.parametrize('mode', ['', ' edge'])
+@pytest.mark.parametrize('mode', [pytest.param('', id='hand_written'), pytest.param(' edge', id='edge')])
 def __test_empty_drawing_fields_and_chart_creation__(tmp_path, mode):
     """A record with an empty drawing field and a chart-side drawing passes both profiles.
 

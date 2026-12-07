@@ -93,7 +93,7 @@ def __test_helper_lower(tmp_path: Path, body: str, mode: str) -> ast.Module:
 
 
 @pytest.mark.parametrize('backend', ['python', 'verify'])
-@pytest.mark.parametrize('mode', ['', 'edge'])
+@pytest.mark.parametrize('mode', [pytest.param('', id='hand_written'), 'edge'])
 @pytest.mark.parametrize('case', list(__test_helper_REJECTED))
 def __test_input_outside_main_defaults_is_rejected__(case, mode, backend, tmp_path, monkeypatch):
     """An input call outside a ``main()`` parameter default is rejected at transform time.
@@ -112,7 +112,7 @@ def __test_input_outside_main_defaults_is_rejected__(case, mode, backend, tmp_pa
 
 
 @pytest.mark.parametrize('backend', ['python', 'verify'])
-@pytest.mark.parametrize('mode', ['', 'edge'])
+@pytest.mark.parametrize('mode', [pytest.param('', id='hand_written'), 'edge'])
 def __test_main_parameter_inputs_get_their_ids__(mode, backend, tmp_path, monkeypatch):
     """main() parameter inputs of every parameter kind carry their parameter's name as _id."""
     monkeypatch.setenv('PYNE_AST_BACKEND', backend)
