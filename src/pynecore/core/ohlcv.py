@@ -99,6 +99,15 @@ _F64_SNAP_REL = 2.0 ** -52
 # as absolute f64 so read-time snapping can never move it.
 _F64_GRID_REL = 2.0 ** -48
 
+# Grid index bound: a price whose grid index ``|price| * pricescale / minmove`` reaches
+# 2**52 sits on a grid at least as fine as its own f64 spacing, so the double already is
+# the nearest representation of a grid point and recomputing that point only adds the
+# rounding of the scale arithmetic. GLASSNODE:BTC_MARKETCAP (about 1.9e12 on a 0.0001
+# tick) moved one ulp, 1917673027873.5586 to ...5583, under the read-time snap, while
+# TradingView's request.security reads the feed's double. Such prices are neither
+# snapped nor delta-encoded.
+_GRID_INDEX_LIMIT = 2.0 ** 52
+
 # How a price is stored, which bounds the clean-up the reader may apply: an exact
 # one only moves by f64 dust, an f32 delta on its standard base (the open for the
 # bid side, the same bid field for an ask) by its own f32 noise plus the base's,
@@ -782,11 +791,13 @@ def _failing_delta_roles(candle: OHLCV, minmove: int, pricescale: int) -> frozen
     """
     Select the price columns that must not be stored as an f32 delta.
 
-    A role fails on either of two grounds. The f32 delta's resolution reaches half
-    a tick, so the stored value could land on a neighbouring grid point. Or the
-    price itself is off the declared tick grid — read-time snapping restores every
-    f32-delta value to the nearest grid point, so only values that truly are grid
-    multiples may be delta-encoded; off-grid prices (stale grids, split-adjusted
+    A role fails on any of three grounds. The price reaches the grid index bound
+    (:data:`_GRID_INDEX_LIMIT`), where the grid is finer than the price's own f64
+    spacing, so no snap can restore a delta's f32 noise. The f32 delta's resolution
+    reaches half a tick, so the stored value could land on a neighbouring grid point.
+    Or the price itself is off the declared tick grid — read-time snapping restores
+    every f32-delta value to the nearest grid point, so only values that truly are
+    grid multiples may be delta-encoded; off-grid prices (stale grids, split-adjusted
     data) are stored as absolute f64 and come back untouched.
 
     Without a tick grid there is nothing to measure against, and f32 deltas are the
@@ -825,6 +836,9 @@ def _failing_delta_roles(candle: OHLCV, minmove: int, pricescale: int) -> frozen
         if math.isnan(target):
             continue
         if math.isnan(base):
+            failed.add(role)
+            continue
+        if abs(target) * grid_scale >= _GRID_INDEX_LIMIT:
             failed.add(role)
             continue
         resolution = _f32_resolution(target - base)
@@ -2521,6 +2535,7 @@ class _V2OHLCVReader:
         "_snap_scale",
         "_snap_minmove",
         "_snap_pricescale",
+        "_snap_limit",
         "_header_size",
         "_record_size",
         "_columns",
@@ -2562,6 +2577,7 @@ class _V2OHLCVReader:
         self._snap_scale = 0.0
         self._snap_minmove = 1.0
         self._snap_pricescale = 1.0
+        self._snap_limit = 0.0
         self._header_size = 0
         self._record_size = 0
         self._columns: tuple[_Column, ...] = ()
@@ -2849,6 +2865,7 @@ class _V2OHLCVReader:
                 self._snap_scale = layout.pricescale / layout.minmove
                 self._snap_minmove = float(layout.minmove)
                 self._snap_pricescale = float(layout.pricescale)
+                self._snap_limit = _GRID_INDEX_LIMIT / self._snap_scale
             self._load_extra_csv()
             committed_end = layout.header_size + layout.record_count * layout.record_size
             self._mmap = mmap.mmap(
@@ -2999,10 +3016,12 @@ class _V2OHLCVReader:
         # continued files); their deltas were never grid-checked, but the snap
         # tolerance below caps any movement at the f32 encoding noise those
         # records already carry, so a snapped read is never worse than the
-        # gridless one. Values farther from the grid are left as decoded.
+        # gridless one. Values farther from the grid are left as decoded, and so is
+        # every price at or above the grid index bound (see _GRID_INDEX_LIMIT).
         snap_scale = self._snap_scale
         snap_minmove = self._snap_minmove
         snap_pricescale = self._snap_pricescale
+        snap_limit = self._snap_limit
 
         # The base price carries no delta noise, but it does carry whatever the FEED
         # sent, and a feed can answer the four prices one f64 ulp apart: TradingView
@@ -3014,7 +3033,7 @@ class _V2OHLCVReader:
         # snaps on the same rule as the others, at f64 dust only (no delta term):
         # a genuinely off-grid base, like split-adjusted data, sits orders of
         # magnitude outside this and never moves.
-        if snap_scale > 0.0 and not math.isnan(open_value):
+        if abs(open_value) < snap_limit:
             snapped = round(open_value * snap_scale) * snap_minmove / snap_pricescale
             if abs(snapped - open_value) <= abs(open_value) * _F64_SNAP_REL:
                 open_value = snapped
@@ -3027,7 +3046,7 @@ class _V2OHLCVReader:
                 high = math.nan
             else:
                 decoded = high_base + high
-                if snap_scale > 0.0:
+                if abs(decoded) < snap_limit:
                     snapped = round(decoded * snap_scale) * snap_minmove / snap_pricescale
                     if abs(snapped - decoded) <= abs(high) * _F32_SNAP_REL + abs(decoded) * _F64_SNAP_REL:
                         decoded = snapped
@@ -3041,7 +3060,7 @@ class _V2OHLCVReader:
                 low = math.nan
             else:
                 decoded = low_base + low
-                if snap_scale > 0.0:
+                if abs(decoded) < snap_limit:
                     snapped = round(decoded * snap_scale) * snap_minmove / snap_pricescale
                     if abs(snapped - decoded) <= abs(low) * _F32_SNAP_REL + abs(decoded) * _F64_SNAP_REL:
                         decoded = snapped
@@ -3055,7 +3074,7 @@ class _V2OHLCVReader:
                 close = math.nan
             else:
                 decoded = close_base + close
-                if snap_scale > 0.0:
+                if abs(decoded) < snap_limit:
                     snapped = round(decoded * snap_scale) * snap_minmove / snap_pricescale
                     if abs(snapped - decoded) <= abs(close) * _F32_SNAP_REL + abs(decoded) * _F64_SNAP_REL:
                         decoded = snapped
@@ -3103,8 +3122,9 @@ class _V2OHLCVReader:
         if math.isnan(value):
             return math.nan
         snap_scale = self._snap_scale
+        snap_limit = self._snap_limit
         if self._base_indices[role] < 0:
-            if snap_scale > 0.0:
+            if abs(value) < snap_limit:
                 snapped = round(value * snap_scale) * self._snap_minmove / self._snap_pricescale
                 if abs(snapped - value) <= abs(value) * _F64_SNAP_REL:
                     return snapped
@@ -3112,7 +3132,7 @@ class _V2OHLCVReader:
         if math.isnan(bid):
             return math.nan
         decoded = bid + value
-        if snap_scale > 0.0:
+        if abs(decoded) < snap_limit:
             snapped = round(decoded * snap_scale) * self._snap_minmove / self._snap_pricescale
             if abs(snapped - decoded) <= abs(value) * _F32_SNAP_REL + abs(decoded) * _F64_SNAP_REL:
                 return snapped

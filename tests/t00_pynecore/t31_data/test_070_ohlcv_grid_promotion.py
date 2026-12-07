@@ -76,6 +76,25 @@ def __test_grid_stamp_leaves_a_genuinely_off_grid_base_alone__(tmp_path: Path):
         assert reader.read(0).open == adjusted_open
 
 
+def __test_grid_finer_than_the_price_spacing_never_moves_it__(tmp_path: Path):
+    """A price whose f64 spacing exceeds the tick reads back as the feed's own double."""
+    # GLASSNODE:BTC_MARKETCAP on its 0.0001 tick: one f64 ulp there is 0.000244, so
+    # the double already is the nearest grid point; snapping it moved .5586 to .5583.
+    flat = 1917673027873.5586
+    candles = [
+        OHLCV(1_735_776_000_000, flat, flat, flat, flat, math.nan),
+        OHLCV(1_735_862_400_000, 1942612673779.0698, 1942612673901.4126,
+              1942612673650.0503, 1942612673779.0698, math.nan),
+    ]
+    path = tmp_path / "huge_values.ohlcv"
+    _write_candles(path, candles, minmove=1, pricescale=10_000)
+    with OHLCVReader(path) as reader:
+        for index, candle in enumerate(candles):
+            stored = reader.read(index)
+            assert (stored.open, stored.high, stored.low, stored.close) == (
+                candle.open, candle.high, candle.low, candle.close)
+
+
 def __test_set_tick_info_stamps_header_and_append_adopts_it__(tmp_path: Path):
     """A late grid declaration re-stamps the open file and survives grid-less reopens."""
     path = tmp_path / "late_grid.ohlcv"
