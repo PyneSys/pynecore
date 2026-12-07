@@ -794,7 +794,7 @@ def _series_window_extreme(source: float, length: int, is_max: bool, _bars: bool
     return kept
 
 
-# noinspection PyUnusedLocal,DuplicatedCode
+# noinspection DuplicatedCode
 @overload
 def highest(source: Series[float], length: int, _bars: bool = False, _tuple: bool = False, _check_eq: bool = False,
             _series_length: bool | None = False) -> PyneFloat:
@@ -1103,7 +1103,7 @@ def linreg(source: Series[float], length: int, offset: int, _series_length: bool
     return _linreg_fit(ys, length, offset, sum_x, denom)
 
 
-# noinspection PyUnusedLocal,DuplicatedCode
+# noinspection DuplicatedCode
 @overload
 def lowest(source: Series[float], length: int,
            _bars: bool = False, _tuple: bool = False, _check_eq: bool = False,
@@ -2677,65 +2677,58 @@ def supertrend(factor: float | int, atrPeriod: int) -> tuple[PyneFloat, PyneFloa
         raise _ArgumentNotPositiveError(function='ta.supertrend', parameter='atrPeriod',
                                         value=atrPeriod)
 
-    # Store persistent state
     prev_lower: Persistent[float] = na_float
     prev_upper: Persistent[float] = na_float
-    prev_close: Persistent[float] = na_float
-    prev_direction: Persistent[int] = na_int
     prev_supertrend: Persistent[float] = na_float
+    first_factor: Persistent[float] = na_float
+    called: Persistent[bool] = False
 
-    # Calculate base values
+    # TradingView keeps the factor of the FIRST call for the whole run: a series
+    # factor that changes later never reaches the bands. MEASURED on BINANCE:BTCUSDT 30
+    # (33868 bars): a factor switching 1.75 -> 4.5 at bar 100 gives bands of 1.75 on
+    # every bar, 4.5 -> 1.75 gives 4.5, one alternating 1.5 / 3.0 by candle colour gives
+    # 1.5, a first call at bar 50 with 2.0 (3.0 from bar 60) gives 2.0, and a na first
+    # factor never turns into the later 2.0.
+    first_call = not called
+    if first_call:
+        first_factor = factor
+        called = True
+    factor = first_factor
+
+    # The Pine reference formula, with the na bands of the warmup read as 0 (``nz``),
+    # the previous close of the previous BAR (also on a call that skipped bars), and the
+    # direction forced to 1 on the first call and while ``bar_index < atrPeriod``.
+    # MEASURED on CAPITALCOM:EURUSD 60 (400 bars, ``calc_bars_count``): first calls at
+    # bars 0, 3, 5 and 50 with period 10, and at bar 2 with periods 5 and 14, match on
+    # every bar, warmup included (the late call alternates 0.0 / na while its own ATR
+    # is na). The published formula forces the direction while ``na(atr[1])``, which
+    # agrees for a call from bar 0 on but not for a later first call: its ATR runs per
+    # call, while TradingView stops forcing at ``bar_index == atrPeriod`` regardless.
     src = hl2
     atr_val = atr(atrPeriod)
-
-    # This is a strange bug in Pine Script, but we need to replicate it
-    if bar_index == 0:
-        return 0.0, 1
-
-    if not (src == src) or not (atr_val == atr_val):
-        return na_float, prev_direction if prev_direction == prev_direction else 1
-
-    # Calculate bands
     upper = src + factor * atr_val
     lower = src - factor * atr_val
+    prev_close = _last_close
+    prev_lower_nz = prev_lower if prev_lower == prev_lower else 0.0
+    prev_upper_nz = prev_upper if prev_upper == prev_upper else 0.0
 
-    # First value initialization
-    if not (prev_direction == prev_direction):
+    if not (lower > prev_lower_nz or prev_close < prev_lower_nz):
+        lower = prev_lower_nz
+    if not (upper < prev_upper_nz or prev_close > prev_upper_nz):
+        upper = prev_upper_nz
+
+    if first_call or bar_index < atrPeriod:
         direction = 1
-        supertrend = upper
-        prev_direction = direction
-        prev_supertrend = supertrend
-        prev_lower = lower
-        prev_upper = upper
-        prev_close = close
-        return supertrend, direction
-
-    # Adjust bands based on previous values
-    if lower > prev_lower or prev_close < prev_lower:
-        curr_lower = lower
+    elif prev_supertrend == prev_upper_nz:
+        direction = -1 if close > upper else 1
     else:
-        curr_lower = prev_lower
+        direction = 1 if close < lower else -1
 
-    if upper < prev_upper or prev_close > prev_upper:
-        curr_upper = upper
-    else:
-        curr_upper = prev_upper
+    supertrend = lower if direction == -1 else upper
 
-    # Calculate direction
-    if prev_supertrend == prev_upper:
-        direction = -1 if close > curr_upper else 1
-    else:
-        direction = 1 if close < curr_lower else -1
-
-    # Calculate supertrend value
-    supertrend = curr_upper if direction == 1 else curr_lower
-
-    # Store values for next iteration
-    prev_direction = direction
+    prev_lower = lower
+    prev_upper = upper
     prev_supertrend = supertrend
-    prev_lower = curr_lower
-    prev_upper = curr_upper
-    prev_close = close
 
     return supertrend, direction
 
