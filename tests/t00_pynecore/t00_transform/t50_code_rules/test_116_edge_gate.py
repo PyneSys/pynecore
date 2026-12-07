@@ -121,32 +121,42 @@ def __test_only_an_edge_module_is_gated__():
 
 
 @pytest.mark.parametrize("snippet,reason,code,words", [
-    ('try:\n    x = 1\nexcept TypeError:\n    x = 2\n', 'edge-syntax', 'E0001', '`try`'),
+    pytest.param('try:\n    x = 1\nexcept TypeError:\n    x = 2\n', 'edge-syntax', 'E0001', '`try`',
+                 id='try_statement'),
     # Not at the start of the snippet: a string opening with ``with`` reads as SQL to the IDE
-    ('x = 1\nwith open("f") as h:\n    pass\n', 'edge-syntax', 'E0001', '`with`'),
-    ('match close:\n    case 1:\n        pass\n', 'edge-syntax', 'E0001', '`match`'),
-    ('def f():\n    global g\n', 'edge-syntax', 'E0001', '`global`'),
-    ('del close\n', 'edge-syntax', 'E0001', '`del`'),
-    ('assert close > 0, str.tostring(close)\n', 'edge-assert', 'E0004', '`assert` message'),
-    ('x = {1: 2}\n', 'edge-syntax', 'E0001', 'dict literal'),
-    ('x = {1, 2}\n', 'edge-syntax', 'E0001', 'set literal'),
-    ('x = [i for i in (1, 2)]\n', 'edge-syntax', 'E0001', 'comprehension'),
-    ('x = f"{close}"\n', 'edge-syntax', 'E0001', 'f-string'),
-    ('x = (y := 1)\n', 'edge-syntax', 'E0001', '`:=`'),
-    ('x = close[1:2]\n', 'edge-syntax', 'E0001', 'slice'),
-    ('x = 1 | 2\n', 'edge-syntax', 'E0001', '`|`'),
-    ('x = 1 << 2\n', 'edge-syntax', 'E0001', '`<<`'),
-    ('x = close is None\n', 'edge-syntax', 'E0001', '`is`'),
-    ('def f(*a):\n    pass\n', 'edge-syntax', 'E0001', '`*args`'),
-    ('def f(a, *, b):\n    pass\n', 'edge-syntax', 'E0001', 'keyword-only'),
-    ('x = lambda: 1\n', 'edge-lambda', 'E0003', '`lambda`'),
-    ('x = [1, 2]\n', 'edge-syntax', 'E0001', 'list literal'),
-    ('import os\n', 'edge-import', 'E0006', '`os`'),
-    ('from typing import List\n', 'edge-import', 'E0006', '`typing.List`'),
-    ('from . import sibling\n', 'edge-import', 'E0006', 'relative'),
-    ('def f():\n    pass\nf.attr = 1\n', 'edge-attr-store', 'E0010', '`f`'),
-    ('x = print\nx(1)\n', 'edge-call', 'E0009', '`x`'),
-    ('exec("1")\n', 'edge-call', 'E0009', '`exec`'),
+    pytest.param('x = 1\nwith open("f") as h:\n    pass\n', 'edge-syntax', 'E0001', '`with`',
+                 id='with_statement'),
+    pytest.param('match close:\n    case 1:\n        pass\n', 'edge-syntax', 'E0001', '`match`',
+                 id='match_statement'),
+    pytest.param('def f():\n    global g\n', 'edge-syntax', 'E0001', '`global`',
+                 id='global_statement'),
+    pytest.param('del close\n', 'edge-syntax', 'E0001', '`del`', id='del_statement'),
+    pytest.param('assert close > 0, str.tostring(close)\n', 'edge-assert', 'E0004',
+                 '`assert` message', id='assert_with_computed_message'),
+    pytest.param('x = {1: 2}\n', 'edge-syntax', 'E0001', 'dict literal', id='dict_literal'),
+    pytest.param('x = {1, 2}\n', 'edge-syntax', 'E0001', 'set literal', id='set_literal'),
+    pytest.param('x = [i for i in (1, 2)]\n', 'edge-syntax', 'E0001', 'comprehension',
+                 id='comprehension'),
+    pytest.param('x = f"{close}"\n', 'edge-syntax', 'E0001', 'f-string', id='f_string'),
+    pytest.param('x = (y := 1)\n', 'edge-syntax', 'E0001', '`:=`', id='walrus_operator'),
+    pytest.param('x = close[1:2]\n', 'edge-syntax', 'E0001', 'slice', id='slice'),
+    pytest.param('x = 1 | 2\n', 'edge-syntax', 'E0001', '`|`', id='bitwise_or'),
+    pytest.param('x = 1 << 2\n', 'edge-syntax', 'E0001', '`<<`', id='left_shift'),
+    pytest.param('x = close is None\n', 'edge-syntax', 'E0001', '`is`', id='is_comparison'),
+    pytest.param('def f(*a):\n    pass\n', 'edge-syntax', 'E0001', '`*args`', id='star_args'),
+    pytest.param('def f(a, *, b):\n    pass\n', 'edge-syntax', 'E0001', 'keyword-only',
+                 id='keyword_only_parameter'),
+    pytest.param('x = lambda: 1\n', 'edge-lambda', 'E0003', '`lambda`', id='lambda'),
+    pytest.param('x = [1, 2]\n', 'edge-syntax', 'E0001', 'list literal', id='list_literal'),
+    pytest.param('import os\n', 'edge-import', 'E0006', '`os`', id='os_import'),
+    pytest.param('from typing import List\n', 'edge-import', 'E0006', '`typing.List`',
+                 id='typing_import'),
+    pytest.param('from . import sibling\n', 'edge-import', 'E0006', 'relative',
+                 id='relative_import'),
+    pytest.param('def f():\n    pass\nf.attr = 1\n', 'edge-attr-store', 'E0010', '`f`',
+                 id='function_attribute_store'),
+    pytest.param('x = print\nx(1)\n', 'edge-call', 'E0009', '`x`', id='call_through_an_alias'),
+    pytest.param('exec("1")\n', 'edge-call', 'E0009', '`exec`', id='exec_call'),
 ])
 def __test_a_construct_outside_the_profile_is_reported__(snippet: str, reason: str, code: str,
                                                          words: str):
@@ -166,22 +176,35 @@ def __test_one_construct_is_one_finding__():
 
 
 @pytest.mark.parametrize("snippet", [
-    'x = close + 1\ny = x // 2\nz = -x ** 2\nw = not (x > 1 and y < 2 or z == 3)\n',
-    'x = (1, 2)\na, b = x\n',
-    'import lib.TradingView.ta.v8\nfrom lib.mine import helper\n',
-    '@script.indicator("x")\ndef main():\n    pass\n',
-    '@lib.script.strategy("x")\ndef main():\n    pass\n',
-    '@udt\nclass Point:\n    """Two floats"""\n    x: float\n    y: float = 0.0\n',
-    '@udt\nclass Bag:\n    items: list = field(default_factory=lambda: array.new_float(0))\n',
-    '@method\ndef area(self: Bag) -> float:\n    return 1.0\n',
-    '@overload\ndef f(x: int) -> int:\n    return x\n@overload\ndef f(x: float) -> float:\n    return x\n',
-    'def f(a, b=1):\n    return a + b\nx = f(1)\ny = len("ab") + abs(-1) + max(1, 2) + int(1.5)\n',
-    '__all__ = ["f"]\nfrom typing import Protocol, Any\n'
-    'class _ProtocolF(Protocol):\n    def __call__(self, x: int) -> Any: ...\n',
-    'for i in range(3):\n    pass\nwhile close > 1:\n    break\n',
-    'x = 1 if close > 1 else 2\nx += 1\n',
-    'assert close > 0\nassert close > 1, "positive"\n',
-    'x = 1 in (1, 2)\ny = 3 not in (1, 2)\n',
+    pytest.param('x = close + 1\ny = x // 2\nz = -x ** 2\nw = not (x > 1 and y < 2 or z == 3)\n',
+                 id='operators'),
+    pytest.param('x = (1, 2)\na, b = x\n', id='tuple_unpack'),
+    pytest.param('import lib.TradingView.ta.v8\nfrom lib.mine import helper\n',
+                 id='library_imports'),
+    pytest.param('@script.indicator("x")\ndef main():\n    pass\n', id='indicator_decorator'),
+    pytest.param('@lib.script.strategy("x")\ndef main():\n    pass\n',
+                 id='qualified_strategy_decorator'),
+    pytest.param('@udt\nclass Point:\n    """Two floats"""\n    x: float\n    y: float = 0.0\n',
+                 id='udt_with_docstring_and_default'),
+    pytest.param('@udt\nclass Bag:\n'
+                 '    items: list = field(default_factory=lambda: array.new_float(0))\n',
+                 id='udt_field_factory'),
+    pytest.param('@method\ndef area(self: Bag) -> float:\n    return 1.0\n', id='method_decorator'),
+    pytest.param('@overload\ndef f(x: int) -> int:\n    return x\n@overload\n'
+                 'def f(x: float) -> float:\n    return x\n', id='overload_group'),
+    pytest.param('def f(a, b=1):\n    return a + b\nx = f(1)\n'
+                 'y = len("ab") + abs(-1) + max(1, 2) + int(1.5)\n',
+                 id='default_parameter_and_builtin_calls'),
+    pytest.param('__all__ = ["f"]\nfrom typing import Protocol, Any\n'
+                 'class _ProtocolF(Protocol):\n    def __call__(self, x: int) -> Any: ...\n',
+                 id='protocol_shim'),
+    pytest.param('for i in range(3):\n    pass\nwhile close > 1:\n    break\n',
+                 id='for_and_while_loops'),
+    pytest.param('x = 1 if close > 1 else 2\nx += 1\n',
+                 id='conditional_expression_and_augmented_assignment'),
+    pytest.param('assert close > 0\nassert close > 1, "positive"\n',
+                 id='assert_with_literal_message'),
+    pytest.param('x = 1 in (1, 2)\ny = 3 not in (1, 2)\n', id='membership_tests'),
 ])
 def __test_pine_is_let_through__(snippet: str):
     """Constructs Pine can be written with pass the structural gate without a finding."""
@@ -190,23 +213,30 @@ def __test_pine_is_let_through__(snippet: str):
 
 
 @pytest.mark.parametrize("snippet,found", [
-    ('x = "\\N{DEGREE SIGN}"\n', [(0, 5, '\\N{DEGREE SIGN}')]),
+    pytest.param('x = "\\N{DEGREE SIGN}"\n', [(0, 5, '\\N{DEGREE SIGN}')], id='plain_string'),
     # An escaped backslash, then the escape
-    ('x = "\\\\\\N{DEGREE SIGN}"\n', [(0, 7, '\\N{DEGREE SIGN}')]),
+    pytest.param('x = "\\\\\\N{DEGREE SIGN}"\n', [(0, 7, '\\N{DEGREE SIGN}')],
+                 id='after_an_escaped_backslash'),
     # An escaped quote does not end the literal
-    ('x = "\\"\\N{BULLET}"\n', [(0, 7, '\\N{BULLET}')]),
+    pytest.param('x = "\\"\\N{BULLET}"\n', [(0, 7, '\\N{BULLET}')], id='after_an_escaped_quote'),
     # Implicit concatenation over lines and a comment: every part is read
-    ('x = ("a"  # "\\N{BULLET}"\n     "b\\N{DEGREE SIGN}" \'\\N{BULLET}\')\n',
-     [(1, 7, '\\N{DEGREE SIGN}'), (1, 25, '\\N{BULLET}')]),
+    pytest.param('x = ("a"  # "\\N{BULLET}"\n     "b\\N{DEGREE SIGN}" \'\\N{BULLET}\')\n',
+                 [(1, 7, '\\N{DEGREE SIGN}'), (1, 25, '\\N{BULLET}')],
+                 id='implicit_concatenation_over_lines'),
     # A raw part has no escapes, the part after it has
-    ('x = r"\\N{x}" "\\N{BULLET}"\n', [(0, 14, '\\N{BULLET}')]),
-    ("x = u'''a\n\\N{BULLET}'''\n", [(1, 0, '\\N{BULLET}')]),
+    pytest.param('x = r"\\N{x}" "\\N{BULLET}"\n', [(0, 14, '\\N{BULLET}')], id='after_a_raw_part'),
+    pytest.param("x = u'''a\n\\N{BULLET}'''\n", [(1, 0, '\\N{BULLET}')],
+                 id='triple_quoted_second_line'),
     # The column is a byte offset, as the tree's are
-    ('x = "\u00e9" + "\\N{BULLET}"\n', [(0, 12, '\\N{BULLET}')]),
-    ('def f():\n    """deg \\N{DEGREE SIGN}"""\n    return 1\n', [(1, 11, '\\N{DEGREE SIGN}')]),
-    ('@udt\nclass C:\n    """\\N{BULLET}"""\n    x: int\n', [(2, 7, '\\N{BULLET}')]),
-    ('__all__ = ["\\N{BULLET}"]\n', [(0, 12, '\\N{BULLET}')]),
-    ('assert close > 0, "\\N{BULLET}"\n', [(0, 19, '\\N{BULLET}')]),
+    pytest.param('x = "\u00e9" + "\\N{BULLET}"\n', [(0, 12, '\\N{BULLET}')],
+                 id='after_a_non_ascii_character'),
+    pytest.param('def f():\n    """deg \\N{DEGREE SIGN}"""\n    return 1\n',
+                 [(1, 11, '\\N{DEGREE SIGN}')], id='function_docstring'),
+    pytest.param('@udt\nclass C:\n    """\\N{BULLET}"""\n    x: int\n', [(2, 7, '\\N{BULLET}')],
+                 id='udt_docstring'),
+    pytest.param('__all__ = ["\\N{BULLET}"]\n', [(0, 12, '\\N{BULLET}')], id='all_entry'),
+    pytest.param('assert close > 0, "\\N{BULLET}"\n', [(0, 19, '\\N{BULLET}')],
+                 id='assert_message'),
 ])
 def __test_a_named_unicode_escape_is_reported_where_it_is_written__(
         snippet: str, found: list[tuple[int, int, str]]):
@@ -228,13 +258,13 @@ def __test_a_named_unicode_escape_is_reported_where_it_is_written__(
 
 
 @pytest.mark.parametrize("snippet", [
-    'x = "\u00b0"\n',
-    'x = "\\u00b0" + "\\U000000b0" + "\\xb0" + "\\260"\n',
-    'x = r"\\N{DEGREE SIGN}"\n',
-    'x = R"""\\N{x}"""\n',
-    'x = "\\\\N{DEGREE SIGN}"\n',
-    'x = "N{DEGREE SIGN}" + "\\n"\n',
-    '# "\\N{DEGREE SIGN}"\nx = 1\n',
+    pytest.param('x = "\u00b0"\n', id='literal_character'),
+    pytest.param('x = "\\u00b0" + "\\U000000b0" + "\\xb0" + "\\260"\n', id='other_escapes'),
+    pytest.param('x = r"\\N{DEGREE SIGN}"\n', id='raw_string'),
+    pytest.param('x = R"""\\N{x}"""\n', id='raw_triple_quoted_string'),
+    pytest.param('x = "\\\\N{DEGREE SIGN}"\n', id='escaped_backslash'),
+    pytest.param('x = "N{DEGREE SIGN}" + "\\n"\n', id='no_backslash'),
+    pytest.param('# "\\N{DEGREE SIGN}"\nx = 1\n', id='comment'),
 ])
 def __test_a_character_written_any_other_way_is_let_through__(snippet: str):
     """A character written literally or with any other escape than ``\\N{...}`` passes."""
@@ -260,8 +290,9 @@ def __test_a_class_is_a_field_list__():
 
 
 @pytest.mark.parametrize('snippet', [
-    'def f():\n    return (1, 2, 3)\na, b = f()[:2]\n',
-    'def f(x):\n    return (x, x, x)\ndef main():\n    a, b = f(1)[:2]\n    return a + b\n',
+    pytest.param('def f():\n    return (1, 2, 3)\na, b = f()[:2]\n', id='module_level'),
+    pytest.param('def f(x):\n    return (x, x, x)\ndef main():\n    a, b = f(1)[:2]\n'
+                 '    return a + b\n', id='inside_a_function'),
 ])
 def __test_a_prefix_unpack_is_the_one_slice__(snippet: str):
     """``a, b = f(...)[:2]``: Pine's ``[a, b] = f()`` over a longer tuple"""
@@ -270,13 +301,14 @@ def __test_a_prefix_unpack_is_the_one_slice__(snippet: str):
 
 @pytest.mark.parametrize('snippet', [
     # The bound is the number of targets, a constant, with nothing before it
-    'def f():\n    return (1, 2, 3)\na, b = f()[:3]\n',
-    'def f():\n    return (1, 2, 3)\na, b = f()[1:3]\n',
-    'def f():\n    return (1, 2, 3)\na, b = f()[:2:1]\n',
-    'def f():\n    return (1, 2, 3)\nn = 2\na, b = f()[:n]\n',
+    pytest.param('def f():\n    return (1, 2, 3)\na, b = f()[:3]\n',
+                 id='bound_above_the_target_count'),
+    pytest.param('def f():\n    return (1, 2, 3)\na, b = f()[1:3]\n', id='nonzero_start'),
+    pytest.param('def f():\n    return (1, 2, 3)\na, b = f()[:2:1]\n', id='explicit_step'),
+    pytest.param('def f():\n    return (1, 2, 3)\nn = 2\na, b = f()[:n]\n', id='variable_bound'),
     # The value is a call, and the targets are plain
-    't = (1, 2, 3)\na, b = t[:2]\n',
-    'def f():\n    return (1, 2, 3)\nt = f()[:2]\n',
+    pytest.param('t = (1, 2, 3)\na, b = t[:2]\n', id='value_not_a_call'),
+    pytest.param('def f():\n    return (1, 2, 3)\nt = f()[:2]\n', id='plain_target'),
 ])
 def __test_any_other_slice_is_reported__(snippet: str):
     """Every slice except the constant prefix unpack of a call result is reported."""
@@ -289,10 +321,12 @@ ENUM_HEAD = HEAD + 'from enum import StrEnum as Enum\n'
 
 
 @pytest.mark.parametrize('snippet', [
-    "class Speed(Enum):\n    fast = 'Fast'\n    slow = 'Slow'\n",
-    'class Speed(Enum):\n    """How fast"""\n    fast = \'Fast\'\n',
-    'class Speed(Enum):\n    pass\n',
-    "class Speed(Enum):\n    fast = 'Fast'\nx = Speed.fast\ny = x == Speed.fast\n",
+    pytest.param("class Speed(Enum):\n    fast = 'Fast'\n    slow = 'Slow'\n", id='two_members'),
+    pytest.param('class Speed(Enum):\n    """How fast"""\n    fast = \'Fast\'\n',
+                 id='docstring_and_member'),
+    pytest.param('class Speed(Enum):\n    pass\n', id='empty_body'),
+    pytest.param("class Speed(Enum):\n    fast = 'Fast'\nx = Speed.fast\ny = x == Speed.fast\n",
+                 id='member_read_and_compared'),
 ])
 def __test_a_pine_enum_is_let_through__(snippet: str):
     """Pine's ``enum``: a string enum base over ``member = 'title'`` assignments"""
@@ -301,12 +335,17 @@ def __test_a_pine_enum_is_let_through__(snippet: str):
 
 
 @pytest.mark.parametrize('snippet, fragment', [
-    ('class Speed(Enum):\n    fast = 1\n', 'An enum body'),
-    ("class Speed(Enum):\n    fast: str = 'Fast'\n", 'An enum body'),
-    ("class Speed(Enum):\n    fast = slow = 'Fast'\n", 'An enum body'),
-    ('class Speed(Enum):\n    def m(self):\n        return 1\n', 'An enum body'),
-    ("@udt\nclass Speed(Enum):\n    fast = 'Fast'\n", 'An enum takes no decorator'),
-    ("class Speed(Enum, metaclass=type):\n    fast = 'Fast'\n", 'An enum takes no decorator'),
+    pytest.param('class Speed(Enum):\n    fast = 1\n', 'An enum body', id='non_string_value'),
+    pytest.param("class Speed(Enum):\n    fast: str = 'Fast'\n", 'An enum body',
+                 id='annotated_member'),
+    pytest.param("class Speed(Enum):\n    fast = slow = 'Fast'\n", 'An enum body',
+                 id='chained_assignment'),
+    pytest.param('class Speed(Enum):\n    def m(self):\n        return 1\n', 'An enum body',
+                 id='method'),
+    pytest.param("@udt\nclass Speed(Enum):\n    fast = 'Fast'\n", 'An enum takes no decorator',
+                 id='decorator'),
+    pytest.param("class Speed(Enum, metaclass=type):\n    fast = 'Fast'\n",
+                 'An enum takes no decorator', id='metaclass_keyword'),
 ])
 def __test_an_enum_declares_its_members_only__(snippet: str, fragment: str):
     """An enum body holds only ``member = 'title'`` lines and takes no decorator or keyword."""
@@ -354,48 +393,63 @@ def __test_the_builtin_named_lib_names_are_every_collision__():
 
 
 @pytest.mark.parametrize("snippet,name", [
-    ('x = open[1]\n', 'open'),
-    ('def main():\n    return open + 1\n', 'open'),
-    ('def main():\n    open("prices.csv")\n', 'open'),
-    ('def main():\n    return input.int(14)\n', 'input'),
-    ('def main():\n    return input(1.0)\n', 'input'),
+    pytest.param('x = open[1]\n', 'open', id='module_level_subscript'),
+    pytest.param('def main():\n    return open + 1\n', 'open', id='function_arithmetic'),
+    pytest.param('def main():\n    open("prices.csv")\n', 'open', id='function_call'),
+    pytest.param('def main():\n    return input.int(14)\n', 'input', id='input_namespace_call'),
+    pytest.param('def main():\n    return input(1.0)\n', 'input', id='input_called'),
     # Only a pynecore.lib import is lifted out of its function
-    ('def main():\n    return open\ndef helper():\n    from lib.Example.v1 import open\n'
-     '    return open\n', 'open'),
+    pytest.param('def main():\n    return open\ndef helper():\n'
+                 '    from lib.Example.v1 import open\n'
+                 '    return open\n', 'open', id='import_from_another_library'),
     # ... and only a 'from' import standing directly in the function body
-    ('def main():\n    return open\ndef helper():\n    import pynecore.lib as open\n'
-     '    return open\n', 'open'),
-    ('def main():\n    return input\ndef helper():\n    import pynecore.lib.input\n'
-     '    return 1\n', 'input'),
-    ('def main():\n    return open\ndef helper(c: bool):\n    if c:\n'
-     '        from pynecore.lib import open\n    return 1.0\n', 'open'),
-    ('def main():\n    return open\ndef helper(open):\n    return open\n', 'open'),
+    pytest.param('def main():\n    return open\ndef helper():\n    import pynecore.lib as open\n'
+                 '    return open\n', 'open', id='module_imported_as_the_name'),
+    pytest.param('def main():\n    return input\ndef helper():\n    import pynecore.lib.input\n'
+                 '    return 1\n', 'input', id='submodule_import'),
+    pytest.param('def main():\n    return open\ndef helper(c: bool):\n    if c:\n'
+                 '        from pynecore.lib import open\n    return 1.0\n', 'open',
+                 id='import_nested_in_an_if'),
+    pytest.param('def main():\n    return open\ndef helper(open):\n    return open\n', 'open',
+                 id='parameter_of_another_function'),
     # An annotation without a value declares the name and binds nothing
-    ('open: float\ndef main():\n    return open\n', 'open'),
-    ('open: float\nx = open\n', 'open'),
+    pytest.param('open: float\ndef main():\n    return open\n', 'open',
+                 id='annotation_read_in_a_function'),
+    pytest.param('open: float\nx = open\n', 'open', id='annotation_read_at_module_level'),
     # The module is initialized top to bottom: a read that runs meanwhile sees
     # only the bindings made ahead of it, its own assignment's not yet
-    ('open: float = open\ndef main():\n    return open + 1.0\n', 'open'),
-    ('open = open\n', 'open'),
-    ('x = open\nopen = 1.0\n', 'open'),
-    ('x = open\ndef open():\n    return 1.0\n', 'open'),
-    ('for open in open:\n    x = 1.0\n', 'open'),
-    ('while close > 0:\n    x = open\n    open = 1.0\n', 'open'),
-    ('def price(a: float = open):\n    return a\nopen = 1.0\n', 'open'),
-    ('@udt\nclass Bar:\n    mid: float = open\nopen = 1.0\n', 'open'),
-    ('def main():\n    from pynecore.lib import open as price\n    return price + open\n', 'open'),
+    pytest.param('open: float = open\ndef main():\n    return open + 1.0\n', 'open',
+                 id='annotated_initializer_reads_itself'),
+    pytest.param('open = open\n', 'open', id='self_assignment'),
+    pytest.param('x = open\nopen = 1.0\n', 'open', id='read_before_assignment'),
+    pytest.param('x = open\ndef open():\n    return 1.0\n', 'open', id='read_before_def'),
+    pytest.param('for open in open:\n    x = 1.0\n', 'open', id='for_iterates_over_its_target'),
+    pytest.param('while close > 0:\n    x = open\n    open = 1.0\n', 'open',
+                 id='loop_read_before_assignment'),
+    pytest.param('def price(a: float = open):\n    return a\nopen = 1.0\n', 'open',
+                 id='default_read_before_assignment'),
+    pytest.param('@udt\nclass Bar:\n    mid: float = open\nopen = 1.0\n', 'open',
+                 id='udt_field_read_before_assignment'),
+    pytest.param('def main():\n    from pynecore.lib import open as price\n'
+                 '    return price + open\n', 'open', id='import_bound_under_an_alias'),
     # A default runs in the enclosing scope, before the parameter exists
-    ('def main(open: float = open):\n    return open\n', 'open'),
-    ('def main():\n    def price(open: float = open):\n        return open\n    return price()\n',
-     'open'),
-    ('@udt\nclass Bag:\n    first: float = field(default_factory=lambda: open)\n', 'open'),
+    pytest.param('def main(open: float = open):\n    return open\n', 'open',
+                 id='parameter_default'),
+    pytest.param('def main():\n    def price(open: float = open):\n        return open\n'
+                 '    return price()\n', 'open', id='nested_parameter_default'),
+    pytest.param('@udt\nclass Bag:\n    first: float = field(default_factory=lambda: open)\n',
+                 'open', id='field_factory_lambda'),
     # A class body reads its own field only once the field is assigned: ahead
     # of it, Python looks the name up in the module and the builtins
-    ('@udt\nclass Bar:\n    open: float = open\n', 'open'),
-    ('@udt\nclass Bar:\n    input: int = input.int(14)\n', 'input'),
-    ('@udt\nclass Bar:\n    open: float\n    mid: float = open\n', 'open'),
-    ('def main():\n    open = 1.0\n    @udt\n    class Bar:\n        open: float = open\n'
-     '    return Bar()\n', 'open'),
+    pytest.param('@udt\nclass Bar:\n    open: float = open\n', 'open',
+                 id='udt_field_initializer_reads_itself'),
+    pytest.param('@udt\nclass Bar:\n    input: int = input.int(14)\n', 'input',
+                 id='udt_input_field'),
+    pytest.param('@udt\nclass Bar:\n    open: float\n    mid: float = open\n', 'open',
+                 id='udt_field_declared_without_value'),
+    pytest.param('def main():\n    open = 1.0\n    @udt\n    class Bar:\n'
+                 '        open: float = open\n'
+                 '    return Bar()\n', 'open', id='nested_udt_skips_the_function_local'),
 ])
 def __test_a_lib_name_left_to_the_builtin_is_reported__(snippet: str, name: str):
     """A lib name read while Python's builtin still answers for it is reported once."""
@@ -407,27 +461,40 @@ def __test_a_lib_name_left_to_the_builtin_is_reported__(snippet: str, name: str)
 
 
 @pytest.mark.parametrize("snippet", [
-    'from pynecore.lib import open, input\nx = open[1] + input.int(14)\n',
-    'def main(open: float = 1.0):\n    return open\n',
-    'def main():\n    open = 1.0\n    return open\n',
-    'def main():\n    open = 1.0\n    def price():\n        return open\n    return price()\n',
-    'def main():\n    from pynecore.lib import open\n    return open\n',
-    'def main():\n    return open\ndef helper():\n    from pynecore.lib import open\n    return open\n',
-    'def main():\n    for open in (1.0, 2.0):\n        x = open\n',
-    'def main():\n    import pynecore.lib as open\n    return open\n',
-    'open = 1.0\ndef main():\n    return open\n',
-    'open: float = 1.0\ndef main():\n    return open\n',
-    'open = 1.0\nx = open\n',
-    'open: float\nopen = 1.0\nx = open\n',
-    'if close > 0:\n    open = 1.0\n    x = open\n',
-    'for open in (1.0, 2.0):\n    x = open\n',
-    'def open():\n    return 1.0\nx = open\n',
+    pytest.param('from pynecore.lib import open, input\nx = open[1] + input.int(14)\n',
+                 id='imported_from_lib'),
+    pytest.param('def main(open: float = 1.0):\n    return open\n', id='parameter'),
+    pytest.param('def main():\n    open = 1.0\n    return open\n', id='function_local'),
+    pytest.param('def main():\n    open = 1.0\n    def price():\n        return open\n'
+                 '    return price()\n', id='enclosing_function_local'),
+    pytest.param('def main():\n    from pynecore.lib import open\n    return open\n',
+                 id='import_in_the_function'),
+    pytest.param('def main():\n    return open\ndef helper():\n'
+                 '    from pynecore.lib import open\n    return open\n',
+                 id='lib_import_in_another_function'),
+    pytest.param('def main():\n    for open in (1.0, 2.0):\n        x = open\n',
+                 id='for_target_in_a_function'),
+    pytest.param('def main():\n    import pynecore.lib as open\n    return open\n',
+                 id='module_imported_as_the_name'),
+    pytest.param('open = 1.0\ndef main():\n    return open\n',
+                 id='module_assignment_read_in_a_function'),
+    pytest.param('open: float = 1.0\ndef main():\n    return open\n',
+                 id='module_annotated_assignment'),
+    pytest.param('open = 1.0\nx = open\n', id='module_assignment_read_after'),
+    pytest.param('open: float\nopen = 1.0\nx = open\n', id='annotation_then_assignment'),
+    pytest.param('if close > 0:\n    open = 1.0\n    x = open\n', id='assignment_inside_an_if'),
+    pytest.param('for open in (1.0, 2.0):\n    x = open\n', id='module_for_target'),
+    pytest.param('def open():\n    return 1.0\nx = open\n', id='module_def'),
     # A function body is taken to run once the module is initialized
-    'def main():\n    return open\nopen = 1.0\n',
-    'open = 1.0\n@udt\nclass Bar:\n    open: float = open\n',
-    '@udt\nclass Bar:\n    open: float = 0.0\n    mid: float = open\n',
-    'def main():\n    open = 1.0\n    @udt\n    class Bar:\n        mid: float = open\n'
-    '    return Bar()\n',
+    pytest.param('def main():\n    return open\nopen = 1.0\n',
+                 id='function_reads_a_later_module_binding'),
+    pytest.param('open = 1.0\n@udt\nclass Bar:\n    open: float = open\n',
+                 id='udt_field_after_the_module_binding'),
+    pytest.param('@udt\nclass Bar:\n    open: float = 0.0\n    mid: float = open\n',
+                 id='udt_field_after_its_own_field'),
+    pytest.param('def main():\n    open = 1.0\n    @udt\n    class Bar:\n'
+                 '        mid: float = open\n'
+                 '    return Bar()\n', id='nested_udt_reads_the_function_local'),
 ])
 def __test_a_bound_lib_name_is_let_through__(snippet: str):
     """A builtin-named lib name read after a binding in effect at the read passes."""
@@ -787,10 +854,10 @@ def __test_a_builtin_named_read_is_one_finding_through_the_hook__(tmp_path, monk
 
 @pytest.mark.parametrize("declaration,text", [
     # ``open: float`` types the name, yet the read is still Python's builtin
-    ('open: float', 'a = open + 1.0'),
+    pytest.param('open: float', 'a = open + 1.0', id='annotation_only'),
     # The initializer reads the builtin before its assignment binds the name
-    ('open: float = open', 'open: float = open'),
-    ('x = open\nopen = 1.0', 'x = open'),
+    pytest.param('open: float = open', 'open: float = open', id='initializer_reads_itself'),
+    pytest.param('x = open\nopen = 1.0', 'x = open', id='read_before_assignment'),
 ])
 def __test_strict_rejects_a_builtin_read_ahead_of_the_module_binding__(
         tmp_path, monkeypatch, declaration: str, text: str):

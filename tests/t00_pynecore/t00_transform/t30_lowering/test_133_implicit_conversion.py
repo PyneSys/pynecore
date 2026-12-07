@@ -59,26 +59,39 @@ def __test_helper_widen(body: str, prelude: str = __test_helper_PRELUDE
 
 @pytest.mark.parametrize("body,expected", [
     # array.from: an int next to a float goes in as a float; an all-int array stays int
-    ('a = lib.array.from_items(1, 2.0)', 'a = lib.array.from_items(1.0, 2.0)'),
-    ('a = lib.array.from_items(1, 2)', 'a = lib.array.from_items(1, 2)'),
+    pytest.param('a = lib.array.from_items(1, 2.0)', 'a = lib.array.from_items(1.0, 2.0)',
+                 id='mixed_from_items'),
+    pytest.param('a = lib.array.from_items(1, 2)', 'a = lib.array.from_items(1, 2)',
+                 id='all_int_from_items'),
     # one element put into a float container: a literal becomes a float literal, any
     # other int value is cast
-    ('a: list[float] = lib.array.new_float(0)\nlib.array.push(a, 2)', 'lib.array.push(a, 2.0)'),
-    ('a: list[float] = lib.array.new_float(0)\nn = lib.bar_index\nlib.array.set(a, 0, n)',
-     'lib.array.set(a, 0, float(n))'),
-    ('m: dict[str, float] = lib.map.new()\nlib.map.put(m, "k", 1)', "lib.map.put(m, 'k', 1.0)"),
-    ('m: Matrix[float] = lib.matrix.new(1, 1, 0.0)\nlib.matrix.set(m, 0, 0, 5)',
-     'lib.matrix.set(m, 0, 0, 5.0)'),
+    pytest.param(
+        'a: list[float] = lib.array.new_float(0)\nlib.array.push(a, 2)', 'lib.array.push(a, 2.0)',
+        id='array_push_literal'),
+    pytest.param(
+        'a: list[float] = lib.array.new_float(0)\nn = lib.bar_index\nlib.array.set(a, 0, n)',
+        'lib.array.set(a, 0, float(n))', id='array_set_int_variable'),
+    pytest.param(
+        'm: dict[str, float] = lib.map.new()\nlib.map.put(m, "k", 1)', "lib.map.put(m, 'k', 1.0)",
+        id='map_put_literal'),
+    pytest.param('m: Matrix[float] = lib.matrix.new(1, 1, 0.0)\nlib.matrix.set(m, 0, 0, 5)',
+                 'lib.matrix.set(m, 0, 0, 5.0)', id='matrix_set_literal'),
     # the same puts into an int container convert nothing
-    ('a: list[int] = lib.array.new_int(0)\nlib.array.push(a, 2)', 'lib.array.push(a, 2)'),
+    pytest.param(
+        'a: list[int] = lib.array.new_int(0)\nlib.array.push(a, 2)', 'lib.array.push(a, 2)',
+        id='int_array_push'),
     # elements copied in from an int container are converted as a copy
-    ('a: list[float] = lib.array.new_float(0)\nb = lib.array.from_items(5, 6)\n'
-     'lib.array.concat(a, b)', 'lib.array.concat(a, safe_convert.safe_float_items(b))'),
-    ('m: Matrix[float] = lib.matrix.new(1, 1, 0.0)\nlib.matrix.add_row(m, 1, '
-     'lib.array.from_items(8))', 'lib.matrix.add_row(m, 1, safe_convert.safe_float_items('
-                                 'lib.array.from_items(8)))'),
-    ('m: Matrix[float] = lib.matrix.new(1, 1, 0.0)\nk = lib.matrix.new(1, 1, 3)\n'
-     'lib.matrix.concat(m, k)', 'lib.matrix.concat(m, safe_convert.safe_float_matrix(k))'),
+    pytest.param('a: list[float] = lib.array.new_float(0)\nb = lib.array.from_items(5, 6)\n'
+                 'lib.array.concat(a, b)', 'lib.array.concat(a, safe_convert.safe_float_items(b))',
+                 id='array_concat_int_array'),
+    pytest.param(
+        'm: Matrix[float] = lib.matrix.new(1, 1, 0.0)\nlib.matrix.add_row(m, 1, '
+        'lib.array.from_items(8))', 'lib.matrix.add_row(m, 1, safe_convert.safe_float_items('
+                                    'lib.array.from_items(8)))', id='matrix_add_row_int_array'),
+    pytest.param(
+        'm: Matrix[float] = lib.matrix.new(1, 1, 0.0)\nk = lib.matrix.new(1, 1, 3)\n'
+        'lib.matrix.concat(m, k)', 'lib.matrix.concat(m, safe_convert.safe_float_matrix(k))',
+        id='matrix_concat_int_matrix'),
 ])
 def __test_ints_into_float_containers_are_converted__(body, expected):
     """An int put into a float container goes in as a float; an int container keeps ints."""
@@ -89,19 +102,25 @@ def __test_ints_into_float_containers_are_converted__(body, expected):
 
 @pytest.mark.parametrize("body,expected", [
     # a typeless na where a string goes is the string na, the empty string
-    ('s: str = lib._na_none', "s: str = ''"),
-    ('s: str = "q"\ns = lib._na_none', "s = ''"),
-    ('w = "up" if lib.bar_index < 0 else lib._na_none', "w = 'up' if lib.bar_index < 0 else ''"),
-    ('a: list[str] = lib.array.new_string()\nlib.array.push(a, lib._na_none)',
-     "lib.array.push(a, '')"),
-    ('m: dict[str, str] = lib.map.new()\nlib.map.put(m, "k", lib._na_none)',
-     "lib.map.put(m, 'k', '')"),
-    ('a = lib.array.from_items("a", lib._na_none)', "a = lib.array.from_items('a', '')"),
-    ('def tail(p: str) -> str:\n    return p\nx = tail(lib._na_none)', "x = tail('')"),
-    ('def label() -> str:\n    return lib._na_none', "    return ''"),
+    pytest.param('s: str = lib._na_none', "s: str = ''", id='declared_variable'),
+    pytest.param('s: str = "q"\ns = lib._na_none', "s = ''", id='later_store'),
+    pytest.param(
+        'w = "up" if lib.bar_index < 0 else lib._na_none', "w = 'up' if lib.bar_index < 0 else ''",
+        id='ternary_arm'),
+    pytest.param('a: list[str] = lib.array.new_string()\nlib.array.push(a, lib._na_none)',
+                 "lib.array.push(a, '')", id='array_push'),
+    pytest.param('m: dict[str, str] = lib.map.new()\nlib.map.put(m, "k", lib._na_none)',
+                 "lib.map.put(m, 'k', '')", id='map_put'),
+    pytest.param('a = lib.array.from_items("a", lib._na_none)', "a = lib.array.from_items('a', '')",
+                 id='from_items_element'),
+    pytest.param('def tail(p: str) -> str:\n    return p\nx = tail(lib._na_none)', "x = tail('')",
+                 id='parameter'),
+    pytest.param('def label() -> str:\n    return lib._na_none', "    return ''",
+                 id='declared_return'),
     # one the function holds rather than spells is converted where it is the na
-    ('def label(value=lib._na_none) -> str:\n    return value\nx = label()',
-     "    return safe_convert.implicit_convert(value, 's')"),
+    pytest.param('def label(value=lib._na_none) -> str:\n    return value\nx = label()',
+                 "    return safe_convert.implicit_convert(value, 's')",
+                 id='held_default_parameter'),
 ])
 def __test_typeless_na_where_a_string_goes_is_empty__(body, expected):
     """A typeless na where a string goes becomes the empty string, the string na."""
@@ -112,61 +131,94 @@ def __test_typeless_na_where_a_string_goes_is_empty__(body, expected):
 
 @pytest.mark.parametrize("body,expected", [
     # a typeless na where a float or an int goes is the numeric na
-    ('x: float = lib._na_none', 'x: float = lib._na_float'),
-    ('x: float = 1.0\nx = lib._na_none', 'x = lib._na_float'),
-    ('i: int = lib._na_none', 'i: int = lib._na_float'),
-    ('w = 1.5 if lib.bar_index < 0 else lib._na_none',
-     'w = 1.5 if lib.bar_index < 0 else lib._na_float'),
-    ('w = lib.close * 2.0 if lib.bar_index < 0 else lib._na_none * lib.close',
-     'w = lib.close * 2.0 if lib.bar_index < 0 else lib._na_float * lib.close'),
-    ('a: list[float] = lib.array.new_float(0)\nlib.array.push(a, lib._na_none)',
-     'lib.array.push(a, lib._na_float)'),
-    ('a: list[int] = lib.array.new_int(0)\nlib.array.set(a, 0, lib._na_none)',
-     'lib.array.set(a, 0, lib._na_float)'),
-    ('m: dict[str, float] = lib.map.new()\nlib.map.put(m, "k", lib._na_none)',
-     "lib.map.put(m, 'k', lib._na_float)"),
-    ('m: dict[str, float] = lib.map.new()\n'
-     'lib.map.put(m, "k", lib.close if lib.bar_index > 1 else lib._na_none)',
-     "lib.map.put(m, 'k', lib.close if lib.bar_index > 1 else lib._na_float)"),
-    ('def tail(p: float) -> float:\n    return p\nx = tail(lib._na_none)', 'x = tail(lib._na_float)'),
-    ('def missing() -> float:\n    return lib._na_none', '    return lib._na_float'),
-    ('def missing(p: int) -> int:\n    if p > 0:\n        return p\n    return lib._na_none',
-     '    return lib._na_float'),
+    pytest.param('x: float = lib._na_none', 'x: float = lib._na_float', id='declared_float'),
+    pytest.param('x: float = 1.0\nx = lib._na_none', 'x = lib._na_float', id='later_store'),
+    pytest.param('i: int = lib._na_none', 'i: int = lib._na_float', id='declared_int'),
+    pytest.param('w = 1.5 if lib.bar_index < 0 else lib._na_none',
+                 'w = 1.5 if lib.bar_index < 0 else lib._na_float', id='ternary_arm'),
+    pytest.param('w = lib.close * 2.0 if lib.bar_index < 0 else lib._na_none * lib.close',
+                 'w = lib.close * 2.0 if lib.bar_index < 0 else lib._na_float * lib.close',
+                 id='ternary_arm_in_arithmetic'),
+    pytest.param('a: list[float] = lib.array.new_float(0)\nlib.array.push(a, lib._na_none)',
+                 'lib.array.push(a, lib._na_float)', id='float_array_push'),
+    pytest.param('a: list[int] = lib.array.new_int(0)\nlib.array.set(a, 0, lib._na_none)',
+                 'lib.array.set(a, 0, lib._na_float)', id='int_array_set'),
+    pytest.param('m: dict[str, float] = lib.map.new()\nlib.map.put(m, "k", lib._na_none)',
+                 "lib.map.put(m, 'k', lib._na_float)", id='map_put'),
+    pytest.param('m: dict[str, float] = lib.map.new()\n'
+                 'lib.map.put(m, "k", lib.close if lib.bar_index > 1 else lib._na_none)',
+                 "lib.map.put(m, 'k', lib.close if lib.bar_index > 1 else lib._na_float)",
+                 id='map_put_ternary_arm'),
+    pytest.param(
+        'def tail(p: float) -> float:\n    return p\nx = tail(lib._na_none)',
+        'x = tail(lib._na_float)',
+        id='parameter'),
+    pytest.param('def missing() -> float:\n    return lib._na_none', '    return lib._na_float',
+                 id='declared_return'),
+    pytest.param(
+        'def missing(p: int) -> int:\n    if p > 0:\n        return p\n    return lib._na_none',
+        '    return lib._na_float', id='int_return_after_branch'),
     # a signed na is spelled too: the na object's sign hands the na itself back
-    ('e: int = -lib._na_none', 'e: int = lib._na_float'),
-    ('def missing() -> float:\n    return -lib._na_none\nx = missing()', '    return lib._na_float'),
+    pytest.param('e: int = -lib._na_none', 'e: int = lib._na_float', id='signed_declared_int'),
+    pytest.param(
+        'def missing() -> float:\n    return -lib._na_none\nx = missing()',
+        '    return lib._na_float',
+        id='signed_return'),
     # a typeless na held rather than spelled -- a defaulted parameter, a variable -- is
     # converted where it is the na, and any other value goes through unchanged
-    ('def missing(value=lib._na_none) -> float:\n    return value\nx = missing()',
-     "    return safe_convert.implicit_convert(value, 'n')"),
-    ('def missing(value=lib._na_none) -> float:\n    return -value\nx = missing()',
-     "    return safe_convert.implicit_convert(-value, 'n')"),
-    ('def tail(p: float) -> float:\n    return p\ndef pass_on(v=lib._na_none):\n'
-     '    return tail(v)\nx = pass_on()', "    return tail(safe_convert.implicit_convert(v, 'n'))"),
-    ('def pick(v=lib._na_none):\n    return 1.5 if lib.bar_index < 0 else v\nx = pick()',
-     "    return 1.5 if lib.bar_index < 0 else safe_convert.implicit_convert(v, 'n')"),
-    ('v = -lib._na_none\nx: float = v', "x: float = safe_convert.implicit_convert(v, 'n')"),
-    ('a: list[float] = lib.array.new_float(0)\nv = -lib._na_none\nlib.array.push(a, v)',
-     "lib.array.push(a, safe_convert.implicit_convert(v, 'n'))"),
+    pytest.param('def missing(value=lib._na_none) -> float:\n    return value\nx = missing()',
+                 "    return safe_convert.implicit_convert(value, 'n')",
+                 id='held_default_parameter'),
+    pytest.param('def missing(value=lib._na_none) -> float:\n    return -value\nx = missing()',
+                 "    return safe_convert.implicit_convert(-value, 'n')",
+                 id='held_negated_default_parameter'),
+    pytest.param(
+        'def tail(p: float) -> float:\n    return p\ndef pass_on(v=lib._na_none):\n'
+        '    return tail(v)\nx = pass_on()',
+        "    return tail(safe_convert.implicit_convert(v, 'n'))",
+        id='held_default_passed_on'),
+    pytest.param(
+        'def pick(v=lib._na_none):\n    return 1.5 if lib.bar_index < 0 else v\nx = pick()',
+        "    return 1.5 if lib.bar_index < 0 else safe_convert.implicit_convert(v, 'n')",
+        id='held_default_in_ternary_arm'),
+    pytest.param(
+        'v = -lib._na_none\nx: float = v', "x: float = safe_convert.implicit_convert(v, 'n')",
+        id='held_signed_variable'),
+    pytest.param('a: list[float] = lib.array.new_float(0)\nv = -lib._na_none\nlib.array.push(a, v)',
+                 "lib.array.push(a, safe_convert.implicit_convert(v, 'n'))",
+                 id='held_signed_variable_pushed'),
     # the dynamic-default marker is no na: the prologue gives the parameter its default
-    ('def f(p: float = __dyn_default__) -> float:\n    if p is __dyn_default__:\n'
-     '        p = lib.close\n    return p\nx = f()', 'def f(p: float=__dyn_default__) -> float:'),
+    pytest.param(
+        'def f(p: float = __dyn_default__) -> float:\n    if p is __dyn_default__:\n'
+        '        p = lib.close\n    return p\nx = f()', 'def f(p: float=__dyn_default__) -> float:',
+        id='dynamic_default_marker'),
     # the value a numeric container is built from or filled with
-    ('a = lib.array.from_items(1.5, lib._na_none)', 'a = lib.array.from_items(1.5, lib._na_float)'),
-    ('a = lib.array.new_float(3, lib._na_none)', 'a = lib.array.new_float(3, lib._na_float)'),
-    ('a = lib.array.new_int(3, initial_value=lib._na_none)',
-     'a = lib.array.new_int(3, initial_value=lib._na_float)'),
-    ('m: Matrix[float] = lib.matrix.new(2, 2, lib._na_none)',
-     'm: Matrix[float] = lib.matrix.new(2, 2, lib._na_float)'),
+    pytest.param(
+        'a = lib.array.from_items(1.5, lib._na_none)',
+        'a = lib.array.from_items(1.5, lib._na_float)',
+        id='from_items_element'),
+    pytest.param(
+        'a = lib.array.new_float(3, lib._na_none)', 'a = lib.array.new_float(3, lib._na_float)',
+        id='new_float_initial_value'),
+    pytest.param('a = lib.array.new_int(3, initial_value=lib._na_none)',
+                 'a = lib.array.new_int(3, initial_value=lib._na_float)',
+                 id='new_int_keyword_initial_value'),
+    pytest.param('m: Matrix[float] = lib.matrix.new(2, 2, lib._na_none)',
+                 'm: Matrix[float] = lib.matrix.new(2, 2, lib._na_float)',
+                 id='matrix_initial_value'),
     # a bool takes the bool na, the one of the mode in effect where it is built
-    ('a = lib.array.new_bool(3, lib._na_none)', 'a = lib.array.new_bool(3, lib.na(bool))'),
-    ('b: bool = lib._na_none', 'b: bool = lib.na(bool)'),
-    ('def flag() -> bool:\n    return lib._na_none', '    return lib.na(bool)'),
+    pytest.param(
+        'a = lib.array.new_bool(3, lib._na_none)', 'a = lib.array.new_bool(3, lib.na(bool))',
+        id='new_bool_initial_value'),
+    pytest.param('b: bool = lib._na_none', 'b: bool = lib.na(bool)', id='declared_bool'),
+    pytest.param('def flag() -> bool:\n    return lib._na_none', '    return lib.na(bool)',
+                 id='bool_return'),
     # a NaN map key would never find itself again
-    ('m: dict[float, str] = lib.map.new()\nlib.map.put(m, lib._na_none, "v")',
-     "lib.map.put(m, lib._na_none, 'v')"),
+    pytest.param('m: dict[float, str] = lib.map.new()\nlib.map.put(m, lib._na_none, "v")',
+                 "lib.map.put(m, lib._na_none, 'v')", id='map_key_keeps_na'),
     # a lib parameter keeps its na: there it is the absent value the lib tests for
-    ('x = lib.nz(lib._na_none)', 'x = lib.nz(lib._na_none)'),
+    pytest.param('x = lib.nz(lib._na_none)', 'x = lib.nz(lib._na_none)',
+                 id='lib_parameter_keeps_na'),
 ])
 def __test_typeless_na_where_a_number_goes_is_the_numeric_na__(body, expected):
     """A typeless na where a number goes becomes the numeric na; a bool takes the bool na.
@@ -180,10 +232,13 @@ def __test_typeless_na_where_a_number_goes_is_the_numeric_na__(body, expected):
 
 
 @pytest.mark.parametrize("helper,first", [
-    ('def missing() -> float:\n    return lib._na_none', 'lib._na_none'),
-    ('def missing() -> float:\n    return lib._na_none', 'missing()'),
-    ('def missing(value=lib._na_none) -> float:\n    return value', 'missing()'),
-    ('def missing() -> float:\n    return -lib._na_none', 'missing()'),
+    pytest.param('def missing() -> float:\n    return lib._na_none', 'lib._na_none',
+                 id='literal_na_first'),
+    pytest.param('def missing() -> float:\n    return lib._na_none', 'missing()', id='returned_na'),
+    pytest.param('def missing(value=lib._na_none) -> float:\n    return value', 'missing()',
+                 id='returned_held_default'),
+    pytest.param('def missing() -> float:\n    return -lib._na_none', 'missing()',
+                 id='returned_signed_na'),
 ])
 def __test_a_numeric_na_map_dispatches_to_the_float_overload__(helper, first):
     """
@@ -251,44 +306,57 @@ def main():
 
 @pytest.mark.parametrize("body,expected", [
     # a run-time string parameter of a lib function takes the string na
-    ('l = lib.label.new(lib.bar_index, lib.close, lib._na_none, tooltip=lib._na_none)',
-     "l = lib.label.new(lib.bar_index, lib.close, '', tooltip='')"),
-    ('s = lib.array.join(lib.array.from_items("a"), lib._na_none)',
-     "s = lib.array.join(lib.array.from_items('a'), '')"),
-    ('t = lib.ticker.new(lib._na_none, lib._na_none)', "t = lib.ticker.new('', '')"),
-    ('lib.log.info(lib._na_none)', "lib.log.info('')"),
+    pytest.param('l = lib.label.new(lib.bar_index, lib.close, lib._na_none, tooltip=lib._na_none)',
+                 "l = lib.label.new(lib.bar_index, lib.close, '', tooltip='')",
+                 id='label_text_and_tooltip'),
+    pytest.param('s = lib.array.join(lib.array.from_items("a"), lib._na_none)',
+                 "s = lib.array.join(lib.array.from_items('a'), '')", id='array_join_separator'),
+    pytest.param('t = lib.ticker.new(lib._na_none, lib._na_none)', "t = lib.ticker.new('', '')",
+                 id='ticker_new'),
+    pytest.param('lib.log.info(lib._na_none)', "lib.log.info('')", id='log_info'),
     # compile-time text of the study takes the text na
-    ('lib.plot(lib.close, title=lib._na_none)', "lib.plot(lib.close, title='na')"),
-    ('lib.plotchar(lib.close > lib.open, lib._na_none, lib._na_none, text=lib._na_none)',
-     "lib.plotchar(lib.close > lib.open, 'na', 'na', text='na')"),
-    ('lib.hline(1.1, lib._na_none)', "lib.hline(1.1, 'na')"),
-    ('lib.alertcondition(lib.close > 1, lib._na_none, message=lib._na_none)',
-     "lib.alertcondition(lib.close > 1, 'na', message='na')"),
-    ('p = lib.plot(lib.close)\nq = lib.plot(lib.open)\n'
-     'lib.fill(p, q, lib.color.red, lib._na_none)', "lib.fill(p, q, lib.color.red, 'na')"),
-    ('p = lib.plot(lib.close)\nq = lib.plot(lib.open)\n'
-     'lib.fill(p, q, 1.0, 2.0, lib.color.red, lib.color.blue, lib._na_none)',
-     "lib.fill(p, q, 1.0, 2.0, lib.color.red, lib.color.blue, 'na')"),
+    pytest.param('lib.plot(lib.close, title=lib._na_none)', "lib.plot(lib.close, title='na')",
+                 id='plot_title'),
+    pytest.param(
+        'lib.plotchar(lib.close > lib.open, lib._na_none, lib._na_none, text=lib._na_none)',
+        "lib.plotchar(lib.close > lib.open, 'na', 'na', text='na')",
+        id='plotchar_title_char_and_text'),
+    pytest.param('lib.hline(1.1, lib._na_none)', "lib.hline(1.1, 'na')", id='hline_title'),
+    pytest.param('lib.alertcondition(lib.close > 1, lib._na_none, message=lib._na_none)',
+                 "lib.alertcondition(lib.close > 1, 'na', message='na')",
+                 id='alertcondition_title_and_message'),
+    pytest.param(
+        'p = lib.plot(lib.close)\nq = lib.plot(lib.open)\n'
+        'lib.fill(p, q, lib.color.red, lib._na_none)', "lib.fill(p, q, lib.color.red, 'na')",
+        id='fill_title'),
+    pytest.param('p = lib.plot(lib.close)\nq = lib.plot(lib.open)\n'
+                 'lib.fill(p, q, 1.0, 2.0, lib.color.red, lib.color.blue, lib._na_none)',
+                 "lib.fill(p, q, 1.0, 2.0, lib.color.red, lib.color.blue, 'na')",
+                 id='gradient_fill_title'),
     # an na top_value followed by a color is the gradient form: its bounds stay na
-    ('p = lib.plot(lib.close)\nq = lib.plot(lib.open)\n'
-     'lib.fill(p, q, lib._na_none, lib._na_none, lib.color.red, lib.color.blue, lib._na_none)',
-     "lib.fill(p, q, lib._na_none, lib._na_none, lib.color.red, lib.color.blue, 'na')"),
+    pytest.param(
+        'p = lib.plot(lib.close)\nq = lib.plot(lib.open)\n'
+        'lib.fill(p, q, lib._na_none, lib._na_none, lib.color.red, lib.color.blue, lib._na_none)',
+        "lib.fill(p, q, lib._na_none, lib._na_none, lib.color.red, lib.color.blue, 'na')",
+        id='gradient_fill_na_bounds'),
     # an na top_color is no bool editable either: still the gradient form
-    ('p = lib.plot(lib.close)\nq = lib.plot(lib.open)\n'
-     'lib.fill(p, q, lib._na_none, 1.0, lib._na_none, lib.color.blue, lib._na_none)',
-     "lib.fill(p, q, lib._na_none, 1.0, lib._na_none, lib.color.blue, 'na')"),
+    pytest.param('p = lib.plot(lib.close)\nq = lib.plot(lib.open)\n'
+                 'lib.fill(p, q, lib._na_none, 1.0, lib._na_none, lib.color.blue, lib._na_none)',
+                 "lib.fill(p, q, lib._na_none, 1.0, lib._na_none, lib.color.blue, 'na')",
+                 id='gradient_fill_na_top_color'),
     # the hline form keeps its title third whatever follows
-    ('h = lib.hline(1.0)\ng = lib.hline(2.0)\n'
-     'lib.fill(h, g, lib._na_none, lib._na_none, lib._na_none)',
-     "lib.fill(h, g, lib._na_none, 'na', lib._na_none)"),
+    pytest.param('h = lib.hline(1.0)\ng = lib.hline(2.0)\n'
+                 'lib.fill(h, g, lib._na_none, lib._na_none, lib._na_none)',
+                 "lib.fill(h, g, lib._na_none, 'na', lib._na_none)", id='hline_fill_title'),
     # an na color followed by a bool editable is the solid form
-    ('p = lib.plot(lib.close)\nq = lib.plot(lib.open)\n'
-     'lib.fill(p, q, lib._na_none, lib._na_none, True)',
-     "lib.fill(p, q, lib._na_none, 'na', True)"),
+    pytest.param('p = lib.plot(lib.close)\nq = lib.plot(lib.open)\n'
+                 'lib.fill(p, q, lib._na_none, lib._na_none, True)',
+                 "lib.fill(p, q, lib._na_none, 'na', True)",
+                 id='solid_fill_na_color_with_editable'),
     # a parameter that is no Pine string keeps its na
-    ('m = lib.matrix.new(1, 1, 0.0)\nlib.matrix.sort(m, 0, lib._na_none)',
-     'lib.matrix.sort(m, 0, lib._na_none)'),
-    ('x = lib.nz(lib._na_none)', 'x = lib.nz(lib._na_none)'),
+    pytest.param('m = lib.matrix.new(1, 1, 0.0)\nlib.matrix.sort(m, 0, lib._na_none)',
+                 'lib.matrix.sort(m, 0, lib._na_none)', id='matrix_sort_order_keeps_na'),
+    pytest.param('x = lib.nz(lib._na_none)', 'x = lib.nz(lib._na_none)', id='nz_keeps_na'),
 ])
 def __test_typeless_na_lib_string_argument__(body, expected):
     """A typeless na for a lib string parameter becomes ``''``, or ``'na'`` for study text.
@@ -305,17 +373,19 @@ def __test_typeless_na_lib_string_argument__(body, expected):
 @pytest.mark.parametrize("body,expected", [
     # a float that goes into a lib bool parameter is converted: inside the lib its na
     # would be a nan, which Python's truthiness takes for true
-    ('z: float = lib.high if lib.bar_index % 2 == 0 else lib._na_none\n'
-     'v = lib.ta.valuewhen(z, z, 0)',
-     'v = lib.ta.valuewhen(safe_convert.safe_bool(z), z, 0)'),
-    ('z: float = lib.high\nv = lib.ta.valuewhen(condition=z, source=z, occurrence=1)',
-     'v = lib.ta.valuewhen(condition=safe_convert.safe_bool(z), source=z, occurrence=1)'),
+    pytest.param('z: float = lib.high if lib.bar_index % 2 == 0 else lib._na_none\n'
+                 'v = lib.ta.valuewhen(z, z, 0)',
+                 'v = lib.ta.valuewhen(safe_convert.safe_bool(z), z, 0)', id='float_condition'),
+    pytest.param(
+        'z: float = lib.high\nv = lib.ta.valuewhen(condition=z, source=z, occurrence=1)',
+        'v = lib.ta.valuewhen(condition=safe_convert.safe_bool(z), source=z, occurrence=1)',
+        id='float_condition_keyword'),
     # an int goes in the same way
-    ('n = lib.ta.barssince(lib.bar_index)',
-     'n = lib.ta.barssince(safe_convert.safe_bool(lib.bar_index))'),
+    pytest.param('n = lib.ta.barssince(lib.bar_index)',
+                 'n = lib.ta.barssince(safe_convert.safe_bool(lib.bar_index))', id='int_condition'),
     # a bool goes in as it is
-    ('v = lib.ta.valuewhen(lib.close > lib.open, lib.close, 0)',
-     'v = lib.ta.valuewhen(lib.close > lib.open, lib.close, 0)'),
+    pytest.param('v = lib.ta.valuewhen(lib.close > lib.open, lib.close, 0)',
+                 'v = lib.ta.valuewhen(lib.close > lib.open, lib.close, 0)', id='bool_condition'),
 ])
 def __test_number_into_lib_bool_parameter_is_converted__(body, expected):
     """A float or int passed to a lib bool parameter is converted with ``safe_bool``.
@@ -606,36 +676,48 @@ def main():
 
 @pytest.mark.parametrize("body,expected", [
     # a ternary arm next to an object of a class is the na of that class
-    ('w = Pivot(1.0) if lib.bar_index < 0 else lib._na_none',
-     'w = Pivot(1.0) if lib.bar_index < 0 else lib.na(Pivot)'),
+    pytest.param('w = Pivot(1.0) if lib.bar_index < 0 else lib._na_none',
+                 'w = Pivot(1.0) if lib.bar_index < 0 else lib.na(Pivot)', id='ternary_arm'),
     # a declared variable, and a later store into a variable holding an object
-    ('p: Pivot = lib._na_none', 'p: Pivot = lib.na(Pivot)'),
-    ('p: Pivot = Pivot(1.0)\np = lib._na_none', 'p = lib.na(Pivot)'),
+    pytest.param('p: Pivot = lib._na_none', 'p: Pivot = lib.na(Pivot)', id='declared_variable'),
+    pytest.param('p: Pivot = Pivot(1.0)\np = lib._na_none', 'p = lib.na(Pivot)', id='later_store'),
     # a field holding an object
-    ('h = Holder(Pivot(1.0))\nh.top = lib._na_none', 'h.top = lib.na(Pivot)'),
+    pytest.param('h = Holder(Pivot(1.0))\nh.top = lib._na_none', 'h.top = lib.na(Pivot)',
+                 id='field_store'),
     # an element of a container of objects: built with, pushed, declared
-    ('a = lib.array.from_items(Pivot(1.0), lib._na_none)',
-     'a = lib.array.from_items(Pivot(1.0), lib.na(Pivot))'),
-    ('a: list[Pivot] = lib.array.new(0)\nlib.array.push(a, lib._na_none)',
-     'lib.array.push(a, lib.na(Pivot))'),
-    ('a: list[Pivot] = lib.array.from_items(lib._na_none)',
-     'a: list[Pivot] = lib.array.from_items(lib.na(Pivot))'),
+    pytest.param('a = lib.array.from_items(Pivot(1.0), lib._na_none)',
+                 'a = lib.array.from_items(Pivot(1.0), lib.na(Pivot))', id='from_items_element'),
+    pytest.param('a: list[Pivot] = lib.array.new(0)\nlib.array.push(a, lib._na_none)',
+                 'lib.array.push(a, lib.na(Pivot))', id='array_push'),
+    pytest.param('a: list[Pivot] = lib.array.from_items(lib._na_none)',
+                 'a: list[Pivot] = lib.array.from_items(lib.na(Pivot))',
+                 id='declared_array_from_items'),
     # a parameter and a declared return
-    ('def tail(p: Pivot) -> Pivot:\n    return p\nx = tail(lib._na_none)', 'x = tail(lib.na(Pivot))'),
-    ('def missing() -> Pivot:\n    return lib._na_none', '    return lib.na(Pivot)'),
+    pytest.param(
+        'def tail(p: Pivot) -> Pivot:\n    return p\nx = tail(lib._na_none)',
+        'x = tail(lib.na(Pivot))',
+        id='parameter'),
+    pytest.param('def missing() -> Pivot:\n    return lib._na_none', '    return lib.na(Pivot)',
+                 id='declared_return'),
     # a constructor argument is the na of what the field holds: an object, a
     # number, a string
-    ('h = Holder(lib._na_none)', 'h = Holder(lib.na(Pivot))'),
-    ('p = Pivot(1.0, lib._na_none, lib._na_none)', "p = Pivot(1.0, lib._na_float, '')"),
-    ('p = Pivot(lib._na_none)', 'p = Pivot(lib._na_float)'),
-    ('p = Pivot(tag=lib._na_none)', "p = Pivot(tag='')"),
+    pytest.param('h = Holder(lib._na_none)', 'h = Holder(lib.na(Pivot))',
+                 id='object_field_constructor_argument'),
+    pytest.param('p = Pivot(1.0, lib._na_none, lib._na_none)', "p = Pivot(1.0, lib._na_float, '')",
+                 id='number_and_string_constructor_arguments'),
+    pytest.param('p = Pivot(lib._na_none)', 'p = Pivot(lib._na_float)',
+                 id='number_constructor_argument'),
+    pytest.param('p = Pivot(tag=lib._na_none)', "p = Pivot(tag='')",
+                 id='string_keyword_constructor_argument'),
     # a lib class is spelled the way the module imports it
-    ('x: Line = lib._na_none', 'x: Line = lib.na(Line)'),
+    pytest.param('x: Line = lib._na_none', 'x: Line = lib.na(Line)', id='lib_class'),
     # a held typeless na is converted at run time, with the class
-    ('def pick(v=lib._na_none):\n    return Pivot(1.0) if lib.bar_index < 0 else v\nx = pick()',
-     '    return Pivot(1.0) if lib.bar_index < 0 else safe_convert.implicit_convert(v, Pivot)'),
+    pytest.param(
+        'def pick(v=lib._na_none):\n    return Pivot(1.0) if lib.bar_index < 0 else v\nx = pick()',
+        '    return Pivot(1.0) if lib.bar_index < 0 else safe_convert.implicit_convert(v, Pivot)',
+        id='held_default_in_ternary_arm'),
     # a bool takes the bool na
-    ('b: bool = lib._na_none', 'b: bool = lib.na(bool)'),
+    pytest.param('b: bool = lib._na_none', 'b: bool = lib.na(bool)', id='declared_bool'),
 ])
 def __test_typeless_na_where_an_object_goes_is_the_na_of_its_class__(body, expected):
     """A typeless na where an object goes becomes the na of the object's class.
@@ -761,9 +843,12 @@ class Later:
 
 @pytest.mark.parametrize("definition", [
     # a parameter, a local bound after the na and a class-body field hide the class
-    'def f(Pivot: int) -> Pivot:\n    return lib._na_none',
-    'def f() -> Pivot:\n    p: Pivot = lib._na_none\n    Pivot = 3\n    return p',
-    '@udt\nclass Shadow:\n    Pivot: int = 0\n    top: Pivot = lib._na_none',
+    pytest.param('def f(Pivot: int) -> Pivot:\n    return lib._na_none',
+                 id='parameter_named_like_class'),
+    pytest.param('def f() -> Pivot:\n    p: Pivot = lib._na_none\n    Pivot = 3\n    return p',
+                 id='local_bound_after_na'),
+    pytest.param('@udt\nclass Shadow:\n    Pivot: int = 0\n    top: Pivot = lib._na_none',
+                 id='class_body_field'),
 ])
 def __test_a_class_whose_name_a_scope_binds_keeps_the_typeless_na__(definition):
     """The class's spelling would read the scope's own value, so nothing is converted"""
@@ -786,23 +871,30 @@ class Bag:
 
 @pytest.mark.parametrize("body,expected", [
     # a declared variable, and a later store into a variable holding a container
-    ('a: list[float] = lib._na_none', 'a: list[float] = lib.na(list)'),
-    ('m: dict[str, float] = lib._na_none', 'm: dict[str, float] = lib.na(dict)'),
-    ('x: Matrix[float] = lib._na_none', 'x: Matrix[float] = lib.na(Matrix)'),
-    ('a: list[float] = lib.array.new_float(0)\na = lib._na_none', 'a = lib.na(list)'),
+    pytest.param('a: list[float] = lib._na_none', 'a: list[float] = lib.na(list)',
+                 id='declared_array'),
+    pytest.param('m: dict[str, float] = lib._na_none', 'm: dict[str, float] = lib.na(dict)',
+                 id='declared_map'),
+    pytest.param('x: Matrix[float] = lib._na_none', 'x: Matrix[float] = lib.na(Matrix)',
+                 id='declared_matrix'),
+    pytest.param('a: list[float] = lib.array.new_float(0)\na = lib._na_none', 'a = lib.na(list)',
+                 id='later_store'),
     # a ternary arm next to a container
-    ('a = lib.array.new_float(0)\nb = a if lib.bar_index < 0 else lib._na_none',
-     'b = a if lib.bar_index < 0 else lib.na(list)'),
+    pytest.param('a = lib.array.new_float(0)\nb = a if lib.bar_index < 0 else lib._na_none',
+                 'b = a if lib.bar_index < 0 else lib.na(list)', id='ternary_arm'),
     # a field holding a container: stored, and passed to the constructor
-    ('b = Bag()\nb.items = lib._na_none', 'b.items = lib.na(list)'),
-    ('b = Bag(lib._na_none)', 'b = Bag(lib.na(list))'),
+    pytest.param('b = Bag()\nb.items = lib._na_none', 'b.items = lib.na(list)', id='field_store'),
+    pytest.param('b = Bag(lib._na_none)', 'b = Bag(lib.na(list))', id='constructor_argument'),
     # a parameter and a declared return
-    ('def size(a: list[float]) -> int:\n    return lib.array.size(a)\nn = size(lib._na_none)',
-     'n = size(lib.na(list))'),
-    ('def missing() -> dict[str, float]:\n    return lib._na_none', '    return lib.na(dict)'),
+    pytest.param(
+        'def size(a: list[float]) -> int:\n    return lib.array.size(a)\nn = size(lib._na_none)',
+        'n = size(lib.na(list))', id='parameter'),
+    pytest.param(
+        'def missing() -> dict[str, float]:\n    return lib._na_none', '    return lib.na(dict)',
+        id='declared_return'),
     # a held typeless na is converted at run time
-    ('def pick(v=lib._na_none) -> list[float]:\n    return v\nx = pick()',
-     "    return safe_convert.implicit_convert(v, 'A')"),
+    pytest.param('def pick(v=lib._na_none) -> list[float]:\n    return v\nx = pick()',
+                 "    return safe_convert.implicit_convert(v, 'A')", id='held_default_parameter'),
 ])
 def __test_typeless_na_where_a_container_goes_is_the_na_of_that_container__(body, expected):
     """A typeless na where a container goes becomes the na of that container kind."""
@@ -940,20 +1032,28 @@ def main():
 @pytest.mark.parametrize("body,expected", [
     # the hand-written shape: a variable starts as a typeless na and a branch gives
     # it a value -- the na is the na of the type the assignments join to
-    ('result = lib._na_none\nif lib.bar_index > 0:\n    result = lib.close\nx = result',
-     'result = lib._na_float'),
-    ('result = lib._na_none\nif lib.bar_index > 0:\n    result = 1\nelse:\n    result = 2.5',
-     'result = lib._na_float'),
-    ('label = lib._na_none\nif lib.bar_index > 0:\n    label = "up"', "label = ''"),
-    ('top = lib._na_none\nif lib.bar_index > 0:\n    top = Pivot(1.0)', 'top = lib.na(Pivot)'),
-    ('xs = lib._na_none\nif lib.bar_index > 0:\n    xs = lib.array.new_float(0)',
-     'xs = lib.na(list)'),
+    pytest.param('result = lib._na_none\nif lib.bar_index > 0:\n    result = lib.close\nx = result',
+                 'result = lib._na_float', id='float_branch'),
+    pytest.param(
+        'result = lib._na_none\nif lib.bar_index > 0:\n    result = 1\nelse:\n    result = 2.5',
+        'result = lib._na_float', id='int_and_float_branches'),
+    pytest.param('label = lib._na_none\nif lib.bar_index > 0:\n    label = "up"', "label = ''",
+                 id='string_branch'),
+    pytest.param(
+        'top = lib._na_none\nif lib.bar_index > 0:\n    top = Pivot(1.0)', 'top = lib.na(Pivot)',
+        id='object_branch'),
+    pytest.param('xs = lib._na_none\nif lib.bar_index > 0:\n    xs = lib.array.new_float(0)',
+                 'xs = lib.na(list)', id='array_branch'),
     # a value the function computes decides it too
-    ('def half(v):\n    return v / 2\nresult = lib._na_none\nif lib.bar_index > 0:\n'
-     '    result = half(lib.close)', 'result = lib._na_float'),
+    pytest.param('def half(v):\n    return v / 2\nresult = lib._na_none\nif lib.bar_index > 0:\n'
+                 '    result = half(lib.close)', 'result = lib._na_float',
+                 id='computed_value_branch'),
     # a bool takes the bool na, a name nothing else assigns keeps the typeless na
-    ('flag = lib._na_none\nif lib.bar_index > 0:\n    flag = True', 'flag = lib.na(bool)'),
-    ('nothing = lib._na_none\nx = nothing', 'nothing = lib._na_none'),
+    pytest.param(
+        'flag = lib._na_none\nif lib.bar_index > 0:\n    flag = True', 'flag = lib.na(bool)',
+        id='bool_branch'),
+    pytest.param('nothing = lib._na_none\nx = nothing', 'nothing = lib._na_none',
+                 id='never_assigned_again'),
 ])
 def __test_a_typeless_na_a_name_starts_as_is_the_na_of_what_it_is_assigned_later__(body,
                                                                                       expected):
@@ -981,10 +1081,13 @@ def __test_a_typeless_na_a_name_starts_as_follows_the_context_it_is_assigned_in_
 
 
 @pytest.mark.parametrize("body,args", [
-    ('x = 1.0\nif lib.bar_index > 0:\n    x = "s"', ('`x`', 'float', 'string')),
-    ('result = lib._na_none\nif lib.bar_index > 0:\n    result = "s"\nelse:\n    result = 2',
-     ('`result`', 'string', 'int')),
-    ('x = True\nif lib.bar_index > 0:\n    x = Pivot(1.0)', ('`x`', 'bool', 'Pivot')),
+    pytest.param('x = 1.0\nif lib.bar_index > 0:\n    x = "s"', ('`x`', 'float', 'string'),
+                 id='float_then_string'),
+    pytest.param(
+        'result = lib._na_none\nif lib.bar_index > 0:\n    result = "s"\nelse:\n    result = 2',
+        ('`result`', 'string', 'int'), id='string_then_int'),
+    pytest.param('x = True\nif lib.bar_index > 0:\n    x = Pivot(1.0)', ('`x`', 'bool', 'Pivot'),
+                 id='bool_then_object'),
 ])
 def __test_branches_assigning_different_types_are_reported__(body, args):
     """Pine rejects a variable whose assignments disagree; the walk names the pair"""
@@ -994,14 +1097,17 @@ def __test_branches_assigning_different_types_are_reported__(body, args):
 
 @pytest.mark.parametrize("body,expected", [
     # a tuple's start: each position is the na of the type its assignments join to
-    ('pair = (lib._na_none, lib._na_none)\nif lib.bar_index > 0:\n    pair = (1, "a")\n'
-     'else:\n    pair = (2.5, "b")\nn, s = pair', "pair = (lib._na_float, '')"),
-    ('box = (lib._na_none, lib._na_none)\nif lib.bar_index > 0:\n'
-     '    box = (Pivot(1.0), lib.array.new_float(0))\nx = box',
-     'box = (lib.na(Pivot), lib.na(list))'),
+    pytest.param('pair = (lib._na_none, lib._na_none)\nif lib.bar_index > 0:\n    pair = (1, "a")\n'
+                 'else:\n    pair = (2.5, "b")\nn, s = pair', "pair = (lib._na_float, '')",
+                 id='number_and_string_positions'),
+    pytest.param('box = (lib._na_none, lib._na_none)\nif lib.bar_index > 0:\n'
+                 '    box = (Pivot(1.0), lib.array.new_float(0))\nx = box',
+                 'box = (lib.na(Pivot), lib.na(list))', id='object_and_array_positions'),
     # a position a bool is assigned to takes the bool na
-    ('mixed = (lib._na_none, lib._na_none)\nif lib.bar_index > 0:\n'
-     '    mixed = (True, lib.close)\nx = mixed', 'mixed = (lib.na(bool), lib._na_float)'),
+    pytest.param(
+        'mixed = (lib._na_none, lib._na_none)\nif lib.bar_index > 0:\n'
+        '    mixed = (True, lib.close)\nx = mixed', 'mixed = (lib.na(bool), lib._na_float)',
+        id='bool_and_float_positions'),
 ])
 def __test_a_tuple_a_name_starts_as_is_the_na_of_each_position_assigned_later__(body,
                                                                                  expected):
@@ -1021,17 +1127,19 @@ def __test_tuple_positions_assigned_different_types_are_reported_one_by_one__():
 
 
 @pytest.mark.parametrize("body,expected", [
-    ("__sec_write__('sec-1', lib.close)\nvalue = __sec_read__('sec-1', lib._na_none)",
-     "value = __sec_read__('sec-1', lib._na_float)"),
-    ("__sec_write__('sec-2', (lib.high, 'tag', Pivot(1.0)))\n"
-     "hi, tag, top = __sec_read__('sec-2', (lib._na_none, lib._na_none, lib._na_none))",
-     "hi, tag, top = __sec_read__('sec-2', (lib._na_float, '', lib.na(Pivot)))"),
+    pytest.param("__sec_write__('sec-1', lib.close)\nvalue = __sec_read__('sec-1', lib._na_none)",
+                 "value = __sec_read__('sec-1', lib._na_float)", id='single_value'),
+    pytest.param("__sec_write__('sec-2', (lib.high, 'tag', Pivot(1.0)))\n"
+                 "hi, tag, top = __sec_read__('sec-2', (lib._na_none, lib._na_none, lib._na_none))",
+                 "hi, tag, top = __sec_read__('sec-2', (lib._na_float, '', lib.na(Pivot)))",
+                 id='tuple_value'),
     # a bool position takes the bool na, an id nothing writes keeps the typeless na
-    ("__sec_write__('sec-3', (lib.close > lib.open, lib.close))\n"
-     "up, c = __sec_read__('sec-3', (lib._na_none, lib._na_none))",
-     "up, c = __sec_read__('sec-3', (lib.na(bool), lib._na_float))"),
-    ("value = __sec_read__('sec-4', lib._na_none)",
-     "value = __sec_read__('sec-4', lib._na_none)"),
+    pytest.param("__sec_write__('sec-3', (lib.close > lib.open, lib.close))\n"
+                 "up, c = __sec_read__('sec-3', (lib._na_none, lib._na_none))",
+                 "up, c = __sec_read__('sec-3', (lib.na(bool), lib._na_float))",
+                 id='bool_position_in_tuple'),
+    pytest.param("value = __sec_read__('sec-4', lib._na_none)",
+                 "value = __sec_read__('sec-4', lib._na_none)", id='id_never_written'),
 ])
 def __test_a_security_read_falls_back_to_the_na_of_what_its_write_publishes__(body,
                                                                                expected):

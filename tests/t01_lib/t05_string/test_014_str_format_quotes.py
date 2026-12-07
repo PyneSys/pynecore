@@ -31,30 +31,30 @@ def main():
 
 @pytest.mark.parametrize("fmt,args,expected", [
     # Quoting in the literal text
-    ("{0}", (1,), "1"),
-    ("'{'", (1,), "{"),
-    ("'}'", (1,), "}"),
-    ("'{0}'", (1,), "{0}"),
-    ("'{'0'}'", (1,), "{0}"),
-    ("'{{ticker}}'", (1,), "{{ticker}}"),
-    ("a'{'b'}'c", (1,), "a{b}c"),
-    ("'abc'", (1,), "abc"),
-    ("''", (1,), "'"),
-    ("it''s {0}", (1,), "it's 1"),
-    ("'{'''}'", (1,), "{'}"),
-    ("'{0}' {0}", (1,), "{0} 1"),
-    ("'{0}'{0}'{0}'", (1,), "{0}1{0}"),
+    pytest.param("{0}", (1,), "1", id="plain_placeholder"),
+    pytest.param("'{'", (1,), "{", id="quoted_open_brace"),
+    pytest.param("'}'", (1,), "}", id="quoted_close_brace"),
+    pytest.param("'{0}'", (1,), "{0}", id="quoted_placeholder"),
+    pytest.param("'{'0'}'", (1,), "{0}", id="quoted_braces_around_index"),
+    pytest.param("'{{ticker}}'", (1,), "{{ticker}}", id="quoted_double_braces"),
+    pytest.param("a'{'b'}'c", (1,), "a{b}c", id="quoted_braces_inside_text"),
+    pytest.param("'abc'", (1,), "abc", id="quoted_text"),
+    pytest.param("''", (1,), "'", id="doubled_quote"),
+    pytest.param("it''s {0}", (1,), "it's 1", id="doubled_quote_in_text"),
+    pytest.param("'{'''}'", (1,), "{'}", id="doubled_quote_inside_quote"),
+    pytest.param("'{0}' {0}", (1,), "{0} 1", id="quoted_then_real_placeholder"),
+    pytest.param("'{0}'{0}'{0}'", (1,), "{0}1{0}", id="quotes_around_real_placeholder"),
     # An unterminated quote runs to the end of the pattern
-    ("{0} 'unterminated {0}", (1,), "1 unterminated {0}"),
-    ("x'", (1,), "x"),
+    pytest.param("{0} 'unterminated {0}", (1,), "1 unterminated {0}", id="unterminated_quote"),
+    pytest.param("x'", (1,), "x", id="trailing_quote"),
     # Arguments are never rescanned for quotes
-    ("{0}", ("a'b",), "a'b"),
+    pytest.param("{0}", ("a'b",), "a'b", id="quote_in_argument"),
     # The whole webhook idiom the wild corpus runs into
-    ("'{'\"price\": {0,number,#.##}, \"tag\": '\"{{ticker}}\"}'", (1.234,),
-     '{"price": 1.23, "tag": "{{ticker}}"}'),
+    pytest.param("'{'\"price\": {0,number,#.##}, \"tag\": '\"{{ticker}}\"}'", (1.234,),
+                 '{"price": 1.23, "tag": "{{ticker}}"}', id="webhook_json"),
     # An index with no argument behind it prints as its own placeholder
-    ("{1}", (1,), "{1}"),
-    ("{0} {2}", (1, 2), "1 {2}"),
+    pytest.param("{1}", (1,), "{1}", id="missing_argument"),
+    pytest.param("{0} {2}", (1, 2), "1 {2}", id="missing_argument_after_present"),
 ])
 def __test_format_quoting__(fmt: str, args: tuple, expected: str):
     """str.format resolves quotes the way TradingView does"""
@@ -63,18 +63,20 @@ def __test_format_quoting__(fmt: str, args: tuple, expected: str):
 
 @pytest.mark.parametrize("fmt,args,expected", [
     # A style keyword is matched trimmed and lowercased ...
-    ("{0,NUMBER,#.#}", (1.234,), "1.2"),
-    ("{0, number, integer}", (1.34,), "1"),
-    ("{0, number, currency}", (1340000,), "$1,340,000.00"),
-    ("{0, number, percent}", (0.1,), "10%"),
+    pytest.param("{0,NUMBER,#.#}", (1.234,), "1.2", id="uppercase_keyword"),
+    pytest.param("{0, number, integer}", (1.34,), "1", id="integer_keyword_with_spaces"),
+    pytest.param("{0, number, currency}", (1340000,), "$1,340,000.00",
+                 id="currency_keyword_with_spaces"),
+    pytest.param("{0, number, percent}", (0.1,), "10%", id="percent_keyword_with_spaces"),
     # ... but a DecimalFormat pattern keeps every character it was given
-    ("{0, number, #.#}", (1.234,), " 1.2"),
-    ("{0,number,#.# }", (1.234,), "1.2 "),
-    ("{0, number, #.# }", (1.234,), " 1.2 "),
-    ("{0} != {0, number, #.#}", (1.34,), "1.34 !=  1.3"),
-    ("{0,number,#.#}", (1.34,), "1.3"),
+    pytest.param("{0, number, #.#}", (1.234,), " 1.2", id="pattern_keeps_leading_space"),
+    pytest.param("{0,number,#.# }", (1.234,), "1.2 ", id="pattern_keeps_trailing_space"),
+    pytest.param("{0, number, #.# }", (1.234,), " 1.2 ", id="pattern_keeps_both_spaces"),
+    pytest.param("{0} != {0, number, #.#}", (1.34,), "1.34 !=  1.3",
+                 id="spaced_pattern_after_plain_placeholder"),
+    pytest.param("{0,number,#.#}", (1.34,), "1.3", id="plain_pattern"),
     # ... including its own quoted literals
-    ("{0,number,'#'.##}", (1.234,), "#1.23"),
+    pytest.param("{0,number,'#'.##}", (1.234,), "#1.23", id="pattern_quoted_literal"),
 ])
 def __test_format_style_segment__(fmt: str, args: tuple, expected: str):
     """str.format trims a style keyword but not a number pattern"""
@@ -82,9 +84,11 @@ def __test_format_style_segment__(fmt: str, args: tuple, expected: str):
 
 
 @pytest.mark.parametrize("fmt,args", [
-    ("a{", (1,)),                   # unmatched braces
-    ("{{0}}", (1,)),                # the index segment reads "{0}"
-    ("{0 ,number,#.#}", (1.234,)),  # the index segment reads "0 ", and is not trimmed
+    pytest.param("a{", (1,), id="unmatched_brace"),
+    # The index segment reads "{0}"
+    pytest.param("{{0}}", (1,), id="doubled_braces"),
+    # The index segment reads "0 ", and is not trimmed
+    pytest.param("{0 ,number,#.#}", (1.234,), id="space_after_index"),
 ])
 def __test_format_rejects_malformed__(fmt: str, args: tuple):
     """str.format raises where TradingView raises"""

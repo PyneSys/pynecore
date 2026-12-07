@@ -15,19 +15,21 @@ from ._ohlcv_helpers import _header, _write_candles
 @pytest.mark.parametrize(
     ("name", "period", "timestamps", "target_index"),
     [
-        (
+        pytest.param(
             "dst",
             "1D",
             [0, 86_400_000, 169_200_000, 255_600_000],
             2,
+            id="dst",
         ),
-        (
+        pytest.param(
             "partial_close",
             "30",
             [0, 1_800_000, 2_700_000, 86_400_000],
             2,
+            id="partial_close",
         ),
-        (
+        pytest.param(
             "calendar_month",
             "1M",
             [
@@ -35,12 +37,14 @@ from ._ohlcv_helpers import _header, _write_candles
                 for month in range(1, 5)
             ],
             2,
+            id="calendar_month",
         ),
-        (
+        pytest.param(
             "bist_half_slot",
             "60",
             [0, 3_600_000, 59_400_000, 63_000_000],
             2,
+            id="bist_half_slot",
         ),
     ],
 )

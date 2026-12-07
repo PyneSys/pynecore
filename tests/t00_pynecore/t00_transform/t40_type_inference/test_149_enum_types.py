@@ -104,14 +104,18 @@ def __test_a_class_without_the_enum_base_is_no_enum__():
 
 @pytest.mark.parametrize('body, name, expected', [
     # A member read through the class is a value of the enum
-    ('def main():\n    x = Speed.fast\n    return x\n', 'x', SPEED),
+    pytest.param('def main():\n    x = Speed.fast\n    return x\n', 'x', SPEED, id='member_read'),
     # ... which an annotation naming the enum agrees with
-    ('def main():\n    x: Speed = Speed.slow\n    return x\n', 'x', SPEED),
+    pytest.param('def main():\n    x: Speed = Speed.slow\n    return x\n', 'x', SPEED,
+                 id='annotated_member'),
     # Two values of it compare like any others
-    ('def main():\n    x = Speed.fast == Speed.slow\n    return x\n', 'x', BOOL),
+    pytest.param('def main():\n    x = Speed.fast == Speed.slow\n    return x\n', 'x', BOOL,
+                 id='member_comparison'),
     # An enum input holds a member of its default's enum, however it is spelled
-    ('def main():\n    x = lib.input.enum(Speed.fast, "Speed")\n    return x\n', 'x', SPEED),
-    ('def main():\n    x = lib.input.enum(title="Speed", defval=Speed.fast)\n    return x\n', 'x', SPEED),
+    pytest.param('def main():\n    x = lib.input.enum(Speed.fast, "Speed")\n    return x\n', 'x',
+                 SPEED, id='input_enum_positional'),
+    pytest.param('def main():\n    x = lib.input.enum(title="Speed", defval=Speed.fast)\n'
+                 '    return x\n', 'x', SPEED, id='input_enum_keywords'),
 ])
 def __test_a_member_is_a_value_of_its_enum__(body: str, name: str, expected: str):
     """A member read through its enum is a value of that enum, also through ``input.enum``."""

@@ -5,7 +5,7 @@ title: "Writing Tests"
 description: "Rules for adding, changing and removing PyneCore tests: where a test goes, what makes it able to fail, data files, speed, isolation and the checks that keep the suite tidy."
 icon: "rule"
 date: "2026-12-06"
-lastmod: "2026-12-06"
+lastmod: "2026-12-07"
 draft: false
 toc: true
 categories: ["Development"]
@@ -58,6 +58,12 @@ A test that passes whatever the code does is worse than no test: it reports cove
 - Details (the scenario, the incident behind the test, measured values) go into further paragraphs after a blank line.
 - Refer to other tests by file and function name, never by line number.
 
+## Parameter ids
+
+A parametrized test prints its summary once and each case on its own line, by its parameter id. The id is also what `-v`, a failure header and `-k` show, so it names the case: a short `snake_case` label (`helper_fed_bool`, `cancel_without_pine_id`), or the value itself when that is short and says it all (`nan`, `1D`, `close > open`).
+
+Without an explicit id, pytest builds one from the values: a source snippet goes in whole with its newlines escaped, and any other object is numbered (`args0`). So when a value is code, a long number or an object, give the case an id with `pytest.param(..., id='...')` or `ids=[...]`.
+
 ## Data files
 
 - **Location.** Data lives in a `data/` directory next to the tests that read it. A file shared by sibling categories lives once in the `data/` directory of their common parent. `csv_reader` and `file_reader` with `subdir="data"` search upwards from the script's directory. A direct `Path(__file__).parent / 'data'` read does not, so read data through the fixtures.
@@ -101,3 +107,5 @@ Test files whose module docstring starts with `@pyne` are Pyne code, and an exte
 - a test file is not `test_NNN_<topic>.py` or reuses a number of its directory;
 - a test file has no title or a wrapped one;
 - a test has no docstring or a wrapped summary.
+
+`tests/conftest.py` fails a parametrized case at setup when its id is escaped text (a newline or a non-ASCII character in a string value), is longer than 90 characters, or numbers a value (`args0`).

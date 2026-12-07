@@ -255,6 +255,10 @@ def _stress_reader(sec_id, sync_block_name, lock, stop_event, seen_both_event,
         error_queue.put(("reader", repr(exc)))
 
 
+# Under pytest-xdist the worker process runs execnet's I/O thread, and Python warns
+# that forking a multi-threaded process may deadlock the child. The child only runs
+# the target function and never touches that thread's locks.
+@pytest.mark.filterwarnings('ignore:.*multi-threaded, use of fork:DeprecationWarning')
 @pytest.mark.skipif(
     not _FORK_AVAILABLE,
     reason="stress test target functions are module-local; spawn-mode children "

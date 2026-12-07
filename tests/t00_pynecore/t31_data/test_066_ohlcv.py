@@ -68,28 +68,31 @@ def _write_raw_file(
 @pytest.mark.parametrize(
     ("name", "mintick", "candles"),
     [
-        (
+        pytest.param(
             "btc",
             0.01,
             [
                 OHLCV(1_735_689_600_000, 100_000.0, 100_123.45, 99_876.54, 100_050.01, 12.5),
                 OHLCV(1_735_689_660_000, 100_050.0, 100_200.02, 99_999.99, 100_111.11, 13.5),
             ],
+            id="btc",
         ),
-        (
+        pytest.param(
             "eurusd",
             0.00001,
             [
                 OHLCV(1_735_689_600_000, 1.08, 1.08123, 1.07987, 1.08045, 1_000_000.0),
                 OHLCV(1_735_689_660_000, 1.08045, 1.08234, 1.08001, 1.08111, 900_000.0),
             ],
+            id="eurusd",
         ),
         # All-zero records pack to all-ASCII bytes; the v2 magic dispatch never lets the
         # legacy reader's text probe see them
-        (
+        pytest.param(
             "zero",
             0.01,
             [OHLCV(1_735_689_600_000 + i * 60_000, 0.0, 0.0, 0.0, 0.0, 0.0) for i in range(4)],
+            id="zero",
         ),
     ],
 )
@@ -245,9 +248,13 @@ def __test_nan_gates_ohlc_checks_and_negative_volume_is_allowed__(tmp_path: Path
 @pytest.mark.parametrize(
     ("name", "candle"),
     [
-        ("nan_base", OHLCV(0, math.nan, 12.0, 8.0, 11.0, 7.0)),
-        ("overflowing_subtraction", OHLCV(0, 1e308, 1.7e308, -1e308, 0.0, 1.0)),
-        ("f32_overflow", OHLCV(0, 0.0, 1e308, -1e308, 0.0, 1.0)),
+        pytest.param("nan_base", OHLCV(0, math.nan, 12.0, 8.0, 11.0, 7.0), id="nan_base"),
+        pytest.param(
+            "overflowing_subtraction",
+            OHLCV(0, 1e308, 1.7e308, -1e308, 0.0, 1.0),
+            id="overflowing_subtraction",
+        ),
+        pytest.param("f32_overflow", OHLCV(0, 0.0, 1e308, -1e308, 0.0, 1.0), id="f32_overflow"),
     ],
 )
 def __test_unrepresentable_default_deltas_are_rejected__(
@@ -399,19 +406,23 @@ def __test_column_name_and_descriptor_validation__():
 @pytest.mark.parametrize(
     ("offset", "replacement", "message"),
     [
-        (0, b"BADMAGIC", "invalid OHLCV v2 magic"),
-        (8, struct.pack("<H", 3), "major version"),
-        (10, struct.pack("<H", 2), "minor version"),
-        (56, struct.pack("<I", 1), "zero or positive together"),
-        (22, struct.pack("<H", 2), "header flags"),
-        (20, struct.pack("<H", 0), "schema cannot be empty"),
-        (12, struct.pack("<I", 64), "header_size"),
-        (16, struct.pack("<I", 0), "record_size"),
-        (48, struct.pack("<I", 0), "interval_value"),
-        (52, b"\x07", "interval unit"),
-        (24, struct.pack("<Q", 2), "missing data committed"),
-        (32, struct.pack("<q", 999), "header timestamps"),
-        (40, struct.pack("<q", 999), "header timestamps"),
+        pytest.param(0, b"BADMAGIC", "invalid OHLCV v2 magic", id="bad_magic"),
+        pytest.param(8, struct.pack("<H", 3), "major version", id="major_version"),
+        pytest.param(10, struct.pack("<H", 2), "minor version", id="minor_version"),
+        pytest.param(
+            56, struct.pack("<I", 1), "zero or positive together", id="minmove_without_pricescale"
+        ),
+        pytest.param(22, struct.pack("<H", 2), "header flags", id="unknown_flag"),
+        pytest.param(20, struct.pack("<H", 0), "schema cannot be empty", id="no_columns"),
+        pytest.param(12, struct.pack("<I", 64), "header_size", id="header_size"),
+        pytest.param(16, struct.pack("<I", 0), "record_size", id="record_size"),
+        pytest.param(48, struct.pack("<I", 0), "interval_value", id="interval_value"),
+        pytest.param(52, b"\x07", "interval unit", id="interval_unit"),
+        pytest.param(
+            24, struct.pack("<Q", 2), "missing data committed", id="record_count_past_file_end"
+        ),
+        pytest.param(32, struct.pack("<q", 999), "header timestamps", id="first_timestamp"),
+        pytest.param(40, struct.pack("<q", 999), "header timestamps", id="last_timestamp"),
     ],
 )
 def __test_corrupt_headers_are_rejected__(

@@ -103,7 +103,7 @@ def main():
     (0.0, "#", "0"),
     # Magnitudes far outside the mask
     (1e21, "#.##", "1000000000000000000000"),
-    (1e100, "#.##", "1" + "0" * 100),
+    pytest.param(1e100, "#.##", "1" + "0" * 100, id="1e+100-#.##-1_and_100_zeros"),
     (99999.99999999999999, M20, "100000"),
 ])
 def __test_tostring_digits__(value: float, fmt: str, expected: str):

@@ -44,13 +44,14 @@ def __test_one_body_two_contexts__():
     # The JOIN law: an int default with a float argument widens, and so does
     # a float default with an int argument -- the default is a PARTNER of the
     # argument, never a declaration on its own
-    ('def f(x=0):\n    return x\n', 'f(1.5)', 'f'),
-    ('def f(x=0.0):\n    return x\n', 'f(1)', 'f'),
-    ('def f(x):\n    return x\n', 'f(1)', 'i'),
+    pytest.param('def f(x=0):\n    return x\n', 'f(1.5)', 'f', id='int_default_float_argument'),
+    pytest.param('def f(x=0.0):\n    return x\n', 'f(1)', 'f', id='float_default_int_argument'),
+    pytest.param('def f(x):\n    return x\n', 'f(1)', 'i', id='no_default_int_argument'),
     # ... and where the caller omits the argument, the default IS the value
-    ('def f(x=0):\n    return x\n', 'f()', 'i'),
+    pytest.param('def f(x=0):\n    return x\n', 'f()', 'i', id='omitted_argument_takes_default'),
     # An annotation still outranks both halves of the join
-    ('def f(x: float = 0):\n    return x\n', 'f(1)', 'f'),
+    pytest.param('def f(x: float = 0):\n    return x\n', 'f(1)', 'f',
+                 id='annotation_outranks_join'),
 ])
 def __test_the_join_law__(definition: str, call: str, expected: str):
     """A parameter's type at a call site is JOIN(default, argument)"""

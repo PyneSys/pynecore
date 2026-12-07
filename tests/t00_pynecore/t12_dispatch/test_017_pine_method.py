@@ -137,7 +137,10 @@ def __test_exported_method_on_na_receiver__(monkeypatch):
     assert method_call('tag', receiver) == ('handled', receiver)
 
 
-@pytest.mark.parametrize('receiver', [NA(None), NA(_Receiver)])
+@pytest.mark.parametrize('receiver', [
+    pytest.param(NA(None), id='untyped_na'),
+    pytest.param(NA(_Receiver), id='na_of_type_without_method'),
+])
 def __test_unanswered_method_on_na_receiver_is_noop__(receiver):
     """A string method no export answers on an na is a no-op returning the na.
 

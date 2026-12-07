@@ -34,15 +34,15 @@ def __test_loaded_map_namespace_does_not_shadow_builtin__():
 
 
 @pytest.mark.parametrize('pin,args', [
-    ('iii=2', (2025, 1, 1)),
-    ('iiii=2', (2025, 1, 1, 2)),
-    ('iiiii=2', (2025, 1, 1, 2, 30)),
-    ('iiiiii=2', (2025, 1, 1, 2, 30, 40)),
-    ('siii=1', ('UTC', 2025, 1, 1)),
-    ('siiii=1', ('UTC', 2025, 1, 1, 2)),
-    ('siiiii=1', ('UTC', 2025, 1, 1, 2, 30)),
-    ('siiiiii=1', ('UTC', 2025, 1, 1, 2, 30, 40)),
-    ('fff=2', (2025.9, 1.9, 1.9)),
+    pytest.param('iii=2', (2025, 1, 1), id='date'),
+    pytest.param('iiii=2', (2025, 1, 1, 2), id='date_hour'),
+    pytest.param('iiiii=2', (2025, 1, 1, 2, 30), id='date_minute'),
+    pytest.param('iiiiii=2', (2025, 1, 1, 2, 30, 40), id='date_second'),
+    pytest.param('siii=1', ('UTC', 2025, 1, 1), id='timezone_date'),
+    pytest.param('siiii=1', ('UTC', 2025, 1, 1, 2), id='timezone_date_hour'),
+    pytest.param('siiiii=1', ('UTC', 2025, 1, 1, 2, 30), id='timezone_date_minute'),
+    pytest.param('siiiiii=1', ('UTC', 2025, 1, 1, 2, 30, 40), id='timezone_date_second'),
+    pytest.param('fff=2', (2025.9, 1.9, 1.9), id='float_date'),
 ])
 def __test_each_component_shape_keeps_its_last_result__(pin, args):
     """Every timestamp component shape reuses its last result at its call site.
@@ -72,8 +72,8 @@ def __test_input_edits_and_restoration_use_the_shared_lru__():
 
 
 @pytest.mark.parametrize('pin,args', [
-    ('iii=2', (2025, 7, 1)),
-    ('siii=1', ('', 2025, 7, 1)),
+    pytest.param('iii=2', (2025, 7, 1), id='date'),
+    pytest.param('siii=1', ('', 2025, 7, 1), id='empty_timezone_date'),
 ])
 def __test_exchange_timezone_is_read_on_every_call__(monkeypatch, pin, args):
     """A timestamp without an explicit timezone reads the exchange timezone on every call."""

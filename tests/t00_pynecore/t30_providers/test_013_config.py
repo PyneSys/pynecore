@@ -96,7 +96,7 @@ def __test_format_value_mlstr_single_line__():
 
 
 def __test_mlstr_field_renders_multiline_default__(tmp_path: Path):
-    """``mlstr`` field renders an empty default as ``'''\\n#'''`` placeholder."""
+    """An empty ``mlstr`` default renders as a commented-out, empty triple-quoted block."""
 
     @dataclass
     class WithMlstr:

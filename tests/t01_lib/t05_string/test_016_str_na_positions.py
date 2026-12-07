@@ -35,7 +35,7 @@ from pynecore.lib import string
 from pynecore.types.na import NA
 
 # Bare ``na`` in a script, and an int-typed na, which is a native nan
-NAS = (NA(None), NA(int))
+NAS = (pytest.param(NA(None), id='bare_na'), NA(int))
 
 
 @pytest.mark.parametrize('na', NAS)

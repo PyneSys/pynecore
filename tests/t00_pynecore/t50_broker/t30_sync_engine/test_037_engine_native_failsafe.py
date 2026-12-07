@@ -162,7 +162,11 @@ def __test_partially_filled_entry_cancel_keeps_native_failsafe_armed__():
     assert mgr.get_state(coid).health is not FailsafeHealth.RETIRED
 
 
-@pytest.mark.parametrize("held, writes", [(0.01, []), (0.02, [None]), (0.0, [None])])
+@pytest.mark.parametrize("held, writes", [
+    pytest.param(0.01, [], id="close_takes_the_whole_parent"),
+    pytest.param(0.02, [None], id="close_takes_part_of_the_parent"),
+    pytest.param(0.0, [None], id="nothing_held_under_the_parent"),
+])
 def __test_partial_close_of_the_whole_parent_leaves_its_native_stop__(held, writes):
     """A partial-bracket close that takes the whole parent does not move its native stop.
 

@@ -30,22 +30,23 @@ def __test_plot_family_rejects_conditional_declarations__(call):
 
 
 @pytest.mark.parametrize('body', [
-    'if False:\n    plot(close)',
-    'for i in range(1):\n    plot(close)',
-    'while False:\n    plot(close)',
-    'try:\n    plot(close)\nexcept ValueError:\n    pass',
-    'with open("file"):\n    plot(close)',
-    'match bar_index:\n    case 3:\n        plot(close)',
+    pytest.param('if False:\n    plot(close)', id='if_body'),
+    pytest.param('for i in range(1):\n    plot(close)', id='for_loop_body'),
+    pytest.param('while False:\n    plot(close)', id='while_loop_body'),
+    pytest.param('try:\n    plot(close)\nexcept ValueError:\n    pass', id='try_body'),
+    pytest.param('with open("file"):\n    plot(close)', id='with_body'),
+    pytest.param('match bar_index:\n    case 3:\n        plot(close)', id='match_case'),
     'plot(close) if bar_index >= 3 else None',
     'bar_index >= 3 and plot(close)',
     '[plot(close) for _ in range(1)]',
     '(plot(close) for _ in range(1))',
-    'draw = lambda: plot(close)\ndraw()',
-    'def draw():\n    plot(close)\ndraw()',
-    'def main():\n    plot(close)\nmain()',
-    'class Drawing:\n    def main(self):\n        plot(close)',
-    'if bar_index < 3:\n    return\nplot(close)',
-    'for i in range(1):\n    if bar_index < 3:\n        return\nplot(close)',
+    pytest.param('draw = lambda: plot(close)\ndraw()', id='lambda_body'),
+    pytest.param('def draw():\n    plot(close)\ndraw()', id='nested_function'),
+    pytest.param('def main():\n    plot(close)\nmain()', id='nested_main_function'),
+    pytest.param('class Drawing:\n    def main(self):\n        plot(close)', id='class_method'),
+    pytest.param('if bar_index < 3:\n    return\nplot(close)', id='after_an_early_return'),
+    pytest.param('for i in range(1):\n    if bar_index < 3:\n        return\nplot(close)',
+                 id='after_an_early_return_in_a_loop'),
 ])
 def __test_local_and_skipped_plot_calls_are_rejected__(body):
     """A plot call that a branch, loop, nested function or early return can skip is rejected."""
@@ -54,11 +55,15 @@ def __test_local_and_skipped_plot_calls_are_rejected__(body):
 
 
 @pytest.mark.parametrize('preamble,body', [
-    ('from pynecore.lib import plot as draw', 'if bar_index >= 3:\n    draw(close)'),
-    ('import pynecore.lib as builtins', 'if bar_index >= 3:\n    builtins.plot(close)'),
-    ('from pynecore.lib.plot import plot as draw', 'if bar_index >= 3:\n    draw(close)'),
-    ('draw = plot', 'if bar_index >= 3:\n    draw(close)'),
-    ('', 'draw = plot\nrender = draw\nif bar_index >= 3:\n    render(close)'),
+    pytest.param('from pynecore.lib import plot as draw', 'if bar_index >= 3:\n    draw(close)',
+                 id='from_import_alias'),
+    pytest.param('import pynecore.lib as builtins', 'if bar_index >= 3:\n    builtins.plot(close)',
+                 id='module_alias'),
+    pytest.param('from pynecore.lib.plot import plot as draw',
+                 'if bar_index >= 3:\n    draw(close)', id='submodule_import_alias'),
+    pytest.param('draw = plot', 'if bar_index >= 3:\n    draw(close)', id='assigned_alias'),
+    pytest.param('', 'draw = plot\nrender = draw\nif bar_index >= 3:\n    render(close)',
+                 id='chained_alias'),
 ])
 def __test_aliases_cannot_bypass_plot_scope__(preamble, body):
     """A conditional plot call through an import alias or assigned alias is still rejected."""
@@ -67,11 +72,12 @@ def __test_aliases_cannot_bypass_plot_scope__(preamble, body):
 
 
 @pytest.mark.parametrize('body', [
-    'helper(plot)', 'draw = [plot]\ndraw[0](close)',
-    'draw = plot if bar_index >= 3 else helper\ndraw(close)',
-    'def draw(fn=plot):\n    fn(close)\ndraw()',
+    'helper(plot)',
+    pytest.param('draw = [plot]\ndraw[0](close)', id='plot_in_a_list'),
+    pytest.param('draw = plot if bar_index >= 3 else helper\ndraw(close)', id='conditional_alias'),
+    pytest.param('def draw(fn=plot):\n    fn(close)\ndraw()', id='parameter_default'),
     'plot.__call__(close)',
-    'draw = plot\ndraw = helper\ndraw(close)',
+    pytest.param('draw = plot\ndraw = helper\ndraw(close)', id='rebound_alias'),
 ])
 def __test_plot_callbacks_and_dynamic_aliases_are_rejected__(body):
     """Passing ``plot`` as a value or binding it to a dynamic alias is rejected."""
@@ -80,18 +86,20 @@ def __test_plot_callbacks_and_dynamic_aliases_are_rejected__(body):
 
 
 @pytest.mark.parametrize('body,preamble', [
-    ('plot(close if bar_index >= 3 else na)', ''),
-    ('p = plot(close)\nh = hline(1)\nfill(p, p)', ''),
-    ('plot(close, style=plot.style_line)', ''),
-    ('draw(close)', 'from pynecore.lib import plot as draw'),
-    ('draw(close)', 'draw = plot'),
-    ('draw = plot\nrender = draw\nrender(close)', ''),
-    ('draw(close)', 'from pynecore.lib.plot import plot as draw'),
-    ('lib.plot.plot(close)', ''),
-    ('def helper():\n    return close\nplot(helper())', ''),
-    ('def helper(plot):\n    if bar_index >= 3:\n        plot(close)\nhelper(lambda x: x)', ''),
-    ('if bar_index >= 3:\n    line.new(0, 1, 2, 3)\nplot(close)',
-     'from pynecore.lib import line'),
+    pytest.param('plot(close if bar_index >= 3 else na)', '', id='conditional_value'),
+    pytest.param('p = plot(close)\nh = hline(1)\nfill(p, p)', '', id='declarations_used_by_fill'),
+    pytest.param('plot(close, style=plot.style_line)', '', id='style_argument'),
+    pytest.param('draw(close)', 'from pynecore.lib import plot as draw', id='import_alias'),
+    pytest.param('draw(close)', 'draw = plot', id='assigned_alias'),
+    pytest.param('draw = plot\nrender = draw\nrender(close)', '', id='chained_alias'),
+    pytest.param('draw(close)', 'from pynecore.lib.plot import plot as draw',
+                 id='submodule_import_alias'),
+    pytest.param('lib.plot.plot(close)', '', id='qualified_call'),
+    pytest.param('def helper():\n    return close\nplot(helper())', '', id='helper_value'),
+    pytest.param('def helper(plot):\n    if bar_index >= 3:\n        plot(close)\n'
+                 'helper(lambda x: x)', '', id='parameter_named_plot'),
+    pytest.param('if bar_index >= 3:\n    line.new(0, 1, 2, 3)\nplot(close)',
+                 'from pynecore.lib import line', id='conditional_non_plot_call'),
 ])
 def __test_unconditional_declarations_and_non_plot_calls_are_accepted__(body, preamble):
     """Unconditional plot calls, static aliases and conditional non-plot calls are accepted."""
@@ -121,9 +129,11 @@ def __test_same_named_non_builtin_functions_are_allowed__():
 
 
 @pytest.mark.parametrize('body', [
-    'if bar_index >= 3:\n    plot(close)',
-    'plot(close, "always")\nif bar_index >= 3:\n    plot(close, "late")',
-    'if bar_index < 3:\n    plot(close, "early")\nelse:\n    plot(close, "late")',
+    pytest.param('if bar_index >= 3:\n    plot(close)', id='conditional_only'),
+    pytest.param('plot(close, "always")\nif bar_index >= 3:\n    plot(close, "late")',
+                 id='conditional_after_unconditional'),
+    pytest.param('if bar_index < 3:\n    plot(close, "early")\nelse:\n    plot(close, "late")',
+                 id='both_branches'),
 ])
 def __test_invalid_plot_is_rejected_before_runner_creates_output__(tmp_path, syminfo, body):
     """An invalid plot scope fails at script load, before the plot CSV is created."""

@@ -178,25 +178,26 @@ g = other
 
 @pytest.mark.parametrize("body,name", [
     # Below the rebinding the name holds the assigned value
-    ("g = other\nresult = g(1 / 2)\n", 'module-after'),
+    pytest.param("g = other\nresult = g(1 / 2)\n", 'module-after', id='module_after'),
     # A rebinding standing BEFORE the loop has run by the time the loop does
-    ("g = other\nresult = ''\nfor _ in range(1):\n    result = g(1 / 2)\n",
-     'module-before-loop'),
+    pytest.param("g = other\nresult = ''\nfor _ in range(1):\n    result = g(1 / 2)\n",
+                 'module-before-loop', id='module_before_loop'),
     # ... and one inside the loop body has run by the second iteration, even
     # though it stands below the call
-    ("result = ''\nfor _ in range(1):\n    result = g(1 / 2)\n    g = other\n",
-     'module-inside-loop'),
+    pytest.param("result = ''\nfor _ in range(1):\n    result = g(1 / 2)\n    g = other\n",
+                 'module-inside-loop', id='module_inside_loop'),
     # The back edge of ANY enclosing loop counts, at whatever depth
-    ("result = ''\nfor _ in range(1):\n    for _ in range(1):\n"
-     "        result = g(1 / 2)\n    g = other\n", 'module-outer-loop'),
+    pytest.param("result = ''\nfor _ in range(1):\n    for _ in range(1):\n"
+                 "        result = g(1 / 2)\n    g = other\n", 'module-outer-loop',
+                 id='module_outer_loop'),
     # Inside a FUNCTION an assignment makes the name local to the whole body,
     # so the call above it never reaches the definition at all
-    ("def main(n: int):\n    result = g(1 / 2)\n    g = other\n    return result\n",
-     'function-scope'),
+    pytest.param("def main(n: int):\n    result = g(1 / 2)\n    g = other\n    return result\n",
+                 'function-scope', id='function_scope'),
     # ... and a function-scope loop does not change that either
-    ("def main(n: int):\n    result = ''\n    for _ in range(n):\n"
-     "        result = g(1 / 2)\n    g = other\n    return result\n",
-     'function-scope-loop'),
+    pytest.param("def main(n: int):\n    result = ''\n    for _ in range(n):\n"
+                 "        result = g(1 / 2)\n    g = other\n    return result\n",
+                 'function-scope-loop', id='function_scope_loop'),
 ])
 def __test_a_rebinding_the_call_cannot_outrun_still_shadows__(body: str, name: str):
     """ Only a module-level call written above the rebinding gets through """
@@ -209,15 +210,18 @@ def __test_a_rebinding_the_call_cannot_outrun_still_shadows__(body: str, name: s
 @pytest.mark.parametrize("body,name", [
     # A module-level loop COMPLETES before the statement below it runs, so its
     # back edge cannot carry a rebinding written outside it back into the body
-    ("result = ''\nfor _ in range(1):\n    result = g(1 / 2)\ng = other\n", 'module-loop'),
-    ("result = ''\nn = 1\nwhile n > 0:\n    result = g(1 / 2)\n    n = n - 1\ng = other\n",
-     'module-while'),
+    pytest.param("result = ''\nfor _ in range(1):\n    result = g(1 / 2)\ng = other\n",
+                 'module-loop', id='module_loop'),
+    pytest.param("result = ''\nn = 1\nwhile n > 0:\n    result = g(1 / 2)\n"
+                 "    n = n - 1\ng = other\n", 'module-while', id='module_while'),
     # Nested loops, with the rebinding outside both of them
-    ("result = ''\nfor _ in range(1):\n    for _ in range(1):\n"
-     "        result = g(1 / 2)\ng = other\n", 'module-nested-loops'),
+    pytest.param("result = ''\nfor _ in range(1):\n    for _ in range(1):\n"
+                 "        result = g(1 / 2)\ng = other\n", 'module-nested-loops',
+                 id='module_nested_loops'),
     # A rebinding inside a LATER loop is still below every call of this one
-    ("result = ''\nfor _ in range(1):\n    result = g(1 / 2)\n"
-     "for _ in range(1):\n    g = other\n", 'module-later-loop'),
+    pytest.param("result = ''\nfor _ in range(1):\n    result = g(1 / 2)\n"
+                 "for _ in range(1):\n    g = other\n", 'module-later-loop',
+                 id='module_later_loop'),
 ])
 def __test_a_module_loop_completes_before_the_rebinding__(body: str, name: str):
     """
@@ -251,20 +255,21 @@ g = other
 @pytest.mark.parametrize("body,name", [
     # The rebinding stands ABOVE the call and still never runs with it: one
     # branch of an ``if`` executes, the other does not
-    ("flag = True\nresult = ''\nif flag:\n    g = other\nelse:\n    result = g(1 / 2)\n",
-     'if-else'),
+    pytest.param("flag = True\nresult = ''\nif flag:\n    g = other\n"
+                 "else:\n    result = g(1 / 2)\n", 'if-else', id='if_else'),
     # ``elif`` is an ``if`` nested in the outer one's ``orelse``, so the same
     # first-divergence test separates it
-    ("flag = 1\nresult = ''\nif flag == 0:\n    g = other\n"
-     "elif flag == 1:\n    result = g(1 / 2)\n", 'elif'),
+    pytest.param("flag = 1\nresult = ''\nif flag == 0:\n    g = other\n"
+                 "elif flag == 1:\n    result = g(1 / 2)\n", 'elif', id='elif'),
     # One ``match`` case runs and the others do not
-    ("result = ''\nmatch 1:\n    case 0:\n        g = other\n"
-     "    case _:\n        result = g(1 / 2)\n", 'match'),
+    pytest.param("result = ''\nmatch 1:\n    case 0:\n        g = other\n"
+                 "    case _:\n        result = g(1 / 2)\n", 'match', id='match'),
     # A capture in a case PATTERN binds only when that case is the one taken:
     # the pattern that did not match bound nothing, so the fallback case's
     # call reaches the definition exactly as it would past an empty case body
-    ("subject = []\nresult = ''\nmatch subject:\n    case [g]:\n        pass\n"
-     "    case _:\n        result = g(1 / 2)\n", 'match-pattern-capture'),
+    pytest.param("subject = []\nresult = ''\nmatch subject:\n    case [g]:\n        pass\n"
+                 "    case _:\n        result = g(1 / 2)\n", 'match-pattern-capture',
+                 id='match_pattern_capture'),
 ])
 def __test_a_rebinding_in_a_branch_the_call_cannot_share_reaches_nothing__(body: str, name: str):
     """
@@ -290,30 +295,37 @@ def __test_a_rebinding_in_a_branch_the_call_cannot_share_reaches_nothing__(body:
 @pytest.mark.parametrize("body,name", [
     # A ``try`` body and its handler are NOT exclusive: the body runs until it
     # raises, so it may well have rebound the name before the handler starts
-    ("result = ''\ntry:\n    g = other\nexcept ValueError:\n    result = g(1 / 2)\n",
-     'try-handler'),
+    pytest.param("result = ''\ntry:\n    g = other\n"
+                 "except ValueError:\n    result = g(1 / 2)\n", 'try-handler', id='try_handler'),
     # Nor are a loop's body and its ``else``, which both run in the ordinary case
-    ("result = ''\nfor _ in range(1):\n    g = other\nelse:\n    result = g(1 / 2)\n",
-     'for-else'),
+    pytest.param("result = ''\nfor _ in range(1):\n    g = other\n"
+                 "else:\n    result = g(1 / 2)\n", 'for-else', id='for_else'),
     # Exclusive branches INSIDE a loop are only exclusive per iteration: the
     # next one is free to take the branch this one did not
-    ("flag = True\nresult = ''\nfor _ in range(2):\n    if flag:\n        g = other\n"
-     "    else:\n        result = g(1 / 2)\n", 'if-else-in-loop'),
+    pytest.param("flag = True\nresult = ''\nfor _ in range(2):\n"
+                 "    if flag:\n        g = other\n"
+                 "    else:\n        result = g(1 / 2)\n", 'if-else-in-loop', id='if_else_in_loop'),
     # Below the whole ``if`` there is no branch left to be separated by
-    ("flag = True\nif flag:\n    g = other\nresult = g(1 / 2)\n", 'after-the-if'),
+    pytest.param("flag = True\nif flag:\n    g = other\nresult = g(1 / 2)\n", 'after-the-if',
+                 id='after_the_if'),
     # A capture and the call in the SAME case: the pattern binds before the
     # body it belongs to runs
-    ("subject = [1]\nresult = ''\nmatch subject:\n    case [g]:\n"
-     "        result = g(1 / 2)\n    case _:\n        pass\n", 'match-same-case'),
+    pytest.param("subject = [1]\nresult = ''\nmatch subject:\n    case [g]:\n"
+                 "        result = g(1 / 2)\n    case _:\n        pass\n", 'match-same-case',
+                 id='match_same_case'),
     # A case GUARD runs and can still fail, handing the subject to the next
     # case, so the walrus in it has landed by the time that case's call does
-    ("subject = 1\nresult = ''\nmatch subject:\n    case 0 if (g := other):\n        pass\n"
-     "    case _:\n        result = g(1 / 2)\n", 'match-case-guard'),
+    pytest.param("subject = 1\nresult = ''\nmatch subject:\n"
+                 "    case 0 if (g := other):\n        pass\n"
+                 "    case _:\n        result = g(1 / 2)\n", 'match-case-guard',
+                 id='match_case_guard'),
     # A capture in a GUARDED case's pattern outlives the guard: the pattern
     # matched and bound it, and only the guard then sent the subject on to the
     # case below, which finds the name already rebound
-    ("subject = [other]\nresult = ''\nmatch subject:\n    case [g] if False:\n        pass\n"
-     "    case _:\n        result = g(1 / 2)\n", 'match-guarded-capture'),
+    pytest.param("subject = [other]\nresult = ''\nmatch subject:\n"
+                 "    case [g] if False:\n        pass\n"
+                 "    case _:\n        result = g(1 / 2)\n", 'match-guarded-capture',
+                 id='match_guarded_capture'),
 ])
 def __test_a_rebinding_the_branches_do_not_separate_still_shadows__(body: str, name: str):
     """ Only branches ONE pass cannot both take let the call through """
@@ -648,10 +660,10 @@ def main():
 @pytest.mark.parametrize("keyword,expected,codes", [
     # Pine's spelling of a parameter the library declares renamed: the proxy
     # hands it to the renamed parameter (``core/pine_method._adapt_exported_kwargs``)
-    ('type', 'f', []),
-    ('type__ren__', 'f', []),
+    pytest.param('type', 'f', [], id='pine_spelling'),
+    pytest.param('type__ren__', 'f', [], id='python_spelling'),
     # A name the definition declares under neither spelling is still no parameter
-    ('kind', '?', ['E0063']),
+    pytest.param('kind', '?', ['E0063'], id='unknown_keyword'),
 ])
 def __test_an_own_export_called_by_name_binds_a_renamed_keyword__(keyword: str, expected: str,
                                                                   codes: list[str]):

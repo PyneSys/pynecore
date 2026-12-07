@@ -79,20 +79,22 @@ def _lowered(source: str) -> str:
 @pytest.mark.parametrize("preamble,length,series", [
     # Not series: a literal, an input, the symbol, a never- or unconditionally
     # reassigned variable
-    ('', '8', False),
-    ('', 'inp', False),
-    ('n = 8 if syminfo.mintick > 0 else 9', 'n', False),
-    ('n = 8', 'n', False),
-    ('n = 8\nn = 9', 'n', False),
-    ('n = math.max(8, 2)', 'n', False),
+    pytest.param('', '8', False, id='literal'),
+    pytest.param('', 'inp', False, id='input'),
+    pytest.param('n = 8 if syminfo.mintick > 0 else 9', 'n', False, id='symbol_condition'),
+    pytest.param('n = 8', 'n', False, id='never_reassigned'),
+    pytest.param('n = 8\nn = 9', 'n', False, id='unconditionally_reassigned'),
+    pytest.param('n = math.max(8, 2)', 'n', False, id='math_of_constants'),
     # Series: anything reading the bar clock, even when its value never changes
-    ('n = 8 if bar_index >= 0 else 9', 'n', True),
-    ('n = math.max(8, 0 * bar_index)', 'n', True),
-    ('n = inp + 0 * bar_index', 'n', True),
+    pytest.param('n = 8 if bar_index >= 0 else 9', 'n', True, id='bar_index_condition'),
+    pytest.param('n = math.max(8, 0 * bar_index)', 'n', True, id='math_of_bar_index'),
+    pytest.param('n = inp + 0 * bar_index', 'n', True, id='input_plus_bar_index'),
     # ... a reassignment under a series condition
-    ('n = 8\nif bar_index < 0:\n    n = 9', 'n', True),
+    pytest.param('n = 8\nif bar_index < 0:\n    n = 9', 'n', True,
+                 id='reassigned_under_series_condition'),
     # ... and a ``var`` reassigned anywhere, even under a never-true condition
-    ('n: Persistent[int] = 8\nif bar_index < 0:\n    n = 9', 'n', True),
+    pytest.param('n: Persistent[int] = 8\nif bar_index < 0:\n    n = 9', 'n', True,
+                 id='var_reassigned_under_false_condition'),
 ])
 def __test_length_qualifier_selects_the_machine__(preamble: str, length: str, series: bool):
     """Each length form gets the machine TradingView runs for it"""

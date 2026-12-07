@@ -217,12 +217,15 @@ def main():
 
 @pytest.mark.parametrize('body', [
     # Its parameter has no type, and neither has anything built on it
-    '    def mid(length):\n        return (lib.ta.highest(length) + lib.ta.lowest(length)) / 2\n',
+    pytest.param('    def mid(length):\n'
+                 '        return (lib.ta.highest(length) + lib.ta.lowest(length)) / 2\n',
+                 id='untyped_parameter'),
     # A helper it calls is only typed by the calls that are made
-    '    def twice(value):\n        return scale(value)\n',
+    pytest.param('    def twice(value):\n        return scale(value)\n', id='calls_a_helper'),
     # One it would have called is never called either
-    '    def outer(value):\n        return inner(value)\n\n'
-    '    def inner(value):\n        return value + start\n',
+    pytest.param('    def outer(value):\n        return inner(value)\n\n'
+                 '    def inner(value):\n        return value + start\n',
+                 id='calls_an_uncalled_sibling'),
 ])
 def __test_a_nested_function_nothing_calls_has_no_instance__(body: str):
     """Pine types a function per call, so an untyped parameter of one never called is no gap"""
@@ -235,9 +238,11 @@ def __test_a_nested_function_nothing_calls_has_no_instance__(body: str):
 
 @pytest.mark.parametrize('body, scope', [
     # Every parameter states its type: the definition describes its one instance
-    ('    def shifted(length: int):\n        return missing(length)\n', 'main·shifted'),
+    pytest.param('    def shifted(length: int):\n        return missing(length)\n', 'main·shifted',
+                 id='annotated_parameter'),
     # A parameterless one is its own instance too
-    ('    def level():\n        return missing(start)\n', 'main·level'),
+    pytest.param('    def level():\n        return missing(start)\n', 'main·level',
+                 id='no_parameters'),
 ])
 def __test_a_nested_function_that_states_its_types_is_still_typed__(body: str, scope: str):
     """A never-called nested function whose parameters are all typed is still inferred."""
@@ -308,21 +313,21 @@ def _main_types(tmp_path: Path, body: str) -> tuple[dict[str, str], list[str]]:
 
 @pytest.mark.parametrize('body,expected', [
     # Two blocks each declaring their own: Pine scopes a variable to its block
-    ('if lib.bar_index > 0:\n    v = 1\n    lib.math.abs(v)\n'
-     'if lib.bar_index > 1:\n    v = "s"\n    w = v + "x"',
-     {'v': INT, 'v@2': STR}),
+    pytest.param('if lib.bar_index > 0:\n    v = 1\n    lib.math.abs(v)\n'
+                 'if lib.bar_index > 1:\n    v = "s"\n    w = v + "x"',
+                 {'v': INT, 'v@2': STR}, id='two_if_blocks'),
     # ... and so does a loop, for the variable it steps
-    ('for v in lib.array.new_int(1, 0):\n    lib.math.abs(v)\n'
-     'for v in lib.array.new_string(1, "s"):\n    w = v + "x"',
-     {'v': INT, 'v@2': STR}),
+    pytest.param('for v in lib.array.new_int(1, 0):\n    lib.math.abs(v)\n'
+                 'for v in lib.array.new_string(1, "s"):\n    w = v + "x"',
+                 {'v': INT, 'v@2': STR}, id='two_for_loops'),
     # A statement of the same block storing a type the variable cannot hold
     # starts another variable: nothing read above it is stored below
-    ('v = 1\nlib.math.abs(v)\nv = "s"\nw = v + "x"\nv = 2\nlib.math.abs(v)',
-     {'v': INT, 'v@2': STR, 'v@3': INT}),
+    pytest.param('v = 1\nlib.math.abs(v)\nv = "s"\nw = v + "x"\nv = 2\nlib.math.abs(v)',
+                 {'v': INT, 'v@2': STR, 'v@3': INT}, id='same_block_type_change'),
     # Two blocks may hold a number each without the float reaching the int
-    ('if lib.bar_index > 0:\n    v = 1\n    lib.math.abs(v)\n'
-     'if lib.bar_index > 1:\n    v = 2.5\n    lib.math.abs(v)',
-     {'v': INT, 'v@2': FLOAT}),
+    pytest.param('if lib.bar_index > 0:\n    v = 1\n    lib.math.abs(v)\n'
+                 'if lib.bar_index > 1:\n    v = 2.5\n    lib.math.abs(v)',
+                 {'v': INT, 'v@2': FLOAT}, id='int_and_float_blocks'),
 ])
 def __test_a_local_name_spelling_several_variables_is_bound_once_per_variable__(
         tmp_path: Path, body: str, expected: dict[str, str]):
@@ -334,11 +339,14 @@ def __test_a_local_name_spelling_several_variables_is_bound_once_per_variable__(
 
 @pytest.mark.parametrize('body,expected', [
     # Pine's ``:=`` on a variable declared above: one variable, a float from the start
-    ('v = 1\nlib.math.abs(v)\nv = 2.5\nlib.math.abs(v)', {'v': FLOAT}),
+    pytest.param('v = 1\nlib.math.abs(v)\nv = 2.5\nlib.math.abs(v)', {'v': FLOAT},
+                 id='reassigned_int_to_float'),
     # A value read where no variable of the name was declared in the block
-    ('if lib.bar_index > 0:\n    v = 1\nelse:\n    v = 2.5\nlib.math.abs(v)', {'v': FLOAT}),
+    pytest.param('if lib.bar_index > 0:\n    v = 1\nelse:\n    v = 2.5\nlib.math.abs(v)',
+                 {'v': FLOAT}, id='read_after_branches'),
     # A loop reads above the store what the round before stored
-    ('n = 0\nwhile n < 3:\n    n = n + 1\n    v = n\n    lib.math.abs(v)', {'n': INT, 'v': INT}),
+    pytest.param('n = 0\nwhile n < 3:\n    n = n + 1\n    v = n\n    lib.math.abs(v)',
+                 {'n': INT, 'v': INT}, id='loop_reads_previous_round'),
 ])
 def __test_a_local_name_spelling_one_variable_keeps_one_binding__(
         tmp_path: Path, body: str, expected: dict[str, str]):
@@ -350,9 +358,11 @@ def __test_a_local_name_spelling_one_variable_keeps_one_binding__(
 
 @pytest.mark.parametrize('body', [
     # Two branches read after them are one variable
-    'if lib.bar_index > 0:\n    v = 1\nelse:\n    v = "s"\nw = v + "x"',
+    pytest.param('if lib.bar_index > 0:\n    v = 1\nelse:\n    v = "s"\nw = v + "x"',
+                 id='branches_read_after'),
     # A loop body storing what the next round reads above it
-    'v = 1\nwhile lib.bar_index > 0:\n    lib.math.abs(v)\n    v = "s"',
+    pytest.param('v = 1\nwhile lib.bar_index > 0:\n    lib.math.abs(v)\n    v = "s"',
+                 id='loop_stores_for_next_round'),
 ])
 def __test_a_variable_holding_two_types_is_still_reported__(tmp_path: Path, body: str):
     """Pine rejects a variable whose assignments disagree"""
@@ -383,12 +393,14 @@ def __test_a_nested_function_splits_its_own_locals__(tmp_path: Path):
 
 @pytest.mark.parametrize('body', [
     # A scalar of another type at each call site
-    'def pick(value, other):\n    return other if lib.bar_index > 0 else value\n'
-    'a = pick(1, 2)\nb = pick("x", "y")',
+    pytest.param('def pick(value, other):\n    return other if lib.bar_index > 0 else value\n'
+                 'a = pick(1, 2)\nb = pick("x", "y")',
+                 id='scalar_per_call_site'),
     # A container of another element type at each call site
-    'def push(values, value):\n    lib.array.remove(values, 0)\n'
-    '    return lib.array.unshift(values, value)\n'
-    'push(lib.array.new_int(1, 0), 1)\npush(lib.array.new_float(1, 0.0), 1.5)',
+    pytest.param('def push(values, value):\n    lib.array.remove(values, 0)\n'
+                 '    return lib.array.unshift(values, value)\n'
+                 'push(lib.array.new_int(1, 0), 1)\npush(lib.array.new_float(1, 0.0), 1.5)',
+                 id='container_per_call_site'),
 ])
 def __test_a_body_typed_differently_per_call_site_is_typed__(tmp_path: Path, body: str):
     """Pine instantiates a function per call: what one stamp cannot spell is still no gap"""

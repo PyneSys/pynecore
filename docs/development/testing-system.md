@@ -5,7 +5,7 @@ title: "Testing System"
 description: "Understand PyneCore's testing system, where test scripts run as Pyne code. Review the test structure and how the framework checks behavior in its own runtime."
 icon: "science"
 date: "2025-03-31"
-lastmod: "2026-12-05"
+lastmod: "2026-12-07"
 draft: false
 toc: true
 categories: ["Development"]
@@ -99,7 +99,7 @@ def __test_modify_rejected_restores_pre_modify_active_intent__(tmp_path):
 
 The runner renders only the summary: the first paragraph of the docstring, joined into one line with its reStructuredText markup stripped. Write it to fit on one line anyway, because a wrapped summary prints as one overlong line.
 
-A default run prints the suite as a tree. Each directory's `__init__.py` docstring names its category (the `tNN_` prefix of the directory only orders the categories), the first line of a test module's docstring (after `@pyne`) is the title of the file, and every test prints one line with its result and summary. A file with a single test prints no title of its own, and a test that runs for a second or more shows its duration. `-v`, `-q` and an xdist run (`-n`) keep pytest's own output.
+A default run prints the suite as a tree. Each directory's `__init__.py` docstring names its category (the `tNN_` prefix of the directory only orders the categories), the first line of a test module's docstring (after `@pyne`) is the title of the file, and every test prints one line with its result and summary. A parametrized test prints its summary once, with one line per case below it, named by the case's [parameter id](writing-tests.md#parameter-ids). A file with a single test prints no title of its own, and a test that runs for a second or more shows its duration. `-v`, `-q` and an xdist run (`-n`) keep pytest's own output.
 
 ## Test Categories and Types
 

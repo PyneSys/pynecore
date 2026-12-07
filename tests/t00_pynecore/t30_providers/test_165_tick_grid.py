@@ -16,19 +16,19 @@ from pynecore.providers.ccxt import CCXTError, CCXTProvider
 
 
 @pytest.mark.parametrize(("mintick", "expected"), [
-    (0.01, (1, 100)),
-    (1.0, (1, 1)),
-    (0.05, (1, 20)),
-    (0.25, (1, 4)),
-    (1e-8, (1, 100_000_000)),
-    (5.0, (5, 1)),
-    (10.0, (10, 1)),
-    (2.5, (25, 10)),
-    (0.03, (3, 100)),
-    (0.0075, (75, 10_000)),
-    (0.000075, (75, 1_000_000)),
-    (0.00009, (9, 100_000)),
-    (7.5e-9, (3, 400_000_000)),
+    pytest.param(0.01, (1, 100), id="0.01"),
+    pytest.param(1.0, (1, 1), id="1.0"),
+    pytest.param(0.05, (1, 20), id="0.05"),
+    pytest.param(0.25, (1, 4), id="0.25"),
+    pytest.param(1e-8, (1, 100_000_000), id="1e-8"),
+    pytest.param(5.0, (5, 1), id="5.0"),
+    pytest.param(10.0, (10, 1), id="10.0"),
+    pytest.param(2.5, (25, 10), id="2.5"),
+    pytest.param(0.03, (3, 100), id="0.03"),
+    pytest.param(0.0075, (75, 10_000), id="0.0075"),
+    pytest.param(0.000075, (75, 1_000_000), id="0.000075"),
+    pytest.param(0.00009, (9, 100_000), id="0.00009"),
+    pytest.param(7.5e-9, (3, 400_000_000), id="7.5e-9"),
 ])
 def __test_tick_grid_reconstructs_mintick__(mintick: float, expected: tuple[int, int]):
     """Every tick maps to an integer pair whose quotient is the tick itself."""

@@ -189,7 +189,10 @@ def __test_entry_terminal_plugin_skip_not_released_by_reissue__():
     assert "L" not in engine.active_intents
 
 
-@pytest.mark.parametrize("level", [{"stop": 51_000.0}, {"limit": 51_000.0}])
+@pytest.mark.parametrize("level", [
+    pytest.param({"stop": 51_000.0}, id="stop_entry"),
+    pytest.param({"limit": 51_000.0}, id="limit_entry"),
+])
 def __test_crossed_single_level_entry_reject_goes_out_at_market__(level):
     """A single-level entry refused as already crossed is sent at market, not dropped."""
     # Measured live (Capital.com demo, 2026-11-23): a STOP entry whose trigger

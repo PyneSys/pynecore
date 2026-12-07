@@ -119,13 +119,15 @@ from pynecore.types import Series
 
 
 @pytest.mark.parametrize("elements", [
-    [INT, FLOAT],
-    [FLOAT, FLOAT, FLOAT],
-    [TYPELESS, TYPELESS],
-    [UNKNOWN, INT],
-    [object_ty(AWKWARD), INT],
-    [array_of(object_ty(AWKWARD)), map_of(STR, tuple_of([INT, object_ty(AWKWARD)]))],
-    [tuple_of([INT, tuple_of([FLOAT, BOOL])]), matrix_of(object_ty(AWKWARD)), COLOR],
+    pytest.param([INT, FLOAT], id='int_float'),
+    pytest.param([FLOAT, FLOAT, FLOAT], id='three_floats'),
+    pytest.param([TYPELESS, TYPELESS], id='two_na'),
+    pytest.param([UNKNOWN, INT], id='unknown_int'),
+    pytest.param([object_ty(AWKWARD), INT], id='awkward_class_int'),
+    pytest.param([array_of(object_ty(AWKWARD)), map_of(STR, tuple_of([INT, object_ty(AWKWARD)]))],
+                 id='awkward_array_and_map_of_tuple'),
+    pytest.param([tuple_of([INT, tuple_of([FLOAT, BOOL])]), matrix_of(object_ty(AWKWARD)), COLOR],
+                 id='nested_tuple_matrix_color'),
 ])
 def __test_a_tuple_round_trips_whatever_it_holds__(elements: list[str]):
     """

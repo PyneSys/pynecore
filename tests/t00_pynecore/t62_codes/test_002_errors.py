@@ -31,7 +31,10 @@ def _vectors() -> list[tuple[float, str]]:
         return [(float(row['value']), row['text']) for row in tomllib.load(f)['case']]
 
 
-@pytest.mark.parametrize(('value', 'text'), _vectors())
+_VECTORS = _vectors()
+
+
+@pytest.mark.parametrize(('value', 'text'), _VECTORS, ids=[repr(value) for value, _ in _VECTORS])
 def __test_format_arg_writes_the_shared_vectors__(value: float, text: str):
     """A number is written as the Rust ``format_arg`` writes it"""
     assert format_arg(value) == text

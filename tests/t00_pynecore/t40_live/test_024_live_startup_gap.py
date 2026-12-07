@@ -253,13 +253,19 @@ def _slot_keys(slots: tuple[int, ...], closes: list[tuple[int, float]]) -> list[
 
 @pytest.mark.parametrize("order, answer, expected", [
     # The history answers first: its bars are the slots' closes
-    (("rest", "s1", "s2"), _REST_BOTH, [(1, 901.0), (2, 902.0)]),
-    (("s1", "rest", "s2"), _REST_BOTH, [(1, 101.0), (2, 902.0)]),
-    (("s1", "s2", "rest"), _REST_BOTH, [(1, 101.0), (2, 102.0)]),
+    pytest.param(("rest", "s1", "s2"), _REST_BOTH, [(1, 901.0), (2, 902.0)],
+                 id="history_first"),
+    pytest.param(("s1", "rest", "s2"), _REST_BOTH, [(1, 101.0), (2, 902.0)],
+                 id="history_between"),
+    pytest.param(("s1", "s2", "rest"), _REST_BOTH, [(1, 101.0), (2, 102.0)],
+                 id="history_last"),
     # The history skips S1: once S2 is handed on, S1 can no longer follow it
-    (("rest", "s1", "s2"), _REST_LATER, [(2, 902.0)]),
-    (("s1", "rest", "s2"), _REST_LATER, [(1, 101.0), (2, 902.0)]),
-    (("s1", "s2", "rest"), _REST_LATER, [(1, 101.0), (2, 102.0)]),
+    pytest.param(("rest", "s1", "s2"), _REST_LATER, [(2, 902.0)],
+                 id="history_without_s1_first"),
+    pytest.param(("s1", "rest", "s2"), _REST_LATER, [(1, 101.0), (2, 902.0)],
+                 id="history_without_s1_between"),
+    pytest.param(("s1", "s2", "rest"), _REST_LATER, [(1, 101.0), (2, 102.0)],
+                 id="history_without_s1_last"),
 ])
 def __test_requested_fill_and_socket_share_one_cursor__(order, answer, expected):
     """A requested history fill and the socket's closes, in every arrival order
@@ -306,8 +312,8 @@ def __test_requested_fill_starts_after_the_stream_cursor__():
 
 @pytest.mark.parametrize("socket_during_query", [True, False])
 @pytest.mark.parametrize("answer, expected", [
-    (_REST_BOTH, [(1, 901.0), (2, 902.0)]),
-    ([(1, 901.0)], [(1, 901.0), (2, 102.0)]),
+    pytest.param(_REST_BOTH, [(1, 901.0), (2, 902.0)], id="history_has_both_slots"),
+    pytest.param([(1, 901.0)], [(1, 901.0), (2, 102.0)], id="history_has_first_slot_only"),
 ])
 def __test_startup_gap_and_socket_share_one_cursor__(socket_during_query, answer, expected):
     """The startup gap fill with socket closes of the same slots, early or late

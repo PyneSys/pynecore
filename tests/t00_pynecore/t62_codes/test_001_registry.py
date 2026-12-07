@@ -85,28 +85,42 @@ def __test_a_code_in_two_registries_is_rejected__():
 
 
 _BAD = [
-    ('[X0001]\nname="a"\nseverity="error"\ntitle="t"\nmessage="m"\nexplanation="e"',
-     "domain letter"),
-    ('[S0001]\nname="a"\nseverity="error"\ntitle="t"\nmessage="m"\nexplanation="e"',
-     "domain letter"),
-    ('[R0001]\nname="a"\nseverity="fatal"\ntitle="t"\nmessage="m"\nexplanation="e"',
-     "severity"),
-    ('[R0001]\nname="a"\nseverity="error"\ntitle="t"\nmessage="{x:>3}"\nexplanation="e"',
-     "placeholder"),
-    ('[R0001]\nname="a"\nseverity="error"\ntitle="t"\nmessage="m"', "fields"),
-    ('[R0001]\nname="a"\nseverity="error"\ntitle="t"\nmessage="m"\nexplanation="e"\n'
-     '[R0002]\nname="a"\nseverity="error"\ntitle="t"\nmessage="m"\nexplanation="e"', "unique"),
-    ('[R0001]\nname="a"\nseverity="error"\ntitle="t"\nmessage="m"\nfix="x"\nexplanation="e"',
-     "both"),
-    ('[R0001]\nname="a"\nseverity="error"\ntitle="t"\nmessage="m {a}"\nfix_title="t"\nfix="{b}"\n'
-     'explanation="e"', "only the message's parameters"),
-    ('[R0001]\nname="a"\nseverity="error"\ntitle="t"\nmessage="m {a}"\npython_message="{b}"\n'
-     'explanation="e"', "fields are"),
-    ('[R0001]\nname="runtime_error"\nseverity="error"\ntitle="t"\nmessage="m"\nexplanation="e"',
-     "built-in's"),
-    ('[R0001]\nname="a"\nseverity="error"\ntitle="t"\nmessage="m"\nexplanation="e"\n'
-     '[R0002]\nname="b"\nseverity="error"\ntitle="t"\nmessage="m"\nexplanation="e"\n'
-     'exception="AError"', "same exception class"),
+    pytest.param(
+        '[X0001]\nname="a"\nseverity="error"\ntitle="t"\nmessage="m"\nexplanation="e"',
+        "domain letter", id="unknown_domain"),
+    pytest.param(
+        '[S0001]\nname="a"\nseverity="error"\ntitle="t"\nmessage="m"\nexplanation="e"',
+        "domain letter", id="pynecomp_domain"),
+    pytest.param(
+        '[R0001]\nname="a"\nseverity="fatal"\ntitle="t"\nmessage="m"\nexplanation="e"',
+        "severity", id="unknown_severity"),
+    pytest.param(
+        '[R0001]\nname="a"\nseverity="error"\ntitle="t"\nmessage="{x:>3}"\nexplanation="e"',
+        "placeholder", id="placeholder_with_format_spec"),
+    pytest.param(
+        '[R0001]\nname="a"\nseverity="error"\ntitle="t"\nmessage="m"', "fields",
+        id="missing_explanation"),
+    pytest.param(
+        '[R0001]\nname="a"\nseverity="error"\ntitle="t"\nmessage="m"\nexplanation="e"\n'
+        '[R0002]\nname="a"\nseverity="error"\ntitle="t"\nmessage="m"\nexplanation="e"', "unique",
+        id="duplicate_name"),
+    pytest.param(
+        '[R0001]\nname="a"\nseverity="error"\ntitle="t"\nmessage="m"\nfix="x"\nexplanation="e"',
+        "both", id="fix_without_fix_title"),
+    pytest.param(
+        '[R0001]\nname="a"\nseverity="error"\ntitle="t"\nmessage="m {a}"\nfix_title="t"\n'
+        'fix="{b}"\nexplanation="e"', "only the message's parameters",
+        id="fix_with_foreign_parameter"),
+    pytest.param(
+        '[R0001]\nname="a"\nseverity="error"\ntitle="t"\nmessage="m {a}"\npython_message="{b}"\n'
+        'explanation="e"', "fields are", id="unknown_field"),
+    pytest.param(
+        '[R0001]\nname="runtime_error"\nseverity="error"\ntitle="t"\nmessage="m"\nexplanation="e"',
+        "built-in's", id="builtin_exception_class"),
+    pytest.param(
+        '[R0001]\nname="a"\nseverity="error"\ntitle="t"\nmessage="m"\nexplanation="e"\n'
+        '[R0002]\nname="b"\nseverity="error"\ntitle="t"\nmessage="m"\nexplanation="e"\n'
+        'exception="AError"', "same exception class", id="shared_exception_class"),
 ]
 
 

@@ -49,14 +49,14 @@ def __test_tostring_non_finite__(value: float, fmt_type: str, expected: str):
 
 
 @pytest.mark.parametrize("value,fmt_type,precision,expected", [
-    (INF, '', '#.###', "∞"),
-    (NEG_INF, '', '#.###', "-∞"),
-    (NAN, '', '#.###', "NaN"),
-    (INF, 'integer', '#.###', "∞"),
-    (INF, 'currency', '#.###', "$∞"),
-    (INF, _format.percent, '#.###', "∞%"),
-    (INF, '', '+#.##;-#.##', "+∞"),
-    (NAN, 'currency', '#.###', "NaN"),
+    pytest.param(INF, '', '#.###', "∞", id="inf"),
+    pytest.param(NEG_INF, '', '#.###', "-∞", id="neg_inf"),
+    pytest.param(NAN, '', '#.###', "NaN", id="nan"),
+    pytest.param(INF, 'integer', '#.###', "∞", id="inf_integer"),
+    pytest.param(INF, 'currency', '#.###', "$∞", id="inf_currency"),
+    pytest.param(INF, _format.percent, '#.###', "∞%", id="inf_percent"),
+    pytest.param(INF, '', '+#.##;-#.##', "+∞", id="inf_signed_pattern"),
+    pytest.param(NAN, 'currency', '#.###', "NaN", id="nan_currency"),
 ])
 def __test_format_non_finite__(value: float, fmt_type: str, precision: str, expected: str):
     """str.format's DecimalFormat affixes the infinity symbol but not NaN"""

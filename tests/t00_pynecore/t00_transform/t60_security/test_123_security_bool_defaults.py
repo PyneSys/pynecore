@@ -8,9 +8,11 @@ from pynecore.transformers.pine_type_rules import BOOL, FLOAT, get_ty, elements_
 
 
 @pytest.mark.parametrize('expression, helper, expected', [
-    ('close > open', '', BOOL),
-    ('check(close)', 'def check(value):\n    return value > open\n', BOOL),
-    ('pair()', 'def pair():\n    return close > open, close\n', 'tuple'),
+    pytest.param('close > open', '', BOOL, id='direct_comparison'),
+    pytest.param('check(close)', 'def check(value):\n    return value > open\n', BOOL,
+                 id='helper_fed_bool'),
+    pytest.param('pair()', 'def pair():\n    return close > open, close\n', 'tuple',
+                 id='tuple_return'),
 ])
 def __test_inferred_bool_defaults_have_no_anchor__(tmp_path, expression, helper, expected):
     """Direct and helper-fed bools, including tuple returns, get a mode-aware default."""

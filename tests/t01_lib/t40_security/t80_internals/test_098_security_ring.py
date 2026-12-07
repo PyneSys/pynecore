@@ -413,6 +413,10 @@ def _child_appender(sec_id, sync_name, sec_ids, condition, n, error_queue):
         error_queue.put(repr(exc))
 
 
+# Under pytest-xdist the worker process runs execnet's I/O thread, and Python warns
+# that forking a multi-threaded process may deadlock the child. The child only runs
+# the target function and never touches that thread's locks.
+@pytest.mark.filterwarnings('ignore:.*multi-threaded, use of fork:DeprecationWarning')
 @pytest.mark.skipif(
     not _FORK_AVAILABLE,
     reason="the child target function is module-local; spawn-mode children "

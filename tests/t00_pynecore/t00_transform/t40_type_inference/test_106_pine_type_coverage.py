@@ -160,11 +160,13 @@ def __test_the_guard_sees_a_dropped_stamp__():
 
 @pytest.mark.parametrize("source,expected", [
     # The plumbing types itself from the operands it wraps
-    ('wrap(a - b)', {'BinOp': FLOAT}),
-    ('wrap(a is not None and b is not None)', {'BoolOp': BOOL, 'Compare': BOOL}),
-    ('wrap((t := a))', {'NamedExpr': FLOAT}),
-    ('wrap(a if b else a)', {'IfExp': FLOAT}),
-    ('wrap(state[0].add)', {'Attribute': OBJECT, 'Subscript': OBJECT}),
+    pytest.param('wrap(a - b)', {'BinOp': FLOAT}, id='binop'),
+    pytest.param('wrap(a is not None and b is not None)', {'BoolOp': BOOL, 'Compare': BOOL},
+                 id='boolop_of_compares'),
+    pytest.param('wrap((t := a))', {'NamedExpr': FLOAT}, id='walrus'),
+    pytest.param('wrap(a if b else a)', {'IfExp': FLOAT}, id='ifexp'),
+    pytest.param('wrap(state[0].add)', {'Attribute': OBJECT, 'Subscript': OBJECT},
+                 id='attribute_of_subscript'),
 ])
 def __test_stamp_lowering_types_the_plumbing__(source: str, expected: dict[str, str]):
     """Emitted machinery is typed mechanically from its typed operands"""

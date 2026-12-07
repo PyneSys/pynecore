@@ -211,20 +211,21 @@ def main(r: float):
 
 @pytest.mark.parametrize("params,shapes,expected", [
     # Exact first, in any declaration order
-    ([('f',), ('i',)], ['i'], 1),
+    pytest.param([('f',), ('i',)], ['i'], 1, id='exact_beats_widening'),
     # An int widens to a float only where nothing takes it exactly
-    ([('f',), ('s',)], ['i'], 0),
+    pytest.param([('f',), ('s',)], ['i'], 0, id='int_widens_to_float'),
     # The element type of a container decides
-    ([('a:o:lib#Box',), ('a:o:lib#Line',)], ['a:o:lib#Line'], 1),
+    pytest.param([('a:o:lib#Box',), ('a:o:lib#Line',)], ['a:o:lib#Line'], 1,
+                 id='container_element_decides'),
     # No implicit conversion between container element types
-    ([('a:f',)], ['a:i'], None),
+    pytest.param([('a:f',)], ['a:i'], None, id='no_container_element_conversion'),
     # Two exact answers are no answer
-    ([('i',), ('i',)], ['i'], None),
+    pytest.param([('i',), ('i',)], ['i'], None, id='two_exact_answers'),
     # An argument type that is not settled decides nothing
-    ([('i',), ('f',)], ['?'], None),
-    ([('i',), ('f',)], ['*'], None),
+    pytest.param([('i',), ('f',)], ['?'], None, id='unsettled_argument'),
+    pytest.param([('i',), ('f',)], ['*'], None, id='wildcard_argument'),
     # Nor does a declared type that is not
-    ([('?',), ('f',)], ['f'], None),
+    pytest.param([('?',), ('f',)], ['f'], None, id='unsettled_declared_type'),
 ])
 def __test_pines_own_static_selection__(params, shapes, expected):
     """ ``pine_choice`` is Pine's rule over the static types alone """
@@ -346,41 +347,48 @@ HIGHEST = (ImplSig(('f', 'i'), 2, False, 'src', 'nn'), ImplSig(('i',), 1, False,
 
 @pytest.mark.parametrize("impls,pin,expected", [
     # The exact pass first: the int implementation of either declaration order
-    ((ImplSig(('f',), 1, False, 'f', 'n'), ImplSig(('i',), 1, False, 'i', 'n')), 'i', 'i'),
+    pytest.param((ImplSig(('f',), 1, False, 'f', 'n'), ImplSig(('i',), 1, False, 'i', 'n')),
+                 'i', 'i', id='exact_pass_first'),
     # No exact match: the widening pass takes the int witness for the float
-    ((ImplSig(('f',), 1, False, 'f', 'n'),), 'i', 'f'),
+    pytest.param((ImplSig(('f',), 1, False, 'f', 'n'),), 'i', 'f', id='int_widens_to_float'),
     # ... and the float witness for an int
-    ((ImplSig(('i',), 1, False, 'i', 'n'),), 'f', 'i'),
+    pytest.param((ImplSig(('i',), 1, False, 'i', 'n'),), 'f', 'i', id='float_witness_for_int'),
     # ... but nothing else: a bool is no number to either pass
-    ((ImplSig(('i',), 1, False, 'i', 'n'),), 'b', None),
+    pytest.param((ImplSig(('i',), 1, False, 'i', 'n'),), 'b', None, id='bool_is_no_number'),
     # ``ta.highest(int_source, 14)``: no implementation takes two ints exactly,
     # and the widening pass takes the int source for ``source: float``
-    (HIGHEST, 'ii', 'src'),
-    (HIGHEST, 'i', 'len'),
+    pytest.param(HIGHEST, 'ii', 'src', id='highest_int_source'),
+    pytest.param(HIGHEST, 'i', 'len', id='highest_length_only'),
     # The wildcard rule: the witnessed positions alone, and only a single
     # implementation taking them is an answer
-    (HIGHEST, '*i', 'src'),
-    ((ImplSig(('f', 'i'), 2, False, 'A', 'nn'),
-     ImplSig(('s', 'i'), 2, False, 'B', 'nn')), '*i', None),
+    pytest.param(HIGHEST, '*i', 'src', id='highest_wildcard_source'),
+    pytest.param((ImplSig(('f', 'i'), 2, False, 'A', 'nn'),
+                 ImplSig(('s', 'i'), 2, False, 'B', 'nn')), '*i', None,
+                 id='wildcard_two_candidates'),
     # ... in the first pass any implementation answers, the widening one too
-    ((ImplSig(('f', 'f'), 2, False, 'A', 'nn'),
-     ImplSig(('s', 'b'), 2, False, 'B', 'nn')), '*i', 'A'),
+    pytest.param((ImplSig(('f', 'f'), 2, False, 'A', 'nn'),
+                 ImplSig(('s', 'b'), 2, False, 'B', 'nn')), '*i', 'A',
+                 id='wildcard_first_pass_answers'),
     # A default the exact pass rejects is checked again by the widening pass
-    ((ImplSig(('i', 'f'), 1, False, 'x', 'nn', wide_fits='ny'),), 'i', 'x'),
+    pytest.param((ImplSig(('i', 'f'), 1, False, 'x', 'nn', wide_fits='ny'),), 'i', 'x',
+                 id='rejected_default_widened'),
     # ... and where the shape does not say how, there is no answer
-    ((ImplSig(('i', 'f'), 1, False, 'x', 'nn'),), 'i', None),
+    pytest.param((ImplSig(('i', 'f'), 1, False, 'x', 'nn'),), 'i', None,
+                 id='default_shape_unknown'),
     # An acceptance spec decides a position its Pine type does not: ``int | float``
-    ((ImplSig(('f',), 1, False, 'union', 'n', accepts=('if/if',)),
-     ImplSig(('i',), 1, False, 'i', 'n')), 'i', 'union'),
-    ((ImplSig(('f',), 1, False, 'unknown', 'n', accepts=('?',)),), 'i', None),
+    pytest.param((ImplSig(('f',), 1, False, 'union', 'n', accepts=('if/if',)),
+                 ImplSig(('i',), 1, False, 'i', 'n')), 'i', 'union', id='acceptance_spec_union'),
+    pytest.param((ImplSig(('f',), 1, False, 'unknown', 'n', accepts=('?',)),), 'i', None,
+                 id='acceptance_spec_unknown'),
     # A keyword-only parameter is what the positional half checks the second
     # argument against, and this shape does not say how
-    ((ImplSig(('i',), 1, False, 'x', 'nn'), ImplSig(('i', 'i'), 2, False, 'y', 'nn')),
-     'ii', None),
+    pytest.param((ImplSig(('i',), 1, False, 'x', 'nn'), ImplSig(('i', 'i'), 2, False, 'y', 'nn')),
+                 'ii', None, id='keyword_only_second_argument'),
     # A ``**kwargs`` takes shapes this does not model
-    ((ImplSig(('i',), 1, False, 'x', 'n', kwarg=True),), 'i', None),
+    pytest.param((ImplSig(('i',), 1, False, 'x', 'n', kwarg=True),), 'i', None,
+                 id='kwargs_not_modelled'),
     # An unwitnessable character
-    (HIGHEST, 'ix', None),
+    pytest.param(HIGHEST, 'ix', None, id='unwitnessable_character'),
 ])
 def __test_the_pin_resolves_the_way_the_runtime_does__(impls: tuple[ImplSig, ...], pin: str,
                                                        expected: str | None):

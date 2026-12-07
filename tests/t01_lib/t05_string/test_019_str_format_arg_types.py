@@ -27,9 +27,9 @@ def __test_formattable_arguments_pass__():
 
 
 @pytest.mark.parametrize("value, type_name", [
-    (matrix.new(2, 2, 1.5), "Matrix"),
-    (color.red, "Color"),
-    (map.new(), "dict"),
+    pytest.param(matrix.new(2, 2, 1.5), "Matrix", id="matrix"),
+    pytest.param(color.red, "Color", id="color"),
+    pytest.param(map.new(), "dict", id="map"),
 ])
 def __test_unformattable_argument_is_rejected__(value, type_name):
     """a matrix, color or map argument raises, even when no placeholder reads it"""

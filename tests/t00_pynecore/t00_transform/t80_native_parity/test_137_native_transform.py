@@ -1071,7 +1071,7 @@ def __test_slot_steps_reject_what_python_rejects__():
 @pytest.mark.parametrize('literal', [
     '99999999999999999999', '-99999999999999999999', '9223372036854775807',
     '-9223372036854775808', '+9007199254740993', '9223372036854776832', '-9223372036854778880',
-    '1' + '0' * 308,
+    pytest.param('1' + '0' * 308, id='ten_pow_308'),
 ])
 def __test_slot_steps_convert_a_persistent_int_beyond_64_bits__(literal):
     """A persistent int literal beyond 64 bits converts natively like ``float(int)``.
@@ -1374,17 +1374,24 @@ def __test_requirements_and_inputs_match_python__():
 
 
 @pytest.mark.parametrize('source', [
-    'x = lib.input.int(1)\n',
-    'g = lambda k=lib.input.source(close): k\n',
-    'def main():\n    y = lib.input.float(1.0)\n',
-    'def main():\n    def inner(p=lib.input.source(open)):\n        pass\n',
-    'def main():\n    f = lambda k=lib.input.source(close): k\n',
-    'def main():\n    async def coro(m=lib.input.source(close)):\n        pass\n',
-    'def main(n=max(lib.input.int(1), 2)):\n    pass\n',
-    'def main(n=lib.input.int(lib.input.int(1))):\n    pass\n',
-    'def posonly(a=lib.input.source(close), /, b=1):\n    pass\n',
-    'class C:\n    def main(self, s=lib.input.source(lib.close)):\n        pass\n',
-    'if True:\n    def main(n=lib.input(1)):\n        pass\n',
+    pytest.param('x = lib.input.int(1)\n', id='module_level_assignment'),
+    pytest.param('g = lambda k=lib.input.source(close): k\n', id='module_level_lambda_default'),
+    pytest.param('def main():\n    y = lib.input.float(1.0)\n', id='main_body'),
+    pytest.param('def main():\n    def inner(p=lib.input.source(open)):\n        pass\n',
+                 id='nested_def_default'),
+    pytest.param('def main():\n    f = lambda k=lib.input.source(close): k\n',
+                 id='lambda_default_in_main'),
+    pytest.param('def main():\n    async def coro(m=lib.input.source(close)):\n        pass\n',
+                 id='async_def_default_in_main'),
+    pytest.param('def main(n=max(lib.input.int(1), 2)):\n    pass\n', id='wrapped_in_main_default'),
+    pytest.param('def main(n=lib.input.int(lib.input.int(1))):\n    pass\n',
+                 id='nested_in_main_default'),
+    pytest.param('def posonly(a=lib.input.source(close), /, b=1):\n    pass\n',
+                 id='non_main_function_default'),
+    pytest.param('class C:\n    def main(self, s=lib.input.source(lib.close)):\n        pass\n',
+                 id='method_named_main_default'),
+    pytest.param('if True:\n    def main(n=lib.input(1)):\n        pass\n',
+                 id='conditional_main_default'),
 ])
 def __test_input_outside_main_defaults_is_rejected_natively__(source):
     """The native Input step rejects an input call outside main()'s parameter defaults.

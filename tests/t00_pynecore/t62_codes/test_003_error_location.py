@@ -51,10 +51,10 @@ def __test_python_exceptions_get_their_codes__():
 
 
 @pytest.mark.parametrize(('source', 'message'), [
-    ('int(float("inf"))\n', INFINITY_TO_INT),
-    ('int(float("nan"))\n', NAN_TO_INT),
-    ('round(float("inf"))\n', INFINITY_TO_INT),
-    ('round(float("nan"))\n', NAN_TO_INT),
+    pytest.param('int(float("inf"))\n', INFINITY_TO_INT, id='int_of_inf'),
+    pytest.param('int(float("nan"))\n', NAN_TO_INT, id='int_of_nan'),
+    pytest.param('round(float("inf"))\n', INFINITY_TO_INT, id='round_of_inf'),
+    pytest.param('round(float("nan"))\n', NAN_TO_INT, id='round_of_nan'),
 ])
 def __test_cpython_messages_the_codes_are_read_from__(tmp_path: Path, source: str,
                                                        message: str):

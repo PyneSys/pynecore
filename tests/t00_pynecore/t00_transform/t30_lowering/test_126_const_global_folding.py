@@ -94,12 +94,13 @@ def __test_parameters_shadow_module_constants__(parameters, call):
 
 @pytest.mark.parametrize('binding', [
     'N = 6',
-    'for N in (6,):\n        pass',
+    pytest.param('for N in (6,):\n        pass', id='for_target'),
     'import math as N',
     'from math import pi as N',
-    'def N():\n        return 6',
-    'class N:\n        pass',
-    'try:\n        pass\n    except Exception as N:\n        pass',
+    pytest.param('def N():\n        return 6', id='function_definition'),
+    pytest.param('class N:\n        pass', id='class_definition'),
+    pytest.param('try:\n        pass\n    except Exception as N:\n        pass',
+                 id='except_handler_name'),
 ])
 def __test_local_bindings_shadow_globals_for_the_whole_function__(binding):
     """A local binding anywhere in a function shadows the module constant in all of it."""
@@ -136,7 +137,7 @@ def main():
     'N = 6',
     'N += 1',
     'del N',
-    'if True:\n    N = 6',
+    pytest.param('if True:\n    N = 6', id='conditional_assignment'),
     'import math as N',
 ])
 def __test_rebound_module_values_are_not_captured__(rebinding):
@@ -150,10 +151,10 @@ def __test_rebound_module_values_are_not_captured__(rebinding):
     'from math import pi as N',
     'import math as N',
     'from math import *',
-    'if True:\n    from math import *',
-    'match 6:\n    case N:\n        pass',
-    'match [6]:\n    case [*N]:\n        pass',
-    'match {}:\n    case {**N}:\n        pass',
+    pytest.param('if True:\n    from math import *', id='conditional_wildcard_import'),
+    pytest.param('match 6:\n    case N:\n        pass', id='match_capture_pattern'),
+    pytest.param('match [6]:\n    case [*N]:\n        pass', id='match_star_pattern'),
+    pytest.param('match {}:\n    case {**N}:\n        pass', id='match_double_star_pattern'),
 ])
 def __test_rebinding_statement_ends_a_constant_chain__(rebinding):
     """A statement that rebinds a constant ends its constant chain at module level."""

@@ -106,8 +106,19 @@ os.environ['PYNE_NO_COLOR_LOG'] = '1'
 # A category is the first docstring line of the directory's ``__init__.py``
 # (the ``tNN_`` prefix of the directory only orders them), a file title is the
 # first line of the test module's docstring after ``@pyne``. Files with a single
-# test print no title of their own: the test line already says the same.
+# test print no title of their own: the test line already says the same. A
+# parametrized test prints its summary once, then one line per case named by
+# its parameter id.
 #
+
+#: The markers of the suite; ``pytest.ini`` deselects ``live`` and ``exhaustive`` by default.
+_MARKERS = (
+    "live: tests that connect to live exchange websockets (use -m live to run)",
+    "exhaustive: the full product of a generated test matrix, beyond the default slice "
+    "(use -m exhaustive to run; see docs/development/testing-system.md)",
+    "python_only(reason): the test relies on the CPython runtime itself "
+    "(skipped under an alternative PYNE_BACKEND, runs normally on CPython)",
+)
 
 #: A test that runs at least this long prints its duration on its line.
 SLOW_TEST_SECONDS = 1.0
@@ -211,16 +222,46 @@ def _test_summary(item: pytest.Item) -> str:
     return _prettify(getattr(item, 'originalname', item.name))
 
 
+#: The longest parameter id a case may have; it is a label, not the value itself.
+MAX_CASE_ID_LENGTH = 90
+
+
+def _case_id_problem(callspec: Any) -> str | None:
+    """Why the id of a parametrized case is not a readable label, or ``None`` when it is.
+
+    pytest builds an id from the parameter values: a string value goes in whole, with
+    newlines and non-ASCII characters escaped, and any other object becomes its
+    argument name and index (``args0``). Such an id fills the tree, ``-v`` and the
+    failure headers with source code or numbering instead of naming the case.
+    """
+    case_id: str = callspec.id
+    hint = "name the case with pytest.param(..., id=...) or ids=[...]"
+    if '\\' in case_id:
+        return f"the parameter id {case_id[:60]!r} is escaped text: {hint}"
+    if len(case_id) > MAX_CASE_ID_LENGTH:
+        return (f"the parameter id {case_id[:60]!r}... is longer than "
+                f"{MAX_CASE_ID_LENGTH} characters: {hint}")
+    for part in case_id.split('-'):
+        for argname in callspec.params:
+            if re.fullmatch(re.escape(argname) + r'\d+', part):
+                return f"the parameter id {case_id!r} numbers the value {argname!r}: {hint}"
+    return None
+
+
 @dataclass(frozen=True, slots=True)
 class _ReportLine:
     """Where a test sits in the printed tree, and how its line reads."""
     categories: tuple[str, ...]
     file_title: str | None
     summary: str
-    params: str
+    #: The test function, without the parameter id
+    function: str
+    #: The parameter id of a parametrized case, ``None`` for a plain test
+    case: str | None
 
 
 _REPORT_LINE = pytest.StashKey[_ReportLine]()
+_CASE_ID_PROBLEM = pytest.StashKey[str]()
 
 
 @pytest.hookimpl(trylast=True)  # sorts and labels what the other hooks selected
@@ -237,8 +278,12 @@ def pytest_collection_modifyitems(items: list[pytest.Item]):
             categories=_categories(item.path),
             file_title=_file_title(item.path) if tests_per_file[item.path] > 1 else None,
             summary=_test_summary(item),
-            params=callspec.id if callspec is not None else '',
+            function=item.nodeid.split('[', 1)[0],
+            case=callspec.id if callspec is not None else None,
         )
+        problem = _case_id_problem(callspec) if callspec is not None else None
+        if problem is not None:
+            item.stash[_CASE_ID_PROBLEM] = problem
 
 
 @pytest.hookimpl(wrapper=True)
@@ -262,6 +307,8 @@ class _TreeReport:
         self._reporter = reporter
         self._printed_categories: tuple[str, ...] = ()
         self._printed_file: str | None = None
+        # The parametrized test whose summary heads the case lines printed last
+        self._printed_function: str | None = None
         # The report pytest's reporter is logging right now
         self._logging: pytest.TestReport | None = None
         # The tree replaces the per-file progress line of the default output
@@ -294,7 +341,11 @@ class _TreeReport:
         return result
 
     def _print(self, report: pytest.TestReport, line: _ReportLine) -> None:
-        """Print the headings the test opens, then its own line."""
+        """Print the headings the test opens, then its own line.
+
+        A parametrized test prints its summary once, as the heading of its cases,
+        and each case on its own line by its parameter id.
+        """
         categories = line.categories
         if categories != self._printed_categories:
             common = 0
@@ -305,13 +356,23 @@ class _TreeReport:
                 self._heading(level, categories[level], purple=level == 0, cyan=level > 0)
             self._printed_categories = categories
             self._printed_file = None
+            self._printed_function = None
 
         depth = len(categories)
         if line.file_title is not None:
             if line.file_title != self._printed_file:
                 self._heading(depth, '▸ ' + line.file_title)
+                self._printed_function = None
             depth += 1
         self._printed_file = line.file_title
+
+        label = line.summary
+        if line.case is not None:
+            if line.function != self._printed_function:
+                self._reporter.write('\n' + ' ' * INDENT * depth + line.summary)
+            depth += 1
+            label = line.case
+        self._printed_function = line.function if line.case is not None else None
 
         if report.passed:
             mark, markup = '✓', {'green': True}
@@ -319,9 +380,7 @@ class _TreeReport:
             mark, markup = '✗', {'red': True}
         else:
             mark, markup = '»', {'yellow': True}
-        text = f'{mark} {line.summary}'
-        if line.params:
-            text += f'  [{line.params}]'
+        text = f'{mark} {label}'
         if report.failed and report.when != 'call':
             text += f'  (error in {report.when})'
         self._reporter.write('\n' + ' ' * INDENT * depth + text, **markup)
@@ -334,11 +393,18 @@ class _TreeReport:
 
 @pytest.hookimpl(trylast=True)  # the terminal reporter must exist already
 def pytest_configure(config: pytest.Config):
-    """Add ``module_func_line`` to log records and install :class:`_TreeReport`.
+    """Register the suite's markers, add ``module_func_line`` to log records and
+    install :class:`_TreeReport`.
 
-    A verbose or quiet run keeps pytest's own output, and so does a run spread
-    over xdist workers, whose results arrive interleaved and would break the tree.
+    The markers are registered here rather than in a ``pytest.ini``: the suite runs
+    under ``pynecore/pytest.ini`` and under the monorepo's, and one place keeps them
+    from drifting apart. A verbose or quiet run keeps pytest's own output, and so does
+    a run spread over xdist workers, whose results arrive interleaved and would break
+    the tree.
     """
+    for marker in _MARKERS:
+        config.addinivalue_line('markers', marker)
+
     old_factory = logging.getLogRecordFactory()
 
     def record_factory(*args, **kwargs):
@@ -551,7 +617,13 @@ def pytest_runtest_setup(item: pytest.Item) -> Generator[None, None, None]:
     of the last script collected) would silently change what a later test sees. The
     ``syminfo`` state is recorded here and put back after the test; the script timeframe
     is cleared, and a script run publishes its own again.
+
+    A parametrized case whose id is not a readable label fails here, before its fixtures
+    (see :func:`_case_id_problem`).
     """
+    problem = item.stash.get(_CASE_ID_PROBLEM, None)
+    if problem is not None:
+        pytest.fail(problem, pytrace=False)
     pyne_lib._script_timeframe = None
     item.stash[_SYMINFO_STATE] = {
         name: (value, value.copy() if isinstance(value, (list, dict)) else None)

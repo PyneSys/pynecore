@@ -340,8 +340,8 @@ def __test_update_unrealized_pnl_marks_to_market__():
 @pytest.mark.parametrize(
     ("side", "entries", "marks"),
     [
-        ("buy", [(2.0, 100.0, 4.0), (1.0, 120.0, 3.0)], [130.0, 90.0]),
-        ("sell", [(2.0, 100.0, 4.0), (1.0, 80.0, 3.0)], [70.0, 110.0]),
+        pytest.param("buy", [(2.0, 100.0, 4.0), (1.0, 120.0, 3.0)], [130.0, 90.0], id="long"),
+        pytest.param("sell", [(2.0, 100.0, 4.0), (1.0, 80.0, 3.0)], [70.0, 110.0], id="short"),
     ],
 )
 def __test_update_unrealized_pnl_updates_each_open_trade__(side, entries, marks):

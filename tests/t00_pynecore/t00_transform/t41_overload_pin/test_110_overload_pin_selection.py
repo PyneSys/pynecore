@@ -124,40 +124,47 @@ def main(r: int):
 
 @pytest.mark.parametrize("impls,pin,expected", [
     # The implementation whose parameters ARE the pin, in either order
-    ([ImplSig(('i',), 1, False, 'i', 'n'), ImplSig(('f',), 1, False, 'f', 'n')], 'i', 'i'),
-    ([ImplSig(('f',), 1, False, 'f', 'n'), ImplSig(('i',), 1, False, 'i', 'n')], 'i', 'i'),
-    ([ImplSig(('i', 'i'), 2, False, 'A', 'nn'),
-      ImplSig(('f', 'i'), 2, False, 'B', 'nn')], 'ii', 'A'),
+    pytest.param([ImplSig(('i',), 1, False, 'i', 'n'), ImplSig(('f',), 1, False, 'f', 'n')],
+                 'i', 'i', id='exact_int_listed_first'),
+    pytest.param([ImplSig(('f',), 1, False, 'f', 'n'), ImplSig(('i',), 1, False, 'i', 'n')],
+                 'i', 'i', id='exact_int_listed_second'),
+    pytest.param([ImplSig(('i', 'i'), 2, False, 'A', 'nn'),
+                  ImplSig(('f', 'i'), 2, False, 'B', 'nn')], 'ii', 'A', id='exact_two_positions'),
     # No exact match: the exact pass answers nothing, and the widening pass that
     # takes the int for the float is ``resolve_pin``'s (``RESOLVED_PINS`` below)
-    ([ImplSig(('f',), 1, False, 'f', 'n')], 'i', None),
+    pytest.param([ImplSig(('f',), 1, False, 'f', 'n')], 'i', None, id='no_exact_match'),
     # An earlier implementation that takes anything would win on declaration
     # order, so the site is unanswerable rather than overruled
-    ([ImplSig(('?',), 1, False, 'x', 'n'), ImplSig(('i',), 1, False, 'i', 'n')], 'i', None),
-    ([ImplSig(('i',), 1, False, 'i', 'n'), ImplSig(('?',), 1, False, 'x', 'n')], 'i', 'i'),
+    pytest.param([ImplSig(('?',), 1, False, 'x', 'n'), ImplSig(('i',), 1, False, 'i', 'n')],
+                 'i', None, id='earlier_takes_anything'),
+    pytest.param([ImplSig(('i',), 1, False, 'i', 'n'), ImplSig(('?',), 1, False, 'x', 'n')],
+                 'i', 'i', id='later_takes_anything'),
     # An implementation the defaults let take one argument is reached only by
     # the selector's SECOND half, so the exact-arity one wins wherever there
     # is one, whatever the declaration order
-    ([ImplSig(('i', 'f'), 1, False, 'x', 'ny'),
-      ImplSig(('i',), 1, False, 'i', 'n')], 'i', 'i'),
+    pytest.param([ImplSig(('i', 'f'), 1, False, 'x', 'ny'),
+                  ImplSig(('i',), 1, False, 'i', 'n')], 'i', 'i', id='exact_arity_beats_defaulted'),
     # ... and answers the pin itself where there is not
-    ([ImplSig(('i', 'i'), 1, False, 'x', 'ny'),
-      ImplSig(('f',), 1, False, 'f', 'n')], 'i', 'x'),
+    pytest.param([ImplSig(('i', 'i'), 1, False, 'x', 'ny'),
+                  ImplSig(('f',), 1, False, 'f', 'n')], 'i', 'x', id='defaulted_answers_alone'),
     # A default the exact pass would REJECT (an int default under a float
     # parameter) takes the implementation out of that pass entirely
-    ([ImplSig(('i', 'f'), 1, False, 'x', 'nn')], 'i', None),
+    pytest.param([ImplSig(('i', 'f'), 1, False, 'x', 'nn')], 'i', None,
+                 id='default_rejected_by_exact_pass'),
     # A default this pass cannot type leaves the site unanswerable
-    ([ImplSig(('i', 'i'), 1, False, 'x', 'n?')], 'i', None),
+    pytest.param([ImplSig(('i', 'i'), 1, False, 'x', 'n?')], 'i', None, id='untypable_default'),
     # A parameter beyond the pin with no default at all: the bind fails
-    ([ImplSig(('i', 'i'), 2, False, 'x', 'nn')], 'i', None),
+    pytest.param([ImplSig(('i', 'i'), 2, False, 'x', 'nn')], 'i', None, id='required_beyond_pin'),
     # A keyword-only parameter is bound and type-checked with the rest, so a
     # fitting default keeps the implementation and a rejected one drops it
-    ([ImplSig(('i',), 1, False, 'x', 'ny')], 'i', 'x'),
-    ([ImplSig(('i',), 1, False, 'x', 'nn')], 'i', None),
+    pytest.param([ImplSig(('i',), 1, False, 'x', 'ny')], 'i', 'x', id='keyword_only_default_fits'),
+    pytest.param([ImplSig(('i',), 1, False, 'x', 'nn')], 'i', None,
+                 id='keyword_only_default_rejected'),
     # A ``*args`` implementation can take any shape and matches none exactly
-    ([ImplSig((), 0, True, 'x', ''), ImplSig(('i',), 1, False, 'i', 'n')], 'i', None),
+    pytest.param([ImplSig((), 0, True, 'x', ''), ImplSig(('i',), 1, False, 'i', 'n')], 'i', None,
+                 id='star_args_matches_nothing_exactly'),
     # An arity nothing answers
-    ([ImplSig(('i',), 1, False, 'i', 'n')], 'ii', None),
+    pytest.param([ImplSig(('i',), 1, False, 'i', 'n')], 'ii', None, id='arity_nothing_answers'),
 ])
 def __test_the_static_selection_is_the_exact_pass__(impls: list[ImplSig], pin: str,
                                                     expected: str | None):
@@ -393,36 +400,46 @@ HOLDER_TY = object_ty(class_id('test', 'Holder'))
 @pytest.mark.parametrize("impls,pin,shapes,expected", [
     # An object of a known class is taken only by the implementation declaring
     # its class: the selector checks the object against the parameter's class
-    ([ImplSig((HOLDER_TY, 'i'), 2, False, 'A', 'nn'),
-      ImplSig((PIVOT_TY, 'i'), 2, False, 'B', 'nn')], '*i', [PIVOT_TY, INT], 'B'),
+    pytest.param([ImplSig((HOLDER_TY, 'i'), 2, False, 'A', 'nn'),
+                  ImplSig((PIVOT_TY, 'i'), 2, False, 'B', 'nn')], '*i', [PIVOT_TY, INT], 'B',
+                 id='class_picks_its_implementation'),
     # ... or by one declaring nothing there, which may take anything: an earlier
     # such one leaves the site unanswerable, a later one is never reached
-    ([ImplSig(('?', 'i'), 2, False, 'A', 'nn'),
-      ImplSig((PIVOT_TY, 'i'), 2, False, 'B', 'nn')], '*i', [PIVOT_TY, INT], None),
-    ([ImplSig((PIVOT_TY, 'i'), 2, False, 'B', 'nn'),
-      ImplSig(('?', 'i'), 2, False, 'A', 'nn')], '*i', [PIVOT_TY, INT], 'B'),
+    pytest.param([ImplSig(('?', 'i'), 2, False, 'A', 'nn'),
+                  ImplSig((PIVOT_TY, 'i'), 2, False, 'B', 'nn')], '*i', [PIVOT_TY, INT], None,
+                 id='earlier_untyped_position'),
+    pytest.param([ImplSig((PIVOT_TY, 'i'), 2, False, 'B', 'nn'),
+                  ImplSig(('?', 'i'), 2, False, 'A', 'nn')], '*i', [PIVOT_TY, INT], 'B',
+                 id='later_untyped_position'),
     # A position of no known class says nothing, so the first implementation
     # that could take it leaves the site unanswerable
-    ([ImplSig((HOLDER_TY, 'i'), 2, False, 'A', 'nn'),
-      ImplSig((PIVOT_TY, 'i'), 2, False, 'B', 'nn')], '*i', [OBJECT, INT], None),
-    ([ImplSig((PIVOT_TY, 'i'), 2, False, 'B', 'nn')], '*i', [], None),
+    pytest.param([ImplSig((HOLDER_TY, 'i'), 2, False, 'A', 'nn'),
+                  ImplSig((PIVOT_TY, 'i'), 2, False, 'B', 'nn')], '*i', [OBJECT, INT], None,
+                 id='unknown_class'),
+    pytest.param([ImplSig((PIVOT_TY, 'i'), 2, False, 'B', 'nn')], '*i', [], None, id='no_shapes'),
     # Two classed positions both have to match
-    ([ImplSig((PIVOT_TY, HOLDER_TY), 2, False, 'A', 'nn'),
-      ImplSig((PIVOT_TY, PIVOT_TY), 2, False, 'B', 'nn')], '**', [PIVOT_TY, PIVOT_TY], 'B'),
+    pytest.param([ImplSig((PIVOT_TY, HOLDER_TY), 2, False, 'A', 'nn'),
+                  ImplSig((PIVOT_TY, PIVOT_TY), 2, False, 'B', 'nn')], '**', [PIVOT_TY, PIVOT_TY],
+                 'B', id='two_classed_positions'),
     # The second half of the pass reads a classed position the same way
-    ([ImplSig((HOLDER_TY, 'i'), 1, False, 'A', 'ny'),
-      ImplSig((PIVOT_TY, 'i'), 1, False, 'B', 'ny')], '*', [PIVOT_TY], 'B'),
+    pytest.param([ImplSig((HOLDER_TY, 'i'), 1, False, 'A', 'ny'),
+                  ImplSig((PIVOT_TY, 'i'), 1, False, 'B', 'ny')], '*', [PIVOT_TY], 'B',
+                 id='second_half_reads_class'),
     # A typeless na is taken for whatever a position declares -- a class, a
     # string, a container -- so the first implementation the other positions
     # let through runs; a position declaring nothing still says nothing
-    ([ImplSig((HOLDER_TY, 'i'), 2, False, 'A', 'nn'),
-      ImplSig((PIVOT_TY, 'i'), 2, False, 'B', 'nn')], '*i', [TYPELESS, INT], 'A'),
-    ([ImplSig((PIVOT_TY, 'i'), 2, False, 'A', 'nn'),
-      ImplSig((PIVOT_TY, 's'), 2, False, 'B', 'nn')], '**', [PIVOT_TY, TYPELESS], 'A'),
-    ([ImplSig((HOLDER_TY, 'a:' + PIVOT_TY), 2, False, 'A', 'nn'),
-      ImplSig((PIVOT_TY, 's'), 2, False, 'B', 'nn')], '**', [PIVOT_TY, TYPELESS], 'B'),
-    ([ImplSig((PIVOT_TY, '?'), 2, False, 'A', 'nn'),
-      ImplSig((PIVOT_TY, 's'), 2, False, 'B', 'nn')], '**', [PIVOT_TY, TYPELESS], None),
+    pytest.param([ImplSig((HOLDER_TY, 'i'), 2, False, 'A', 'nn'),
+                  ImplSig((PIVOT_TY, 'i'), 2, False, 'B', 'nn')], '*i', [TYPELESS, INT], 'A',
+                 id='typeless_na_takes_class'),
+    pytest.param([ImplSig((PIVOT_TY, 'i'), 2, False, 'A', 'nn'),
+                  ImplSig((PIVOT_TY, 's'), 2, False, 'B', 'nn')], '**', [PIVOT_TY, TYPELESS], 'A',
+                 id='typeless_na_takes_string'),
+    pytest.param([ImplSig((HOLDER_TY, 'a:' + PIVOT_TY), 2, False, 'A', 'nn'),
+                  ImplSig((PIVOT_TY, 's'), 2, False, 'B', 'nn')], '**', [PIVOT_TY, TYPELESS], 'B',
+                 id='typeless_na_takes_container'),
+    pytest.param([ImplSig((PIVOT_TY, '?'), 2, False, 'A', 'nn'),
+                  ImplSig((PIVOT_TY, 's'), 2, False, 'B', 'nn')], '**', [PIVOT_TY, TYPELESS], None,
+                 id='typeless_na_untyped_position'),
 ])
 def __test_the_static_selection_reads_an_object_by_its_class__(impls: list[ImplSig], pin: str,
                                                                shapes: list[str],
@@ -436,39 +453,42 @@ def __test_the_static_selection_reads_an_object_by_its_class__(impls: list[ImplS
 @pytest.mark.parametrize("impls,chars,shapes,kw_chars,kw_shapes,expected", [
     # A keyword binds to the parameter of its name, and the first implementation
     # whose every bound value fits is the one that runs
-    ([ImplSig((PIVOT_TY, 's'), 2, False, 'A', 'nn', ('this', 'sess')),
-      ImplSig((PIVOT_TY, 's', 's'), 3, False, 'B', 'nnn', ('this', 'sess', 'tz'))],
-     '*', [PIVOT_TY], {'sess': 's', 'tz': 's'}, {'sess': 's', 'tz': 's'}, 'B'),
-    ([ImplSig((PIVOT_TY, 's'), 2, False, 'A', 'nn', ('this', 'sess')),
-      ImplSig((PIVOT_TY, 's', 's'), 3, False, 'B', 'nnn', ('this', 'sess', 'tz'))],
-     '*', [PIVOT_TY], {'sess': 's'}, {'sess': 's'}, 'A'),
+    pytest.param([ImplSig((PIVOT_TY, 's'), 2, False, 'A', 'nn', ('this', 'sess')),
+                  ImplSig((PIVOT_TY, 's', 's'), 3, False, 'B', 'nnn', ('this', 'sess', 'tz'))],
+                 '*', [PIVOT_TY], {'sess': 's', 'tz': 's'}, {'sess': 's', 'tz': 's'}, 'B',
+                 id='keywords_fill_three_parameters'),
+    pytest.param([ImplSig((PIVOT_TY, 's'), 2, False, 'A', 'nn', ('this', 'sess')),
+                  ImplSig((PIVOT_TY, 's', 's'), 3, False, 'B', 'nnn', ('this', 'sess', 'tz'))], '*',
+                 [PIVOT_TY], {'sess': 's'}, {'sess': 's'}, 'A', id='keyword_fills_two_parameters'),
     # The receiver's class rules an implementation out before its keywords are read
-    ([ImplSig((HOLDER_TY, 's'), 2, False, 'A', 'nn', ('this', 'sess')),
-      ImplSig((PIVOT_TY, 's'), 2, False, 'B', 'nn', ('this', 'sess'))],
-     '*', [PIVOT_TY], {'sess': 's'}, {'sess': 's'}, 'B'),
+    pytest.param([ImplSig((HOLDER_TY, 's'), 2, False, 'A', 'nn', ('this', 'sess')),
+                  ImplSig((PIVOT_TY, 's'), 2, False, 'B', 'nn', ('this', 'sess'))],
+                 '*', [PIVOT_TY], {'sess': 's'}, {'sess': 's'}, 'B', id='receiver_class_rules_out'),
     # A parameter left out has to have a default the exact pass accepts
-    ([ImplSig((PIVOT_TY, 's', 'i'), 2, False, 'A', 'nny', ('this', 'sess', 'n'))],
-     '*', [PIVOT_TY], {'sess': 's'}, {'sess': 's'}, 'A'),
-    ([ImplSig((PIVOT_TY, 's', 'i'), 3, False, 'A', 'nnn', ('this', 'sess', 'n'))],
-     '*', [PIVOT_TY], {'sess': 's'}, {'sess': 's'}, None),
+    pytest.param([ImplSig((PIVOT_TY, 's', 'i'), 2, False, 'A', 'nny', ('this', 'sess', 'n'))], '*',
+                 [PIVOT_TY], {'sess': 's'}, {'sess': 's'}, 'A',
+                 id='omitted_parameter_default_fits'),
+    pytest.param([ImplSig((PIVOT_TY, 's', 'i'), 3, False, 'A', 'nnn', ('this', 'sess', 'n'))], '*',
+                 [PIVOT_TY], {'sess': 's'}, {'sess': 's'}, None, id='omitted_parameter_no_default'),
     # A keyword no parameter is named by fails the bind, unless a keyword-only
     # parameter the shape does not name could take it
-    ([ImplSig((PIVOT_TY,), 1, False, 'A', 'n', ('this',)),
-      ImplSig((PIVOT_TY, 's'), 2, False, 'B', 'nn', ('this', 'sess'))],
-     '*', [PIVOT_TY], {'sess': 's'}, {'sess': 's'}, 'B'),
-    ([ImplSig((PIVOT_TY,), 1, False, 'A', 'ny', ('this',)),
-      ImplSig((PIVOT_TY, 's'), 2, False, 'B', 'nn', ('this', 'sess'))],
-     '*', [PIVOT_TY], {'sess': 's'}, {'sess': 's'}, None),
+    pytest.param([ImplSig((PIVOT_TY,), 1, False, 'A', 'n', ('this',)),
+                  ImplSig((PIVOT_TY, 's'), 2, False, 'B', 'nn', ('this', 'sess'))], '*', [PIVOT_TY],
+                 {'sess': 's'}, {'sess': 's'}, 'B', id='unknown_keyword_skips_implementation'),
+    pytest.param([ImplSig((PIVOT_TY,), 1, False, 'A', 'ny', ('this',)),
+                  ImplSig((PIVOT_TY, 's'), 2, False, 'B', 'nn', ('this', 'sess'))], '*', [PIVOT_TY],
+                 {'sess': 's'}, {'sess': 's'}, None, id='keyword_only_parameter_may_take_it'),
     # A keyword for a position already filled fails the bind
-    ([ImplSig((PIVOT_TY, 's'), 2, False, 'A', 'nn', ('this', 'sess'))],
-     '*s', [PIVOT_TY, 's'], {'sess': 's'}, {'sess': 's'}, None),
+    pytest.param([ImplSig((PIVOT_TY, 's'), 2, False, 'A', 'nn', ('this', 'sess'))], '*s',
+                 [PIVOT_TY, 's'], {'sess': 's'}, {'sess': 's'}, None,
+                 id='keyword_for_filled_position'),
     # A keyword of no witness and no class says nothing
-    ([ImplSig((PIVOT_TY, 's'), 2, False, 'A', 'nn', ('this', 'sess'))],
-     '*', [PIVOT_TY], {'sess': '*'}, {'sess': OBJECT}, None),
+    pytest.param([ImplSig((PIVOT_TY, 's'), 2, False, 'A', 'nn', ('this', 'sess'))], '*', [PIVOT_TY],
+                 {'sess': '*'}, {'sess': OBJECT}, None, id='keyword_without_witness_or_class'),
     # A typeless na keyword is taken by whatever its parameter declares
-    ([ImplSig((PIVOT_TY, 's'), 2, False, 'A', 'nn', ('this', 'sess')),
-      ImplSig((PIVOT_TY, HOLDER_TY), 2, False, 'B', 'nn', ('this', 'top'))],
-     '*', [PIVOT_TY], {'top': '*'}, {'top': TYPELESS}, 'B'),
+    pytest.param([ImplSig((PIVOT_TY, 's'), 2, False, 'A', 'nn', ('this', 'sess')),
+                  ImplSig((PIVOT_TY, HOLDER_TY), 2, False, 'B', 'nn', ('this', 'top'))],
+                 '*', [PIVOT_TY], {'top': '*'}, {'top': TYPELESS}, 'B', id='typeless_na_keyword'),
 ])
 def __test_a_call_with_keywords_is_bound_by_name__(impls: list[ImplSig], chars: str,
                                                    shapes: list[str], kw_chars: dict[str, str],
@@ -488,46 +508,54 @@ PIVOT_MAP_TY = 'M:s:' + PIVOT_TY
 @pytest.mark.parametrize("impls,pin,shapes,expected", [
     # A container of a known element: the declared type itself takes it for
     # sure, a container of another kind never does
-    ([ImplSig((PIVOT_MAP_TY,), 1, False, 'M', 'n'), ImplSig((LINES_TY,), 1, False, 'A', 'n')],
-     '*', [LINES_TY], [1]),
-    ([ImplSig((LINES_TY,), 1, False, 'A', 'n'), ImplSig((BOXES_TY,), 1, False, 'B', 'n')],
-     '*', [LINES_TY], [0]),
+    pytest.param([ImplSig((PIVOT_MAP_TY,), 1, False, 'M', 'n'),
+                  ImplSig((LINES_TY,), 1, False, 'A', 'n')], '*', [LINES_TY], [1],
+                 id='other_container_kind_never_takes'),
+    pytest.param([ImplSig((LINES_TY,), 1, False, 'A', 'n'),
+                  ImplSig((BOXES_TY,), 1, False, 'B', 'n')], '*', [LINES_TY], [0],
+                 id='declared_container_takes_for_sure'),
     # ... while one of the same kind with another element may take it: an empty
     # one passes for the first ``list[...]`` parameter
-    ([ImplSig((BOXES_TY,), 1, False, 'B', 'n'), ImplSig((LINES_TY,), 1, False, 'A', 'n')],
-     '*', [LINES_TY], [0, 1]),
+    pytest.param([ImplSig((BOXES_TY,), 1, False, 'B', 'n'),
+                  ImplSig((LINES_TY,), 1, False, 'A', 'n')], '*', [LINES_TY], [0, 1],
+                 id='same_kind_other_element_may_take'),
     # A scalar or a class parameter never takes a container
-    ([ImplSig(('f',), 1, False, 'F', 'n'), ImplSig((PIVOT_TY,), 1, False, 'P', 'n'),
-      ImplSig((LINES_TY,), 1, False, 'A', 'n')], '*', [LINES_TY], [2]),
+    pytest.param([ImplSig(('f',), 1, False, 'F', 'n'), ImplSig((PIVOT_TY,), 1, False, 'P', 'n'),
+                  ImplSig((LINES_TY,), 1, False, 'A', 'n')], '*', [LINES_TY], [2],
+                 id='scalar_and_class_never_take_container'),
     # A container of numbers is matched by a sampled element that may not be of
     # its declared type, so not even the declared type is sure to take it
-    ([ImplSig(('M:s:f',), 1, False, 'F', 'n'), ImplSig(('M:s:i',), 1, False, 'I', 'n')],
-     '*', ['M:s:f'], [0, 1]),
+    pytest.param([ImplSig(('M:s:f',), 1, False, 'F', 'n'), ImplSig(('M:s:i',), 1, False, 'I', 'n')],
+                 '*', ['M:s:f'], [0, 1], id='number_container_not_sure'),
     # A color: a color parameter takes it, any other parameter may take the
     # typeless na a color na is
-    ([ImplSig(('c',), 1, False, 'C', 'n'), ImplSig(('s',), 1, False, 'S', 'n')],
-     '*', ['c'], [0]),
-    ([ImplSig(('s',), 1, False, 'S', 'n'), ImplSig(('c',), 1, False, 'C', 'n')],
-     '*', ['c'], [0, 1]),
+    pytest.param([ImplSig(('c',), 1, False, 'C', 'n'), ImplSig(('s',), 1, False, 'S', 'n')],
+                 '*', ['c'], [0], id='color_parameter_takes_color'),
+    pytest.param([ImplSig(('s',), 1, False, 'S', 'n'), ImplSig(('c',), 1, False, 'C', 'n')],
+                 '*', ['c'], [0, 1], id='other_parameter_may_take_color_na'),
     # No implementation is sure to take the call: the one left is what runs where
     # every other one is out of the widening pass's reach too -- a class mismatch is
-    ([ImplSig((PIVOT_TY, 'f'), 2, False, 'P', 'nn'), ImplSig((HOLDER_TY, 'f'), 2, False, 'H', 'nn')],
-     '**', [HOLDER_TY, 'f'], [1]),
+    pytest.param([ImplSig((PIVOT_TY, 'f'), 2, False, 'P', 'nn'),
+                  ImplSig((HOLDER_TY, 'f'), 2, False, 'H', 'nn')], '**', [HOLDER_TY, 'f'], [1],
+                 id='class_mismatch_out_of_reach'),
     # ... an int argument for a float parameter is not, the widening pass takes it
-    ([ImplSig(('f', 's'), 2, False, 'F', 'nn'), ImplSig(('i', '?'), 2, False, 'I', 'nn')],
-     'is', [], None),
+    pytest.param([ImplSig(('f', 's'), 2, False, 'F', 'nn'),
+                  ImplSig(('i', '?'), 2, False, 'I', 'nn')], 'is', [], None,
+                 id='int_for_float_widened'),
     # ... a bool for an int parameter is
-    ([ImplSig(('b', 's'), 2, False, 'B', 'nn'), ImplSig(('i', '?'), 2, False, 'I', 'nn')],
-     'is', [], [1]),
+    pytest.param([ImplSig(('b', 's'), 2, False, 'B', 'nn'),
+                  ImplSig(('i', '?'), 2, False, 'I', 'nn')], 'is', [], [1],
+                 id='bool_for_int_out_of_reach'),
     # ... nor is the na of a class for a float parameter, which that pass takes
-    ([ImplSig(('f', 'f'), 2, False, 'F', 'nn'), ImplSig((PIVOT_TY, '?'), 2, False, 'P', 'nn')],
-     '*f', [PIVOT_TY, 'f'], None),
+    pytest.param([ImplSig(('f', 'f'), 2, False, 'F', 'nn'),
+                  ImplSig((PIVOT_TY, '?'), 2, False, 'P', 'nn')], '*f', [PIVOT_TY, 'f'], None,
+                 id='class_na_for_float_widened'),
     # ... nor a default the exact pass rejects, which that pass may take
-    ([ImplSig(('i', 'f'), 1, False, 'X', 'nn'), ImplSig(('?',), 1, False, 'U', 'n')],
-     'i', [], None),
+    pytest.param([ImplSig(('i', 'f'), 1, False, 'X', 'nn'), ImplSig(('?',), 1, False, 'U', 'n')],
+                 'i', [], None, id='rejected_default_widened'),
     # ... while an arity the call does not meet is
-    ([ImplSig(('i', 'f'), 2, False, 'X', 'nn'), ImplSig(('?',), 1, False, 'U', 'n')],
-     'i', [], [1]),
+    pytest.param([ImplSig(('i', 'f'), 2, False, 'X', 'nn'), ImplSig(('?',), 1, False, 'U', 'n')],
+                 'i', [], [1], id='unmet_arity_out_of_reach'),
 ])
 def __test_the_candidates_are_what_the_selector_can_run__(impls: list[ImplSig], pin: str,
                                                           shapes: list[str],

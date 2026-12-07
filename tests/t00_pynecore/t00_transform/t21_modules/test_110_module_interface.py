@@ -140,9 +140,9 @@ def pick(x: int, y: int) -> float:
 
 
 @pytest.mark.parametrize('name,rebinding', [
-    ('assignment', 'pick = other'),
-    ('import', 'from math import pick'),
-    ('class', 'class pick:\n    pass'),
+    pytest.param('assignment', 'pick = other', id='assignment'),
+    pytest.param('import', 'from math import pick', id='import'),
+    pytest.param('class', 'class pick:\n    pass', id='class'),
 ])
 def __test_a_replaced_definition_is_not_published__(tmp_path, name: str, rebinding: str):
     """An importer receives what the NAME is bound to, never the def that lost it"""
@@ -418,10 +418,15 @@ def __test_a_body_change_keeps_the_digest__(tmp_path):
 
 
 @pytest.mark.parametrize('name,changed', [
-    ('return_type', DIGEST_BASE.replace('-> int:', '-> float:')),
-    ('param_annotation', DIGEST_BASE.replace('height: int', 'height: float')),
-    ('added_export', DIGEST_BASE + '\n\ndef perimeter(side: int) -> int:\n    return 4 * side\n'),
-    ('changed_all', DIGEST_BASE.replace("__all__ = ['area']", "__all__ = ['area', 'other']")),
+    pytest.param('return_type', DIGEST_BASE.replace('-> int:', '-> float:'), id='return_type'),
+    pytest.param('param_annotation', DIGEST_BASE.replace('height: int', 'height: float'),
+                 id='param_annotation'),
+    pytest.param('added_export',
+                 DIGEST_BASE + '\n\ndef perimeter(side: int) -> int:\n    return 4 * side\n',
+                 id='added_export'),
+    pytest.param('changed_all',
+                 DIGEST_BASE.replace("__all__ = ['area']", "__all__ = ['area', 'other']"),
+                 id='changed_all'),
 ])
 def __test_an_interface_change_moves_the_digest__(tmp_path, name: str, changed: str):
     """Everything a dependent could resolve a call against is in the digest"""

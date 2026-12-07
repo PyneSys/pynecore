@@ -293,7 +293,8 @@ def __test_a_module_s_own_class_named_like_a_container_is_that_class__():
     assert not [diag.code for diag in table.diags]
 
 
-@pytest.mark.parametrize('classes', [{}, {'Map': builtin_class_id('Map')}])
+@pytest.mark.parametrize('classes', [{}, {'Map': builtin_class_id('Map')}],
+                         ids=['no_classes', 'builtin_map_class'])
 def __test_a_container_name_no_own_class_takes_is_the_container__(classes: dict[str, str]):
     """The lib's own container classes still spell the container"""
     assert annotation_type(ast.parse('Map', mode='eval').body, classes) == OBJECT

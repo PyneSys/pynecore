@@ -104,8 +104,9 @@ def main():
 
 
 @pytest.mark.parametrize('declaration', [
-    'obj = close\n    obj = close + 1',
-    'obj = close\n    if close > 0:\n        obj = close + 1\n    alias = obj * 2',
+    pytest.param('obj = close\n    obj = close + 1', id='reassigned'),
+    pytest.param('obj = close\n    if close > 0:\n        obj = close + 1\n    alias = obj * 2',
+                 id='conditionally_reassigned_alias'),
     'obj = input.int(5)',
 ])
 def __test_scalar_capture_rejects_mutation_and_inputs__(declaration):
@@ -174,20 +175,20 @@ def main():
 
 
 @pytest.mark.parametrize('source', [
-    '''@script.indicator("Probe")
+    pytest.param('''@script.indicator("Probe")
 def main():
     obj = label.new(0, 1)
     def getObject():
         return obj
-''',
-    '''@script.library("Probe")
+''', id='non_export_function'),
+    pytest.param('''@script.library("Probe")
 def main():
     @export
     def getObject():
         obj: Persistent = label.new(0, 1)
         return obj
-''',
-    '''@script.library("Probe")
+''', id='export_local'),
+    pytest.param('''@script.library("Probe")
 def main():
     n = 2
     factor = n * 3
@@ -196,14 +197,14 @@ def main():
     @export
     def getObject():
         return helper()
-''',
-    '''@script.library("Probe")
+''', id='scalar_helper'),
+    pytest.param('''@script.library("Probe")
 def main():
     obj = label.new(0, 1)
     @export
     def getObject(obj):
         return obj
-''',
+''', id='shadowing_parameter'),
 ])
 def __test_valid_closures__(source):
     """Non-export functions, export locals, scalar helpers and shadowing parameters pass."""
@@ -241,8 +242,10 @@ def main():
 
 
 @pytest.mark.parametrize('body', [
-    '    @export\n    def getObject(obj=obj):\n        return obj\n',
-    '    capture = lambda: obj\n    @export\n    def getObject():\n        return capture()\n',
+    pytest.param('    @export\n    def getObject(obj=obj):\n        return obj\n',
+                 id='parameter_default'),
+    pytest.param('    capture = lambda: obj\n    @export\n    def getObject():\n'
+                 '        return capture()\n', id='lambda'),
 ])
 def __test_capture_paths__(body):
     """A capture through a parameter default or a lambda is rejected too."""
@@ -353,8 +356,8 @@ def main():
 
 
 @pytest.mark.parametrize('extra', [
-    'sd = object()\n',
-    'sd = 1\n',
+    pytest.param('sd = object()\n', id='rebound_to_an_object'),
+    pytest.param('sd = 1\n', id='rebound_to_an_int'),
 ])
 def __test_import_alias_rebinding_rejected__(__test_helper_enum_package, extra):
     """An enum member read through a rebound import alias is rejected."""
@@ -370,9 +373,12 @@ def main():
 
 
 @pytest.mark.parametrize('definition', [
-    "class Enum:\n    pass\nclass NumericSystem(Enum):\n    decimal = 'DEC'\n",
-    "from enum import Enum\nclass NumericSystem(Enum):\n    decimal = []\n",
-    "from enum import Enum\nclass NumericSystem(Enum):\n    decimal = 'DEC'\nNumericSystem = object()\n",
+    pytest.param("class Enum:\n    pass\nclass NumericSystem(Enum):\n    decimal = 'DEC'\n",
+                 id='non_enum_base'),
+    pytest.param("from enum import Enum\nclass NumericSystem(Enum):\n    decimal = []\n",
+                 id='non_string_member'),
+    pytest.param("from enum import Enum\nclass NumericSystem(Enum):\n    decimal = 'DEC'\n"
+                 "NumericSystem = object()\n", id='rebound_class'),
 ])
 def __test_unproven_imported_enum_rejected__(__test_helper_enum_package, definition):
     """An imported class that cannot be proven a valid enum makes its capture rejected."""

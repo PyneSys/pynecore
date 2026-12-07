@@ -247,13 +247,13 @@ def __test_no_collision_across_1000_bar_combinations__():
 
 
 @pytest.mark.parametrize('bad_run_tag', [
-    '',          # too short
-    'ab',        # too short
-    'abcde',     # too long
-    'ab c',      # contains space
-    'ab-d',      # contains hyphen
-    'ábcd',      # non-ascii
-    'ab_d',      # contains underscore
+    pytest.param('', id='empty'),
+    pytest.param('ab', id='too_short'),
+    pytest.param('abcde', id='too_long'),
+    pytest.param('ab c', id='contains_space'),
+    pytest.param('ab-d', id='contains_hyphen'),
+    pytest.param('ábcd', id='non_ascii'),
+    pytest.param('ab_d', id='contains_underscore'),
 ])
 def __test_build_rejects_bad_run_tag__(bad_run_tag):
     """A ``run_tag`` of wrong length or with disallowed characters raises ``ValueError``."""

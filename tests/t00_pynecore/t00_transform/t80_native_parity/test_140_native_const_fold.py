@@ -374,9 +374,15 @@ __test_helper_WIDE_INTS = [
     '100000000000000000000', 'lib.math.abs(-9223372036854775807 - 1)',
     '9007199254740993 / 1', '-9223372036854775807 % 2 - 9', '-18446744073709551615 % 7',
     'close + lib.math.sin(100000000000000000000)', 'lib.math.max(2 ** 64, 18446744073709551617)',
-    '1' + '0' * 400, f'{10 ** 200} * {10 ** 200}', f'-{10 ** 200} * {10 ** 200}',
-    str(2 ** 1024 - 2 ** 970), str(2 ** 1024 - 2 ** 970 - 1), f'-{2 ** 1024 - 2 ** 970 - 1}',
-    f'{2 ** 1023} + {2 ** 1023}', f'{2 ** 1023} * 2 - {2 ** 1023}', '-0 * 5', '-6 % 3',
+    pytest.param('1' + '0' * 400, id='ten_pow_400'),
+    pytest.param(f'{10 ** 200} * {10 ** 200}', id='ten_pow_200_squared'),
+    pytest.param(f'-{10 ** 200} * {10 ** 200}', id='negative_ten_pow_200_squared'),
+    pytest.param(str(2 ** 1024 - 2 ** 970), id='overflow_tie_above_max_double'),
+    pytest.param(str(2 ** 1024 - 2 ** 970 - 1), id='just_below_overflow_tie'),
+    pytest.param(f'-{2 ** 1024 - 2 ** 970 - 1}', id='negative_just_below_overflow_tie'),
+    pytest.param(f'{2 ** 1023} + {2 ** 1023}', id='two_pow_1023_plus_itself'),
+    pytest.param(f'{2 ** 1023} * 2 - {2 ** 1023}', id='two_pow_1023_doubled_minus_itself'),
+    '-0 * 5', '-6 % 3',
 ]
 
 

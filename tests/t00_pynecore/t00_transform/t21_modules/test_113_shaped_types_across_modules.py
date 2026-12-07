@@ -945,20 +945,22 @@ def main():
 
 @pytest.mark.parametrize("imports,expected", [
     # imported twice: the global keeps the place of its first import
-    ('import lib.shp_named.strlib as su\nimport lib.shp_named.otherlib as other\n'
-     'import lib.shp_named.strlib as su', UNKNOWN),
+    pytest.param('import lib.shp_named.strlib as su\nimport lib.shp_named.otherlib as other\n'
+                 'import lib.shp_named.strlib as su', UNKNOWN, id='imported_twice'),
     # assigned before it is imported: the place is the assignment's
-    ('su = 0\nimport lib.shp_named.otherlib as other\nimport lib.shp_named.strlib as su',
-     UNKNOWN),
+    pytest.param(
+        'su = 0\nimport lib.shp_named.otherlib as other\nimport lib.shp_named.strlib as su',
+        UNKNOWN, id='assigned_before_import'),
     # a global the scan reaches only after the library that answers changes nothing
-    ('import lib.shp_named.strlib as su\nimport lib.shp_named.otherlib as other\nother = 0',
-     FLOAT),
+    pytest.param(
+        'import lib.shp_named.strlib as su\nimport lib.shp_named.otherlib as other\nother = 0',
+        FLOAT, id='rebound_after_the_answering_library'),
     # a definition is a store too: one below the import leaves a function there
-    ('import lib.shp_named.strlib as su\nimport lib.shp_named.otherlib as other\n'
-     'def su():\n    pass', UNKNOWN),
+    pytest.param('import lib.shp_named.strlib as su\nimport lib.shp_named.otherlib as other\n'
+                 'def su():\n    pass', UNKNOWN, id='def_below_the_import'),
     # one above the import keeps the global's place ahead of the other library
-    ('def su():\n    pass\nimport lib.shp_named.otherlib as other\n'
-     'import lib.shp_named.strlib as su', UNKNOWN),
+    pytest.param('def su():\n    pass\nimport lib.shp_named.otherlib as other\n'
+                 'import lib.shp_named.strlib as su', UNKNOWN, id='def_above_the_import'),
 ])
 def __test_a_named_method_is_not_followed_past_a_rebound_library_global__(
         tmp_path, _lib_package, imports, expected):

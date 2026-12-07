@@ -85,17 +85,25 @@ def __test_helper_run(tmp_path, syminfo, body: str, preamble: str = '') -> list[
 
 
 @pytest.mark.parametrize('body,preamble,sizes', [
-    ('strategy.close("L", qty=2)\nstrategy.close("L", qty=3)', '', [2, 3]),
-    ('part(2)\npart(3)', 'def part(qty):\n    strategy.close("L", qty=qty)\n', [3]),
-    ('for qty in range(2, 4):\n    strategy.close("L", qty=qty)', '', [3]),
-    ('first()\nsecond()',
-     'def first():\n    strategy.close("L", qty=2)\n'
-     'def second():\n    strategy.close("L", qty=3)\n', [2, 3]),
-    ('strategy.close("L", qty=3)\nstrategy.close_all()', '', [3, 7]),
-    ('strategy.close("L", qty=3, immediately=True)\nstrategy.close_all(immediately=True)', '', [3, 7]),
-    ('flatten()\nflatten()', 'def flatten():\n    strategy.close_all()\n', [10]),
-    ('shut("L", qty=2)\nshut("L", qty=3)\nflatten()',
-     'from pynecore.lib.strategy import close as shut, close_all as flatten\n', [2, 3, 5]),
+    pytest.param('strategy.close("L", qty=2)\nstrategy.close("L", qty=3)', '', [2, 3],
+                 id='two_close_statements'),
+    pytest.param('part(2)\npart(3)', 'def part(qty):\n    strategy.close("L", qty=qty)\n', [3],
+                 id='helper_called_twice'),
+    pytest.param('for qty in range(2, 4):\n    strategy.close("L", qty=qty)', '', [3],
+                 id='close_in_loop'),
+    pytest.param('first()\nsecond()',
+                 'def first():\n    strategy.close("L", qty=2)\n'
+                 'def second():\n    strategy.close("L", qty=3)\n', [2, 3],
+                 id='two_helpers'),
+    pytest.param('strategy.close("L", qty=3)\nstrategy.close_all()', '', [3, 7],
+                 id='close_then_close_all'),
+    pytest.param('strategy.close("L", qty=3, immediately=True)\nstrategy.close_all(immediately=True)',
+                 '', [3, 7], id='immediate_close_then_close_all'),
+    pytest.param('flatten()\nflatten()', 'def flatten():\n    strategy.close_all()\n', [10],
+                 id='close_all_helper_called_twice'),
+    pytest.param('shut("L", qty=2)\nshut("L", qty=3)\nflatten()',
+                 'from pynecore.lib.strategy import close as shut, close_all as flatten\n',
+                 [2, 3, 5], id='imported_aliases'),
 ])
 def __test_backtest_closes_never_read_frames__(tmp_path, syminfo, monkeypatch,
                                              body, preamble, sizes):

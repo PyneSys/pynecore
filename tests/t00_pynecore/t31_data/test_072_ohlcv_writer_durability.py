@@ -63,10 +63,22 @@ def __test_append_updates_authoritative_header__(tmp_path: Path):
 @pytest.mark.parametrize(
     ("candle", "message"),
     [
-        (OHLCV(999, 1.0, 2.0, 0.0, 1.5, 1.0), "the timestamp 999 follows 1000"),
-        (OHLCV(1_000, 1.0, 2.0, 0.0, 1.5, 1.0), "the timestamp 1000 is there twice"),
-        (OHLCV(2_000, 10.0, 9.0, 8.0, 10.0, 1.0), "is below its open or close"),
-        (OHLCV(2_000, 10.0, 11.0, 10.5, 10.0, 1.0), "is above its open or close"),
+        pytest.param(
+            OHLCV(999, 1.0, 2.0, 0.0, 1.5, 1.0), "the timestamp 999 follows 1000",
+            id="timestamp_goes_back",
+        ),
+        pytest.param(
+            OHLCV(1_000, 1.0, 2.0, 0.0, 1.5, 1.0), "the timestamp 1000 is there twice",
+            id="timestamp_repeats",
+        ),
+        pytest.param(
+            OHLCV(2_000, 10.0, 9.0, 8.0, 10.0, 1.0), "is below its open or close",
+            id="high_below_body",
+        ),
+        pytest.param(
+            OHLCV(2_000, 10.0, 11.0, 10.5, 10.0, 1.0), "is above its open or close",
+            id="low_above_body",
+        ),
     ],
 )
 def __test_invalid_append_is_rejected__(tmp_path: Path, candle: OHLCV, message: str):

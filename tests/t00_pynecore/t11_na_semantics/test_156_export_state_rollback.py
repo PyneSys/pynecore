@@ -9,7 +9,12 @@ from pynecore.core.series import inline_series
 from pynecore.types import na as na_types
 
 
-@pytest.fixture(params=[(False, False), (False, True), (True, False), (True, True)])
+@pytest.fixture(params=[
+    pytest.param((False, False), id='both_two_state'),
+    pytest.param((False, True), id='three_state_library'),
+    pytest.param((True, False), id='three_state_caller'),
+    pytest.param((True, True), id='both_three_state'),
+])
 def modes(request, monkeypatch):
     """Exercise both modes after a three-state module has been loaded."""
     caller, library = request.param

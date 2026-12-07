@@ -20,13 +20,16 @@ def _load(tmp_path, source, mode=''):
 
 @pytest.mark.parametrize('mode', ['', ' edge'])
 @pytest.mark.parametrize('expression,setup', [
-    ('label.new(bar_index, close)', ''),
-    ('helper()', '    def helper():\n        return label.new(bar_index, close)\n'),
-    ('outer()', '    def helper():\n        return label.new(bar_index, close)\n'
-                 '    def outer():\n        return helper()\n'),
-    ('obj', '    obj = label.new(bar_index, close)\n'),
-    ('obj', '    obj = na(Label)\n    obj = label.new(bar_index, close)\n'),
-    ('make(bar_index, close)', '    make = label.new\n'),
+    pytest.param('label.new(bar_index, close)', '', id='direct_constructor'),
+    pytest.param('helper()', '    def helper():\n        return label.new(bar_index, close)\n',
+                 id='through_a_helper'),
+    pytest.param('outer()', '    def helper():\n        return label.new(bar_index, close)\n'
+                 '    def outer():\n        return helper()\n', id='through_nested_helpers'),
+    pytest.param('obj', '    obj = label.new(bar_index, close)\n', id='through_a_local'),
+    pytest.param('obj', '    obj = na(Label)\n    obj = label.new(bar_index, close)\n',
+                 id='through_a_reassigned_local'),
+    pytest.param('make(bar_index, close)', '    make = label.new\n',
+                 id='through_a_constructor_alias'),
 ])
 @pytest.mark.parametrize('request_name', ['security', 'security_lower_tf'])
 def __test_reject_drawing_dependencies__(tmp_path, expression, setup, mode, request_name):
@@ -95,13 +98,13 @@ def main():
 
 
 @pytest.mark.parametrize('body', [
-    '''    a: Label = na(Label)
+    pytest.param('''    a: Label = na(Label)
     x = request.security(syminfo.tickerid, "D", method_call('copy', a))
-''',
-    '''    def get(value):
+''', id='method_call_copy'),
+    pytest.param('''    def get(value):
         return request.security(syminfo.tickerid, "D", value)
     x = get(label.get_y(label.new(0, 1)))
-''',
+''', id='request_wrapper_argument'),
 ])
 def __test_methods_and_request_parameters__(tmp_path, body):
     """A drawing reached through a method call or a request wrapper's argument is rejected.
