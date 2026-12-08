@@ -182,11 +182,13 @@ NO_BATCH = os.environ.get("PYNE_NO_SECURITY_BATCH", "").strip().lower() in (
 # how a data vendor serves the contexts of one script. A traced run is a
 # discovery run: a context with no feed behind it is logged with
 # ``"missing": true`` and reads as ``na`` instead of stopping the run, so ONE
-# pass names every feed the script needs. Each line also carries the ``stack`` of
-# script-side ``[file, line]`` frames, outermost first, that reached the read: a
-# helper serves several call sites, and only the stack tells them apart. Read
-# when a run builds its protocol functions, so it costs a run without it nothing
-# per bar.
+# pass names every feed the script needs, each by the qualified symbol and the
+# timeframe the data lookup searched for (the key a ``--security`` mapping must
+# repeat, even when the script wrote ``""`` for the chart's own symbol). Each line
+# also carries the ``stack`` of script-side ``[file, line]`` frames, outermost
+# first, that reached the read: a helper serves several call sites, and only the
+# stack tells them apart. Read when a run builds its protocol functions, so it
+# costs a run without it nothing per bar.
 SECURITY_TRACE_ENV = "PYNE_SECURITY_TRACE"
 
 def watch_security_child(
@@ -3034,8 +3036,9 @@ def _trace_first_reads(read, signal_values: dict[str, tuple],
     :param signal_values: Per sid, the ``(symbol, timeframe, lookahead, gaps)`` its
         signal resolved to.
     :param same_context_ids: Sids sharing the chart's symbol and timeframe.
-    :param missing_data_ids: Sids resolved at runtime with no feed behind them;
-        the traced read answers ``default`` for these.
+    :param missing_data_ids: Sids resolved at runtime with no feed behind them,
+        each with the ``(symbol, timeframe)`` the data lookup searched for; the
+        traced read answers ``default`` for these.
     :param path: The trace file (see :data:`SECURITY_TRACE_ENV`).
     :return: The wrapped read.
     """
@@ -3046,6 +3049,12 @@ def _trace_first_reads(read, signal_values: dict[str, tuple],
             traced.add(sec_id)
             symbol, timeframe, _lookahead, _gaps = (signal_values.get(sec_id)
                                                     or (None, None, None, None))
+            # A missing context names the pair the data lookup searched for: the
+            # signal may still carry an empty symbol (the chart's own instrument)
+            # or a bare chart ticker, and only the qualified spelling is a
+            # ``--security`` key that provisions the feed
+            if sec_id in missing_data_ids:
+                symbol, timeframe = missing_data_ids[sec_id]
             stack = []
             for info in reversed(inspect.stack(0)):
                 filename = os.path.abspath(info.filename)
