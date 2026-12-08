@@ -7,13 +7,13 @@ steps (``rust/crates/pyne-transform/src/steps/security_slice/``) against
 ``transformers/security_slice.py``.
 
 The step runs over modules reaching its rewrite (top-block, inline and deferred signals,
-hoisted bindings, tuple and lower-timeframe reads, nested calls), the re-run that keeps
-a deferred producer in the top block, the cross-function lift, the dependency analysis
-and the groups, and over every security source of the security test modules; the
-results are compared by ``native.describe``, a rejection by its verdict. The slice steps
-run over the security sources of the slice suites and the ``@pyne`` modules of the
-security runtime suite, typed (after every earlier analysis step) and untyped (after the
-security split alone), with the slicing on and off.
+hoisted bindings, tuple and lower-timeframe reads, nested calls, ``calc_bars_count``
+reached on every bar or not), the re-run that keeps a deferred producer in the top block,
+the cross-function lift, the dependency analysis and the groups, and over every security
+source of the security test modules; the results are compared by ``native.describe``, a
+rejection by its verdict. The slice steps run over the security sources of the slice
+suites and the ``@pyne`` modules of the security runtime suite, typed (after every earlier
+analysis step) and untyped (after the security split alone), with the slicing on and off.
 """
 import ast
 from pathlib import Path
@@ -111,6 +111,51 @@ def main():
     return a, b, c
 '''
 
+#: A module whose calls carry a ``calc_bars_count``: in the entry, in helpers it calls (by
+#: the innermost definition of the name), behind an ``if`` or a ternary, bound in the body,
+#: positional, beside a runtime lookahead, on a lower-timeframe call and in an uncalled function
+__test_helper_CALC_BARS = '''
+@lib.script.indicator("calc_bars_count parity")
+def main(on=lib.input.bool(True), bars=lib.input.int(50)):
+    a = lib.request.security(lib.syminfo.tickerid, "60", lib.close, calc_bars_count=42)
+    b = lib.request.security("EXCH:SYM", "240", lib.close, lib.barmerge.gaps_on,
+                             lib.barmerge.lookahead_off, False, None, bars)
+
+    def inner():
+        return lib.request.security(lib.syminfo.tickerid, "D", lib.open, calc_bars_count=7)
+
+    c = inner()
+    d = helper()
+    e = 0.0
+    if on:
+        e = lib.request.security(lib.syminfo.tickerid, "W", lib.high, calc_bars_count=3)
+        e += gated()
+    f = lib.request.security(lib.syminfo.tickerid, "M", lib.low, calc_bars_count=5) if on else 0.0
+    n = bars
+    n = n + 1
+    g = lib.request.security(lib.syminfo.tickerid, "120", lib.close, calc_bars_count=n)
+    h = lib.request.security(lib.syminfo.tickerid, "180", lib.close,
+                             lookahead=lib.barmerge.lookahead_on if on
+                             else lib.barmerge.lookahead_off, calc_bars_count=9)
+    lo = lib.request.security_lower_tf(lib.syminfo.tickerid, "1", lib.low, calc_bars_count=11)
+    return a + b + c + d + e + f + g + h + lib.array.size(lo)
+
+
+def helper():
+    def deeper():
+        return lib.request.security(lib.syminfo.tickerid, "30", lib.close, calc_bars_count=13)
+
+    return deeper()
+
+
+def gated():
+    return lib.request.security(lib.syminfo.tickerid, "45", lib.close, calc_bars_count=17)
+
+
+def inner():
+    return lib.request.security(lib.syminfo.tickerid, "15", lib.close, calc_bars_count=19)
+'''
+
 #: The test modules whose security sources the step is also compared over
 __test_helper_SUITES = (
     'test_080_security_transformer.py', 'test_084_security_dependencies.py',
@@ -118,7 +163,7 @@ __test_helper_SUITES = (
     'test_082_security_slice.py', 'test_087_security_slice_closed_shift.py',
     'test_088_security_slice_guards.py', 'test_089_security_slice_aliases.py',
     'test_083_security_closed_shift_check.py', 'test_119_typing_coverage_pipeline.py',
-    'test_115_tuples.py',
+    'test_115_tuples.py', 'test_090_security_calc_bars_count.py',
 )
 
 
@@ -170,11 +215,12 @@ def __test_helper_step(source: str, path: str | None = None):
     return python_tree, native_tree
 
 
-@pytest.mark.parametrize('name', ['module', 'fallback'])
+@pytest.mark.parametrize('name', ['module', 'fallback', 'calc_bars'])
 def __test_native_security_step_matches_python__(name):
     """The native step lowers, analyses and groups exactly what the Python step does"""
     __test_helper_require_native()
-    source = {'module': __test_helper_MODULE, 'fallback': __test_helper_FALLBACK}[name]
+    source = {'module': __test_helper_MODULE, 'fallback': __test_helper_FALLBACK,
+              'calc_bars': __test_helper_CALC_BARS}[name]
     path = str(Path('/srv/scripts/security parity é.py'))
     python_tree, native_tree = __test_helper_step(source, path)
     assert isinstance(native_tree, ast.Module), 'the native step declined the module'
@@ -184,6 +230,14 @@ def __test_native_security_step_matches_python__(name):
     assert isinstance(contexts, ast.Assign)
     keys = [key.value for key in contexts.value.keys]  # type: ignore[attr-defined]
     assert keys and all(key.startswith('sec·') for key in keys)
+    if name == 'calc_bars':
+        # In sid order: a, b, e, f, g, h, lo, then main's inner(), deeper(), gated() and the
+        # module's shadowed inner(). The entry's own calls and the helpers it calls limit the
+        # whole script; e, f, gated(), the lower-timeframe call and the shadowed inner() do not
+        flagged = [any(isinstance(key, ast.Constant) and key.value == 'calc_bars_global'
+                       for key in ctx.keys)  # type: ignore[attr-defined]
+                   for ctx in contexts.value.values]  # type: ignore[attr-defined]
+        assert flagged == [True, True, False, False, True, True, False, True, True, False, False]
 
 
 def __test_native_security_matches_python_over_the_security_tests__():

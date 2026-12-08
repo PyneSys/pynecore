@@ -415,6 +415,10 @@ class SecurityState:
     # signal has yet to bring. ``gaps_on`` reads as ``gaps_off`` until then.
     gaps_pending: bool = False
 
+    # The call's ``calc_bars_count`` (a Pine "simple"), as its first signal
+    # brought it; None when the call has none.
+    calc_bars_count: int | None = None
+
     # Per-sec_id HTF aggregator (chart-side). Populated by
     # ``setup_security_states`` for every same-symbol HTF context — drives
     # the live-mode closed-bar transport (all lookahead modes) and, for
@@ -2214,7 +2218,7 @@ def create_chart_protocol(
 
     def __sec_signal__(sec_id: str, symbol: str | None = None,
                        timeframe: str | None = None, lookahead=None, gaps=None,
-                       _scope_id=None):
+                       calc_bars_count=None, _scope_id=None):
         """Signal one context's bar, or let its group's primary do it.
 
         A member of a merged group has no round of its own: the primary's signal
@@ -2253,7 +2257,8 @@ def create_chart_protocol(
             # SECOND round for a context that has already signalled. A context
             # whose signal stands in a loop body is left out — there every
             # iteration signals, as before.
-            _signal_context(sec_id, states[sec_id], symbol, timeframe, lookahead, gaps)
+            _signal_context(sec_id, states[sec_id], symbol, timeframe, lookahead, gaps,
+                            calc_bars_count)
             _mirror_members(sec_id)
             if not states[sec_id].in_loop:
                 signalled_primaries.add(sec_id)
@@ -2265,12 +2270,18 @@ def create_chart_protocol(
         # (that is what the key proves, and ``__sec_signal__`` raises above when
         # a member disagrees), so the member's own arguments drive the primary's
         # round.
-        _signal_context(primary, states[primary], symbol, timeframe, lookahead, gaps)
+        _signal_context(primary, states[primary], symbol, timeframe, lookahead, gaps,
+                        calc_bars_count)
         _mirror_members(primary)
 
     def _signal_context(sec_id: str, state: SecurityState,
-                        symbol: str | None, timeframe: str | None, lookahead, gaps):
+                        symbol: str | None, timeframe: str | None, lookahead, gaps,
+                        calc_bars_count=None):
         signalled_this_call.add(sec_id)
+        # An na count limits nothing, like an absent one
+        if (state.calc_bars_count is None and isinstance(calc_bars_count, int | float)
+                and calc_bars_count == calc_bars_count):
+            state.calc_bars_count = int(calc_bars_count)
 
         # Resolve deferred symbol/timeframe on first call. The two callbacks are
         # NOT alternatives: in a script with both deferred and static contexts the
@@ -3430,7 +3441,7 @@ def create_security_protocol(
     last_own_value: dict[str, object] = {sid: None for sid in sec_ids}
 
     def __sec_signal__(_sid: str, _symbol=None, _timeframe=None, _lookahead=None,
-                       _gaps=None, _scope_id=None):
+                       _gaps=None, _calc_bars_count=None, _scope_id=None):
         pass
 
     def _peer_asof(record: dict) -> int:

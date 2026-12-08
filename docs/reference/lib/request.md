@@ -5,7 +5,7 @@ title: "request"
 description: "Request other symbols, timeframes and currency rates in PyneCore. Look up request functions and check the fallback behavior of unsupported corporate event data."
 icon: "cloud_download"
 date: "2026-03-28"
-lastmod: "2026-11-06"
+lastmod: "2026-12-08"
 draft: false
 toc: true
 categories: ["Reference"]
@@ -53,7 +53,7 @@ Evaluates an expression from a specified symbol and timeframe.
 | lookahead | barmerge | Alignment mode: `barmerge.lookahead_off`, `barmerge.lookahead_on`, or `barmerge.lookahead_last_closed` |
 | ignore_invalid_symbol | bool | Return `na` for invalid symbols instead of raising an error |
 | currency | str | Target currency — auto-converts result using `CurrencyRateProvider` |
-| calc_bars_count | int | Number of bars to calculate (not yet used) |
+| calc_bars_count | int | Number of bars to calculate. A call that runs on every bar on the chart's own symbol and timeframe limits the whole script to the last N chart bars (the largest such count wins, the declaration's included); any other call limits only its own context to its last N bars |
 
 **Returns:** The result of the expression evaluated in the target context. Type matches the expression type.
 

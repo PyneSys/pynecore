@@ -100,20 +100,29 @@ fn in_same_context(ast: &mut Ast, sec_id: &str) -> NodeId {
 }
 
 /// The positional arguments of one `__sec_signal__` (`_signal_call_args`):
-/// `(sid, symbol, timeframe[, lookahead[, gaps]])`, symbol and timeframe None when
-/// absent. A lookahead or gaps mode that is not module-level evaluable (an
-/// input-derived Pine "simple" value) follows them, still passed from the top block
-/// when its chain is hoistable -- the binding it reads is moved above that block. A
-/// runtime gaps mode without a runtime lookahead passes None in the lookahead's
-/// place.
-fn signal_args(ast: &mut Ast, sec_id: &str, args: [Option<NodeId>; 4]) -> Vec<NodeId> {
+/// `(sid, symbol, timeframe[, lookahead[, gaps[, calc_bars_count]]])`, symbol and
+/// timeframe None when absent. A lookahead or gaps mode that is not module-level
+/// evaluable (an input-derived Pine "simple" value) follows them, still passed from
+/// the top block when its chain is hoistable -- the binding it reads is moved above
+/// that block. The call's `calc_bars_count` (also a Pine "simple") comes last,
+/// whatever its form. A later argument without the earlier ones passes None in their
+/// places.
+fn signal_args(
+    ast: &mut Ast,
+    sec_id: &str,
+    args: [Option<NodeId>; 4],
+    calc_bars: Option<NodeId>,
+) -> Vec<NodeId> {
     let [symbol, timeframe, lookahead, gaps] = args;
     let mut tail = vec![symbol, timeframe];
-    if lookahead.is_some() || gaps.is_some() {
+    if lookahead.is_some() || gaps.is_some() || calc_bars.is_some() {
         tail.push(lookahead);
     }
-    if gaps.is_some() {
+    if gaps.is_some() || calc_bars.is_some() {
         tail.push(gaps);
+    }
+    if calc_bars.is_some() {
+        tail.push(calc_bars);
     }
     let mut out = vec![str_constant(ast, sec_id)];
     for expr in tail {
@@ -130,7 +139,12 @@ impl Security {
     pub(crate) fn signal_block(&self, ast: &mut Ast, sec_ids: &[String]) -> NodeId {
         let mut body = Vec::with_capacity(sec_ids.len());
         for sid in sec_ids {
-            let args = signal_args(ast, sid, self.signal_args[sid]);
+            let args = signal_args(
+                ast,
+                sid,
+                self.signal_args[sid],
+                self.signal_calc_bars.get(sid).copied(),
+            );
             let call = func_call(ast, "__sec_signal__", args);
             body.push(expr_stmt(ast, call));
         }
@@ -173,7 +187,12 @@ impl Security {
     /// A single inline signal for a runtime-dependent symbol / timeframe /
     /// lookahead / gaps (`_inline_signal`).
     pub(crate) fn inline_signal(&self, ast: &mut Ast, sec_id: &str) -> NodeId {
-        let args = signal_args(ast, sec_id, self.signal_args[sec_id]);
+        let args = signal_args(
+            ast,
+            sec_id,
+            self.signal_args[sec_id],
+            self.signal_calc_bars.get(sec_id).copied(),
+        );
         let call = func_call(ast, "__sec_signal__", args);
         let stmt = expr_stmt(ast, call);
         guard_block(ast, vec![stmt])

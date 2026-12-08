@@ -59,6 +59,14 @@ def security(symbol, timeframe, expression: T, *args, **kwargs) -> T:
       ``na``; ``close[1]`` at the period boundary still delivers the
       just-closed cross-symbol HTF close, so the idiom continues to work.
 
+    ``calc_bars_count`` (eighth positional): a call evaluated on every bar (not
+    behind an ``if``, a ternary or a function called from one) that resolves to
+    the chart's own symbol and timeframe limits the WHOLE script to the last
+    ``calc_bars_count`` chart bars, like the declaration's ``calc_bars_count``;
+    several limits combine by their maximum. Any other call limits only its own
+    context, to the last ``calc_bars_count`` bars of its own timeframe, unless
+    the script is limited.
+
     This function exists for IDE support only. In compiled scripts, the
     SecurityTransformer rewrites all calls into the signal/write/read
     protocol at AST level — this function is never called at runtime.

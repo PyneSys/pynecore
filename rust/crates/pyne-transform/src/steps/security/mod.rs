@@ -5,8 +5,8 @@
 //! Each call gets a sec id, `sec·<sha1(module path)[:8]>·<n>`, and:
 //!
 //! 1. at function start (chart context only), a `__sec_signal__` with its symbol,
-//!    timeframe, runtime lookahead and runtime gaps mode, when those can be
-//!    evaluated there; inline before the write otherwise;
+//!    timeframe, runtime lookahead, runtime gaps mode and `calc_bars_count`, when
+//!    those can be evaluated there; inline before the write otherwise;
 //! 2. at the call's statement, a write block (`__sec_write__`) for the security
 //!    process (or a same-context chart), and the call replaced by `__sec_read__`;
 //! 3. at function end (chart context only), a `__sec_wait__`.
@@ -71,6 +71,12 @@ pub(crate) struct Security {
     /// Per sid, the symbol, timeframe, runtime lookahead and runtime gaps mode its
     /// signal passes
     signal_args: HashMap<String, [Option<NodeId>; 4]>,
+    /// The `calc_bars_count` argument of every non-LTF call that has one, passed as
+    /// the signal's sixth argument
+    signal_calc_bars: HashMap<String, NodeId>,
+    /// The security calls reached on every bar from the script entry (see
+    /// [`Security::global_security_calls`])
+    global_calls: HashSet<NodeId>,
     needs_barmerge: bool,
     needs_ltf_unzip: bool,
     ltf_sec_ids: HashSet<String>,
@@ -101,6 +107,8 @@ impl Security {
             counter: 0,
             all_contexts: IndexMap::new(),
             signal_args: HashMap::new(),
+            signal_calc_bars: HashMap::new(),
+            global_calls: HashSet::new(),
             needs_barmerge: false,
             needs_ltf_unzip: false,
             ltf_sec_ids: HashSet::new(),
@@ -152,6 +160,7 @@ impl Security {
         } else {
             None
         };
+        self.global_calls = Security::global_security_calls(ast, node);
         self.visit_nested_defs(ast, node)?;
 
         if self.all_contexts.is_empty() {

@@ -1359,7 +1359,7 @@ class ScriptRunner:
     Script runner
     """
 
-    __slots__ = ('script_module', 'script', 'ohlcv_iter', 'syminfo', 'update_syminfo_every_run',
+    __slots__ = ('script_module', 'script', 'ohlcv_iter', '_calc_bars_from_calls', 'syminfo', 'update_syminfo_every_run',
                  'bar_index', 'tz', 'plot_writer', 'strat_writer', 'trades_writer', 'last_bar_index',
                  'last_bar_time',
                  'viz_writer', 'viz_journal', '_viz_shadow', 'viz_events',
@@ -1819,6 +1819,10 @@ class ScriptRunner:
             broker_plugin.venue_clock_bound_ms = clock_guard.bound
 
         self.ohlcv_iter = ohlcv_iter
+        # The largest ``calc_bars_count`` of the script's chart-feed
+        # ``request.security`` calls reached on every bar, found by the probe of
+        # :meth:`_probe_calc_bars`; 0 until then, and when no call limits the script.
+        self._calc_bars_from_calls = 0
         self.syminfo = syminfo
         self.update_syminfo_every_run = update_syminfo_every_run
         # A list or tuple of bars knows its own end; a stream does not, and its bars are left
@@ -2745,10 +2749,94 @@ class ScriptRunner:
         plugin = self._broker_plugin
         return getattr(plugin, 'plugin_name', '') or type(plugin).__name__
 
+    def _calc_bars_count(self) -> int:
+        """The number of last chart bars the script calculates, 0 for all of them.
+
+        The larger of the declaration's ``calc_bars_count`` and the one its
+        ``request.security`` calls impose (see :meth:`_probe_calc_bars`).
+        MEASURED (BINANCE:BTCUSDT 30, 2026-12-08): a declaration of 100 with a
+        call of 42 and a declaration of 42 with a call of 100 both calculate 100
+        bars.
+        """
+        return max(getattr(self.script, 'calc_bars_count', 0) or 0, self._calc_bars_from_calls)
+
+    def _security_modules(self, libraries: list) -> list:
+        """The script module and every imported library module, which may all call
+        ``request.security``.
+
+        :param libraries: :func:`~pynecore.core.script.imported_libraries` of the script
+        :return: The modules, the script's first
+        """
+        modules: list = [self.script_module]
+        for _lib_title, lib_main in libraries:
+            lib_mod = sys.modules.get(getattr(lib_main, '__module__', ''))
+            if lib_mod is not None and lib_mod is not self.script_module:
+                modules.append(lib_mod)
+        return modules
+
+    def _needs_calc_bars_probe(self) -> bool:
+        """Whether a ``request.security`` call of the script may limit its calculation.
+
+        The security transformer marks a call with ``calc_bars_count`` reached on
+        every bar from a module's entry (``calc_bars_global``), in the script or in a
+        library it imports. Whether it limits
+        the script depends on values only a run knows: the feed it resolves to
+        and the count itself, both Pine "simple" values. The probe is skipped
+        where the declaration's ``calc_bars_count`` has no effect either: a feed
+        of unknown length, live and broker runs, a script timeframe and the bar
+        magnifier.
+        """
+        from . import script
+        modules = self._security_modules(script.imported_libraries(self.script_module))
+        return (any(ctx.get('calc_bars_global')
+                    for module in modules
+                    for ctx in (getattr(module, '__security_contexts__', None) or {}).values())
+                and self.last_bar_index is not None
+                and not self._live and self._broker_plugin is None
+                and self._script_timeframe is None and self._magnifier_iter is None)
+
+    def _probe_calc_bars(self) -> None:
+        """Find the ``calc_bars_count`` the script's security calls impose.
+
+        TradingView limits the WHOLE script to the last N chart bars when a
+        ``request.security`` call with ``calc_bars_count = N`` is evaluated on
+        every bar (not behind an ``if``, a ternary or a function called from
+        one) and resolves to the chart's own symbol and timeframe: ``bar_index``
+        is 0 on the first calculated bar and every other context is cut, exactly
+        as with a declared ``calc_bars_count = N``. Several such calls: the
+        largest N. MEASURED on BINANCE:BTCUSDT 30, 2026-12-08.
+
+        The feed and the count are only known once the script runs, so the run
+        is made twice: this probe executes the first bar with every output muted
+        (no writer, no plot, log, alert or order) and ends through the run's own
+        teardown, then the real run starts from scratch with the count in
+        :attr:`~ScriptRunner._calc_bars_from_calls`. The bars the probe consumed
+        are fed to the real run again.
+        """
+        source = iter(self.ohlcv_iter)
+        consumed: list[OHLCV] = []
+
+        def recording() -> Iterator[OHLCV]:
+            for item in source:
+                consumed.append(item)
+                yield item
+
+        writers = (self.plot_writer, self.viz_writer, self.strat_writer, self.trades_writer)
+        self.plot_writer = self.viz_writer = self.strat_writer = self.trades_writer = None
+        self.ohlcv_iter = recording()
+        try:
+            for _ in self._run_iter(_probe=True):
+                pass
+        finally:
+            self.plot_writer, self.viz_writer, self.strat_writer, self.trades_writer = writers
+            self.ohlcv_iter = itertools.chain(consumed, source)
+            self.first_price = None
+            self.last_price = None
+
     # noinspection PyProtectedMember
     def _run_iter(self, on_progress: Callable[[datetime], None] | None = None,
                   on_tick: Callable[[OHLCV], None] | None = None,
-                  yield_ticks: bool = False) \
+                  yield_ticks: bool = False, *, _probe: bool = False) \
             -> Generator[tuple[OHLCV, dict[str, Any]] | tuple[OHLCV, dict[str, Any], list['Trade']],
                          None, None]:
         """
@@ -2757,6 +2845,7 @@ class ScriptRunner:
         :param on_progress: Callback to call on every iteration
         :param on_tick: Optional per-update live callback (see :meth:`run`).
         :param yield_ticks: Also yield the forming bar's results (see :meth:`run_iter`).
+        :param _probe: Run only the first bar, muted, for :meth:`_probe_calc_bars`
         :return: Iterator over the per-bar results, in the runner's own (reused) containers
         """
         from .. import lib
@@ -2764,9 +2853,12 @@ class ScriptRunner:
         from pynecore.core import instance_state
         from . import script
 
+        if not _probe and self._needs_calc_bars_probe():
+            self._probe_calc_bars()
+
         # Run-scoped like the rest of the lib state: ``_reset_lib_vars`` clears both at the end
         lib._is_live = self._live
-        lib._strategy_suppressed = self._live and not self._live_history_trades
+        lib._strategy_suppressed = (self._live and not self._live_history_trades) or _probe
 
         is_strat = self.script.script_type == script_type.strategy
 
@@ -2906,11 +2998,7 @@ class ScriptRunner:
         # contexts (sec ids carry a module hash, so they cannot collide) and
         # remember every module that needs the security protocol injected
         libraries = script.imported_libraries(self.script_module)
-        sec_modules: list = [self.script_module]
-        for _lib_title, _lib_main in libraries:
-            _lib_mod = sys.modules.get(getattr(_lib_main, '__module__', ''))
-            if _lib_mod is not None and _lib_mod is not self.script_module:
-                sec_modules.append(_lib_mod)
+        sec_modules = self._security_modules(libraries)
         _merged_contexts: dict[str, dict] = {}
         for _sec_mod in sec_modules:
             _mod_contexts: dict[str, dict] | None = getattr(_sec_mod, '__security_contexts__', None)
@@ -2937,6 +3025,8 @@ class ScriptRunner:
         # Parent ends of the per-child registry pipes, closed at teardown.
         sec_registry_pipes: 'dict[str, Connection]' = {}
         sec_states = None
+        # The contexts served by the chart itself, once security setup made the set
+        same_context_ids: set[str] = set()
         sec_sync_block = None
         sec_result_blocks = None
         sec_result_locks = None
@@ -3052,7 +3142,6 @@ class ScriptRunner:
                 # chart-type marked one included
                 from ..lib.ticker import _split_chart_type
                 other_listing_ids: set[str] = set()
-                same_context_ids: set[str] = set()
                 for sec_id, ctx in sec_contexts.items():
                     sym = ctx.get('symbol')
                     tf_val = ctx.get('timeframe', chart_tf)
@@ -3320,7 +3409,7 @@ class ScriptRunner:
                     and self.last_bar_index is not None
                     and self._magnifier_iter is None
                     and stf is None
-                    and not (getattr(self.script, 'calc_bars_count', 0) or 0)
+                    and not self._calc_bars_count()
                     and not getattr(self.script, 'calc_on_order_fills', False)
                     and not getattr(self.script, 'calc_on_every_history_tick', False)
                 )
@@ -3401,13 +3490,28 @@ class ScriptRunner:
                         # bars too, so the child, the bar grid and the batch plan
                         # below all have to see the cut feed. A script timeframe
                         # counts HTF bars instead, which nothing has measured yet.
-                        _calc_bars_count = getattr(self.script, 'calc_bars_count', 0) or 0
-                        if (_calc_bars_count > 0 and stf is None
-                                and self.last_bar_time is not None):
-                            data_source = _calc_window_security_feed(
-                                str(data_source), str(sec_state.timeframe), chart_tf,
-                                _calc_bars_count, int(self.last_bar_time),
-                                sec_resample_dirs)
+                        # A call's own ``calc_bars_count`` limits its context alone
+                        # to the last N bars of its OWN timeframe when nothing limits
+                        # the script. MEASURED (BINANCE:BTCUSDT 30, 2026-12-08, no
+                        # script limit, every call with ``calc_bars_count = 42``):
+                        # an ETHUSDT "30" context plots ``bar_index`` 0..41 on the
+                        # last 42 chart bars and its ``ta.sma(close, 5)`` warms on
+                        # the fifth, the chart symbol's "60" context holds values on
+                        # the last 82 chart bars. Under a script limit of 42 the
+                        # script's cut wins: a "240" call with ``calc_bars_count =
+                        # 3`` holds the same 28 values as one without it.
+                        _calc_bars_count = self._calc_bars_count()
+                        if stf is None and self.last_bar_time is not None:
+                            if _calc_bars_count > 0:
+                                data_source = _calc_window_security_feed(
+                                    str(data_source), str(sec_state.timeframe), chart_tf,
+                                    _calc_bars_count, int(self.last_bar_time),
+                                    sec_resample_dirs)
+                            elif sec_state.calc_bars_count and not sec_state.is_ltf:
+                                data_source = _calc_window_security_feed(
+                                    str(data_source), str(sec_state.timeframe),
+                                    str(sec_state.timeframe), sec_state.calc_bars_count,
+                                    int(self.last_bar_time), sec_resample_dirs)
                         load_htf_bar_opens(sec_state, str(data_source))
                         load_ltf_first_ms(sec_state, str(data_source))
                         # Historical BATCH round: the chart drives this context
@@ -3948,7 +4052,8 @@ class ScriptRunner:
                         raise error from None
                     finally:
                         lib._in_lib_main = False
-                        lib._lib_semaphore = False
+                        # The probe runs the script as muted as a library
+                        lib._lib_semaphore = _probe
                     try:
                         r = run_main()
                     except Exception as failure:
@@ -4205,7 +4310,7 @@ class ScriptRunner:
             # N - 1 on every one, and ``ta.highest(20)`` stays na for its first 19
             # bars. 0 (or a value that covers the whole history) calculates every
             # bar.
-            calc_bars_count = getattr(self.script, 'calc_bars_count', 0) or 0
+            calc_bars_count = self._calc_bars_count()
             # A feed of unknown length has no last N bars to restrict to
             calc_start = (self.last_bar_index + 1 - calc_bars_count
                           if calc_bars_count > 0 and self.last_bar_index is not None else 0)
@@ -4401,6 +4506,16 @@ class ScriptRunner:
 
                 # Execute libraries + script
                 _run_libs_and_main()
+
+                if _probe:
+                    # The first bar signalled every context reached on every bar
+                    probed_states = sec_states or {}
+                    self._calc_bars_from_calls = max(
+                        (probed_states[sid].calc_bars_count or 0
+                         for sid, ctx in (sec_contexts or {}).items()
+                         if ctx.get('calc_bars_global') and sid in same_context_ids),
+                        default=0)
+                    return
 
                 # Fill strategy.close(_all)(immediately=true) orders enqueued during
                 # the body, at this bar's close — after the body so position series

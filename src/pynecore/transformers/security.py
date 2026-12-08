@@ -295,6 +295,12 @@ class SecurityTransformer(ast_walk.NodeTransformer):
         self._signal_args: dict[
             str, tuple[ast.expr | None, ast.expr | None, ast.expr | None, ast.expr | None]
         ] = {}
+        # The ``calc_bars_count`` argument of every non-LTF call that has one,
+        # passed as the signal's sixth argument (see :meth:`_signal_call_args`)
+        self._signal_calc_bars: dict[str, ast.expr] = {}
+        # Ids of the security calls reached on every bar from the script entry
+        # (see :meth:`_global_security_calls`)
+        self._global_calls: set[int] = set()
         self._needs_barmerge = False
         self._needs_ltf_unzip = False
         self._ltf_sec_ids: set[str] = set()
@@ -374,6 +380,17 @@ class SecurityTransformer(ast_walk.NodeTransformer):
             kwargs.get('ignore_invalid_symbol', args[5] if len(args) > 5 else None),
             kwargs.get('currency', args[6] if len(args) > 6 else None),
         )
+
+    @staticmethod
+    def _extract_calc_bars_count(call: ast.Call) -> ast.expr | None:
+        """The ``calc_bars_count`` argument of a request.security() call, or None.
+
+        Eighth in Pine v6's positional order, after ``currency``.
+        """
+        for kw in call.keywords:
+            if kw.arg == 'calc_bars_count':
+                return kw.value
+        return call.args[7] if len(call.args) > 7 else None
 
     @staticmethod
     def _walk_skip_funcs(node: ast.AST):
@@ -954,25 +971,29 @@ class SecurityTransformer(ast_walk.NodeTransformer):
     def _signal_call_args(self, sec_id: str) -> list[ast.expr]:
         """The positional arguments of one context's ``__sec_signal__``.
 
-        ``(sid, symbol, timeframe[, lookahead[, gaps]])``: symbol and timeframe
-        are None when absent. A lookahead or gaps mode that is not module-level
-        evaluable (an input-derived Pine "simple" value) follows them; it is
-        still passed from the top block when its chain is hoistable, the binding
-        it reads being moved above that block. A runtime gaps mode without a
-        runtime lookahead passes None in the lookahead's place. The arguments
-        are positional because the group key and the signal lift read them
-        positionally.
+        ``(sid, symbol, timeframe[, lookahead[, gaps[, calc_bars_count]]])``:
+        symbol and timeframe are None when absent. A lookahead or gaps mode that
+        is not module-level evaluable (an input-derived Pine "simple" value)
+        follows them; it is still passed from the top block when its chain is
+        hoistable, the binding it reads being moved above that block. The call's
+        ``calc_bars_count`` (also a Pine "simple") comes last, whatever its
+        form. A later argument without the earlier ones passes None in their
+        places. The arguments are positional because the group key and the
+        signal lift read them positionally.
 
         :param sec_id: The context's id.
         :return: Fresh clones of the argument expressions.
         """
         sym_expr, tf_expr, la_expr, gaps_expr = self._signal_args[sec_id]
+        calc_bars = self._signal_calc_bars.get(sec_id)
         args: list[ast.expr] = [ast.Constant(value=sec_id)]
         tail = [sym_expr, tf_expr]
-        if la_expr is not None or gaps_expr is not None:
+        if la_expr is not None or gaps_expr is not None or calc_bars is not None:
             tail.append(la_expr)
-        if gaps_expr is not None:
+        if gaps_expr is not None or calc_bars is not None:
             tail.append(gaps_expr)
+        if calc_bars is not None:
+            tail.append(calc_bars)
         for expr in tail:
             args.append(ast_walk.clone(expr) if expr is not None else ast.Constant(value=None))
         return args
@@ -1426,6 +1447,16 @@ class SecurityTransformer(ast_walk.NodeTransformer):
             if not is_ltf and currency is not None:
                 ctx['currency'] = ast_walk.clone(currency)
 
+            # A call's ``calc_bars_count`` is resolved at runtime, through the
+            # signal. One reached on every bar from the script entry may limit
+            # the whole script (when it names the chart's own feed), so the
+            # runner has to know about it before the first bar.
+            calc_bars = None if is_ltf else self._extract_calc_bars_count(call)
+            if calc_bars is not None:
+                self._signal_calc_bars[sec_id] = ast_walk.clone(calc_bars)
+                if id(call) in self._global_calls:
+                    ctx['calc_bars_global'] = ast.Constant(value=True)
+
             # Plain-OHLCV fast path: when the expression is only raw price
             # series, the security child can serve it straight from each bar
             # without running main() (see security_process.security_process_main).
@@ -1488,7 +1519,8 @@ class SecurityTransformer(ast_walk.NodeTransformer):
                 self._deferred_by_reach.add(sid)
                 runtime_sec_ids.add(sid)
                 continue
-            exprs = [e for e in self._signal_args[sid] if e is not None]
+            exprs = [e for e in (*self._signal_args[sid], self._signal_calc_bars.get(sid))
+                     if e is not None]
             if all(self._is_simple_chain(e, available) for e in exprs):
                 top_sec_ids.append(sid)
                 for expr in exprs:
@@ -1565,6 +1597,54 @@ class SecurityTransformer(ast_walk.NodeTransformer):
         for stmt in cls._unconditional_stmts(body):
             reached.update(id(expr) for expr in cls._unconditional_exprs(stmt))
         return reached
+
+    @classmethod
+    def _global_security_calls(cls, module: ast.Module) -> set[int]:
+        """Ids of the request.security() calls evaluated on every bar of the script.
+
+        A call qualifies when it is reached unconditionally (see
+        :meth:`_reached_ids`) in the script entry, or in a function whose call
+        qualifies the same way, resolved by name through the enclosing scopes.
+        A call behind an ``if``, a loop, a ternary or a short-circuit operand
+        does not, nor does one in a function only called from such a place.
+        MEASURED on TradingView (BINANCE:BTCUSDT 30, 2026-12-08): a chart-feed
+        ``calc_bars_count`` limits the whole script from the entry and from a
+        function the entry calls, but not from an ``if`` block, a ternary or a
+        function called inside an ``if``.
+
+        Read on the untransformed module, before any function is lowered.
+
+        :param module: the module about to be lowered
+        :return: the ids of the qualifying call nodes
+        """
+        def defs(body: list[ast.stmt]) -> dict[str, ast.FunctionDef | ast.AsyncFunctionDef]:
+            return {stmt.name: stmt for stmt in body
+                    if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef))}
+
+        found: set[int] = set()
+        module_scope = defs(module.body)
+        entries = [func for func in module_scope.values() if is_script_entry(func)]
+        stack = [(func, [module_scope]) for func in entries]
+        visited: set[int] = set()
+        while stack:
+            func, outer = stack.pop()
+            if id(func) in visited:
+                continue
+            visited.add(id(func))
+            scopes = [defs(func.body), *outer]
+            reached = cls._reached_ids(func.body)
+            for node in cls._walk_skip_funcs_body(func):
+                if not isinstance(node, ast.Call) or id(node) not in reached:
+                    continue
+                if is_security_call(node):
+                    found.add(id(node))
+                elif isinstance(node.func, ast.Name):
+                    for depth, scope in enumerate(scopes):
+                        callee = scope.get(node.func.id)
+                        if callee is not None:
+                            stack.append((callee, scopes[depth:]))
+                            break
+        return found
 
     def _may_defer(self, module: ast.Module) -> bool:
         """Whether lowering ``module`` can defer a signal by reach.
@@ -2583,6 +2663,7 @@ class SecurityTransformer(ast_walk.NodeTransformer):
         # lowering is going to defer one.
         original = (ast_walk.clone(node) if not self._keep_top and self._may_defer(node)
                     else None)
+        self._global_calls = self._global_security_calls(node)
         self._visit_nested_defs(node)
 
         if self._all_contexts:

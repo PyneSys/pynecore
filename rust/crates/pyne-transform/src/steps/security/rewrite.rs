@@ -2,6 +2,7 @@
 //! context, its signal (in the top block or inline), its write block and its read.
 
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use pyne_ast::locations::anchor_all_at;
 use pyne_ast::walk::{
@@ -13,14 +14,16 @@ use super::builders::{
     constant, default_gaps, lib_na, sec_read_call, sec_read_call_ltf, str_constant, write_block,
 };
 use super::collection::{
-    binding_counts, collect_hoisted, extract_args, extract_ltf_args, find_forbidden_strategy_state,
-    function_body, function_body_mut, hoistable_bindings, is_function, is_module_level_expr,
-    is_simple_chain, ohlcv_passthrough, referenced_names, resolved_at_runtime, scope_bindings,
-    walk_skip_funcs_body, walk_skip_funcs_post,
+    binding_counts, collect_hoisted, extract_args, extract_calc_bars_count, extract_ltf_args,
+    find_forbidden_strategy_state, function_body, function_body_mut, function_name,
+    hoistable_bindings, is_function, is_module_level_expr, is_simple_chain, ohlcv_passthrough,
+    referenced_names, resolved_at_runtime, scope_bindings, walk_skip_funcs_body,
+    walk_skip_funcs_post,
 };
 use super::lift::reached_ids;
 use super::predicates::{is_security_call, is_security_lower_tf_call};
 use super::{Entries, Security};
+use crate::steps::dynamic_default::is_script_entry;
 use crate::{Error, Raised};
 
 /// Compound statements whose statement lists [`Security::recurse_subbodies`]
@@ -451,6 +454,19 @@ impl Security {
                 let entry = clone(ast, currency, &mut HashMap::new());
                 entries.insert("currency".into(), entry);
             }
+            // A call's ``calc_bars_count`` is resolved at runtime, through the
+            // signal. One reached on every bar from the script entry may limit the
+            // whole script (when it names the chart's own feed), so the runner has to
+            // know about it before the first bar.
+            let calc_bars = if is_ltf { None } else { extract_calc_bars_count(ast, call) };
+            if let Some(calc_bars) = calc_bars {
+                let copy = clone(ast, calc_bars, &mut HashMap::new());
+                self.signal_calc_bars.insert(sec_id.clone(), copy);
+                if self.global_calls.contains(&call) {
+                    let flag = constant(ast, Constant::Bool(true));
+                    entries.insert("calc_bars_global".into(), flag);
+                }
+            }
             // Plain-OHLCV fast path: the security child serves the expression
             // straight from each bar without running main()
             if let Some((fields, is_tuple)) = ohlcv_passthrough(ast, expression) {
@@ -513,7 +529,12 @@ impl Security {
                 runtime_sec_ids.insert(sid.clone());
                 continue;
             }
-            let exprs: Vec<NodeId> = self.signal_args[sid].iter().flatten().copied().collect();
+            let exprs: Vec<NodeId> = self.signal_args[sid]
+                .iter()
+                .chain([&self.signal_calc_bars.get(sid).copied()])
+                .flatten()
+                .copied()
+                .collect();
             if exprs.iter().all(|&expr| is_simple_chain(ast, expr, &available)) {
                 top_sec_ids.push(sid.clone());
                 for expr in exprs {
@@ -607,6 +628,69 @@ impl Security {
             }
         }
         false
+    }
+}
+
+impl Security {
+    /// The `request.security()` calls evaluated on every bar of the script
+    /// (`_global_security_calls`).
+    ///
+    /// A call qualifies when it is reached unconditionally (see [`reached_ids`]) in
+    /// the script entry, or in a function whose call qualifies the same way, resolved
+    /// by name through the enclosing scopes. A call behind an `if`, a loop, a ternary
+    /// or a short-circuit operand does not, nor does one in a function only called
+    /// from such a place. MEASURED on TradingView (BINANCE:BTCUSDT 30, 2026-12-08): a
+    /// chart-feed `calc_bars_count` limits the whole script from the entry and from a
+    /// function the entry calls, but not from an `if` block, a ternary or a function
+    /// called inside an `if`.
+    ///
+    /// Read on the untransformed module, before any function is lowered.
+    pub(crate) fn global_security_calls(ast: &Ast, module: NodeId) -> HashSet<NodeId> {
+        /// The functions a statement list defines by name, a later definition winning.
+        fn defs(ast: &Ast, body: &[NodeId]) -> HashMap<String, NodeId> {
+            body.iter()
+                .filter(|&&stmt| is_function(ast.kind(stmt)))
+                .map(|&stmt| (function_name(ast, stmt).to_string(), stmt))
+                .collect()
+        }
+
+        /// One scope's definitions, shared by the chains of every function inside it.
+        type Scope = Rc<HashMap<String, NodeId>>;
+
+        let mut found = HashSet::new();
+        let Kind::Module { body, .. } = ast.kind(module) else { unreachable!() };
+        let module_scope = Rc::new(defs(ast, body));
+        let mut stack: Vec<(NodeId, Vec<Scope>)> = module_scope
+            .values()
+            .filter(|&&function| is_script_entry(ast, function))
+            .map(|&function| (function, vec![module_scope.clone()]))
+            .collect();
+        let mut visited: HashSet<NodeId> = HashSet::new();
+        while let Some((function, outer)) = stack.pop() {
+            if !visited.insert(function) {
+                continue;
+            }
+            let mut scopes = vec![Rc::new(defs(ast, function_body(ast, function)))];
+            scopes.extend(outer);
+            let reached = reached_ids(ast, function_body(ast, function));
+            for node in walk_skip_funcs_body(ast, function) {
+                if !reached.contains(&node) {
+                    continue;
+                }
+                let Kind::Call { func, .. } = ast.kind(node) else { continue };
+                if is_security_call(ast, node) {
+                    found.insert(node);
+                } else if let Kind::Name { id, .. } = ast.kind(*func) {
+                    for (depth, scope) in scopes.iter().enumerate() {
+                        if let Some(&callee) = scope.get(id) {
+                            stack.push((callee, scopes[depth..].to_vec()));
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        found
     }
 }
 

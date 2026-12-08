@@ -174,6 +174,21 @@ pub(crate) fn extract_args(ast: &Ast, call: NodeId) -> [Option<NodeId>; 7] {
     )
 }
 
+/// The `calc_bars_count` argument of a `request.security()` call
+/// (`_extract_calc_bars_count`): eighth in Pine v6's positional order, after
+/// `currency`.
+pub(crate) fn extract_calc_bars_count(ast: &Ast, call: NodeId) -> Option<NodeId> {
+    let Kind::Call { args, keywords, .. } = ast.kind(call) else { unreachable!("no call") };
+    for &keyword in keywords {
+        if let Kind::Keyword { arg: Some(arg), value } = ast.kind(keyword)
+            && arg == "calc_bars_count"
+        {
+            return Some(*value);
+        }
+    }
+    args.get(7).copied()
+}
+
 /// The node and every descendant in pre-order, nested function definitions skipped
 /// (`_walk_skip_funcs`).
 pub(crate) fn walk_skip_funcs(ast: &Ast, node: NodeId) -> Vec<NodeId> {
