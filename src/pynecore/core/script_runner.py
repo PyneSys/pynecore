@@ -1359,9 +1359,9 @@ class ScriptRunner:
     Script runner
     """
 
-    __slots__ = ('script_module', 'script', 'ohlcv_iter', '_calc_bars_from_calls', 'syminfo', 'update_syminfo_every_run',
-                 'bar_index', 'tz', 'plot_writer', 'strat_writer', 'trades_writer', 'last_bar_index',
-                 'last_bar_time',
+    __slots__ = ('script_module', 'script', 'ohlcv_iter', '_calc_bars_from_calls', '_probe_last_bar',
+                 'syminfo', 'update_syminfo_every_run', 'bar_index', 'tz', 'plot_writer', 'strat_writer',
+                 'trades_writer', 'last_bar_index', 'last_bar_time',
                  'viz_writer', 'viz_journal', '_viz_shadow', 'viz_events',
                  'first_price', 'last_price', '_trade_num',
                  '_script_path', '_security_data', '_magnifier_iter', '_magnifier_source_tf',
@@ -1823,6 +1823,8 @@ class ScriptRunner:
         # ``request.security`` calls reached on every bar, found by the probe of
         # :meth:`_probe_calc_bars`; 0 until then, and when no call limits the script.
         self._calc_bars_from_calls = 0
+        # Set while :meth:`_probe_calc_bars` probes the chart's last bar alone
+        self._probe_last_bar = False
         self.syminfo = syminfo
         self.update_syminfo_every_run = update_syminfo_every_run
         # A list or tuple of bars knows its own end; a stream does not, and its bars are left
@@ -2756,8 +2758,10 @@ class ScriptRunner:
         ``request.security`` calls impose (see :meth:`_probe_calc_bars`).
         MEASURED (BINANCE:BTCUSDT 30, 2026-12-08): a declaration of 100 with a
         call of 42 and a declaration of 42 with a call of 100 both calculate 100
-        bars.
+        bars. The last-bar probe of :meth:`_probe_calc_bars` calculates that one bar.
         """
+        if self._probe_last_bar:
+            return 1
         return max(getattr(self.script, 'calc_bars_count', 0) or 0, self._calc_bars_from_calls)
 
     def _security_modules(self, libraries: list) -> list:
@@ -2812,6 +2816,16 @@ class ScriptRunner:
         teardown, then the real run starts from scratch with the count in
         :attr:`~ScriptRunner._calc_bars_from_calls`. The bars the probe consumed
         are fed to the real run again.
+
+        The probe never raises: an error and what its bar logged and plotted
+        before it are the real run's to report. TradingView knows the count
+        before any bar runs, so an error on a bar outside the window it limits
+        to is never reached there. MEASURED (CAPITALCOM:EURUSD 30, 2026-12-08,
+        ``calc_bars_count = 42``, ``runtime.error`` on every bar older than 30
+        days): 42 bars and no error, with the error both before and after the
+        call. A first bar that raises gives the count of the calls it signalled
+        before the error, and the chart's LAST bar, inside every window, is
+        probed alone on a fresh run for the rest; the larger count wins.
         """
         source = iter(self.ohlcv_iter)
         consumed: list[OHLCV] = []
@@ -2824,9 +2838,25 @@ class ScriptRunner:
         writers = (self.plot_writer, self.viz_writer, self.strat_writer, self.trades_writer)
         self.plot_writer = self.viz_writer = self.strat_writer = self.trades_writer = None
         self.ohlcv_iter = recording()
+        self._calc_bars_from_calls = 0
         try:
-            for _ in self._run_iter(_probe=True):
-                pass
+            # Any error at all: the real run raises it again, unmuted
+            # noinspection PyBroadException
+            try:
+                for _ in self._run_iter(_probe=True):
+                    pass
+            except Exception:
+                consumed.extend(source)
+                self.ohlcv_iter = iter(consumed)
+                self._probe_last_bar = True
+                # noinspection PyBroadException
+                try:
+                    for _ in self._run_iter(_probe=True):
+                        pass
+                except Exception:
+                    pass
+                finally:
+                    self._probe_last_bar = False
         finally:
             self.plot_writer, self.viz_writer, self.strat_writer, self.trades_writer = writers
             self.ohlcv_iter = itertools.chain(consumed, source)
@@ -4504,18 +4534,22 @@ class ScriptRunner:
                     if child_snapshot:
                         child_snapshot.save()
 
+                if _probe:
+                    # The first bar signals every context reached on every bar, one
+                    # that raises those before the error
+                    try:
+                        _run_libs_and_main()
+                    finally:
+                        probed_states = sec_states or {}
+                        self._calc_bars_from_calls = max(self._calc_bars_from_calls, max(
+                            (probed_states[sid].calc_bars_count or 0
+                             for sid, ctx in (sec_contexts or {}).items()
+                             if ctx.get('calc_bars_global') and sid in same_context_ids),
+                            default=0))
+                    return
+
                 # Execute libraries + script
                 _run_libs_and_main()
-
-                if _probe:
-                    # The first bar signalled every context reached on every bar
-                    probed_states = sec_states or {}
-                    self._calc_bars_from_calls = max(
-                        (probed_states[sid].calc_bars_count or 0
-                         for sid, ctx in (sec_contexts or {}).items()
-                         if ctx.get('calc_bars_global') and sid in same_context_ids),
-                        default=0)
-                    return
 
                 # Fill strategy.close(_all)(immediately=true) orders enqueued during
                 # the body, at this bar's close — after the body so position series
