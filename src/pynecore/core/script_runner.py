@@ -1360,6 +1360,7 @@ class ScriptRunner:
     """
 
     __slots__ = ('script_module', 'script', 'ohlcv_iter', '_calc_bars_from_calls', '_probe_last_bar',
+                 '_probe_feed_requests',
                  'syminfo', 'update_syminfo_every_run', 'bar_index', 'tz', 'plot_writer', 'strat_writer',
                  'trades_writer', 'last_bar_index', 'last_bar_time',
                  'viz_writer', 'viz_journal', '_viz_shadow', 'viz_events',
@@ -1825,6 +1826,9 @@ class ScriptRunner:
         self._calc_bars_from_calls = 0
         # Set while :meth:`_probe_calc_bars` probes the chart's last bar alone
         self._probe_last_bar = False
+        # The ``calc_bars_count`` of every security call the probe reached, by the
+        # feed it resolved to (see :meth:`_calc_window_keep`)
+        self._probe_feed_requests: dict[tuple, list[int | None]] = {}
         self.syminfo = syminfo
         self.update_syminfo_every_run = update_syminfo_every_run
         # A list or tuple of bars knows its own end; a stream does not, and its bars are left
@@ -2764,6 +2768,38 @@ class ScriptRunner:
             return 1
         return max(getattr(self.script, 'calc_bars_count', 0) or 0, self._calc_bars_from_calls)
 
+    @staticmethod
+    def _calc_window_keep(requests: list[int | None], script_keep: int) -> int:
+        """The number of its own last bars a security feed is calculated on, 0 for all.
+
+        TradingView loads one series per feed (symbol, chart type and timeframe) and
+        every ``request.security`` call that resolves to it reads that series, so the
+        series covers what each call asks for: a call's ``calc_bars_count = N`` its
+        last N bars, a call without one (or with an na count) the script's own
+        window, which is all of history when nothing limits the script. MEASURED
+        (CAPITALCOM:EURUSD 30, 2026-12-08, each context plotting its own
+        ``bar_index``): with no script limit, a "240" call with
+        ``calc_bars_count = 42`` and one without it both hold all 3011 bars; under a
+        declared ``calc_bars_count = 50`` a "240" call alone holds 6 bars
+        (``floor(50 * 30 / 240)``), with ``calc_bars_count = 500`` its last 500 bars
+        (``ta.sma(close, 20)`` warm on the chart's first bar), and a call without a
+        count beside it the same 500. A count under the script's window changes
+        nothing (a "240" call with ``calc_bars_count = 3`` under a call-imposed
+        limit of 42, BINANCE:BTCUSDT 30).
+
+        :param requests: The ``calc_bars_count`` of every call reading the feed,
+            ``None`` for a call without one.
+        :param script_keep: The feed's bars inside the script's window, 0 when
+            nothing limits the script.
+        :return: The bars to keep, 0 for the whole feed.
+        """
+        counts = [n for n in requests if n]
+        if script_keep:
+            return max([script_keep, *counts])
+        if not counts or len(counts) < len(requests):
+            return 0
+        return max(counts)
+
     def _security_modules(self, libraries: list) -> list:
         """The script module and every imported library module, which may all call
         ``request.security``.
@@ -2839,6 +2875,7 @@ class ScriptRunner:
         self.plot_writer = self.viz_writer = self.strat_writer = self.trades_writer = None
         self.ohlcv_iter = recording()
         self._calc_bars_from_calls = 0
+        self._probe_feed_requests = {}
         try:
             # Any error at all: the real run raises it again, unmuted
             # noinspection PyBroadException
@@ -3450,6 +3487,9 @@ class ScriptRunner:
                 # FIRST SIGNAL and the spawn only at its first READ, so the two
                 # halves have to hand their result over through this map.
                 _sec_prepared: dict[str, tuple] = {}
+                # The ``calc_bars_count`` of every call prepared so far, by feed,
+                # beside the ones the probe found (:meth:`_calc_window_keep`)
+                _feed_requests: dict[tuple, list[int | None]] = {}
 
                 # noinspection PyProtectedMember
                 def _prepare_security_context(sid: str, data_source) -> tuple:
@@ -3512,6 +3552,8 @@ class ScriptRunner:
                         # no-child ``same_context``), so a finer feed for them
                         # must be aggregated to the chart TF too, or the child
                         # would expose a raw sub-bar where TradingView resamples.
+                        # The feed as resolved, before any per-run resample or cut
+                        _feed_path = str(data_source)
                         if not sec_state.is_ltf:
                             data_source = _resample_finer_security_feed(
                                 str(data_source), str(sec_state.timeframe),
@@ -3520,27 +3562,36 @@ class ScriptRunner:
                         # bars too, so the child, the bar grid and the batch plan
                         # below all have to see the cut feed. A script timeframe
                         # counts HTF bars instead, which nothing has measured yet.
-                        # A call's own ``calc_bars_count`` limits its context alone
-                        # to the last N bars of its OWN timeframe when nothing limits
-                        # the script. MEASURED (BINANCE:BTCUSDT 30, 2026-12-08, no
-                        # script limit, every call with ``calc_bars_count = 42``):
-                        # an ETHUSDT "30" context plots ``bar_index`` 0..41 on the
-                        # last 42 chart bars and its ``ta.sma(close, 5)`` warms on
-                        # the fifth, the chart symbol's "60" context holds values on
-                        # the last 82 chart bars. Under a script limit of 42 the
-                        # script's cut wins: a "240" call with ``calc_bars_count =
-                        # 3`` holds the same 28 values as one without it.
+                        # MEASURED (BINANCE:BTCUSDT 30, 2026-12-08, no script limit,
+                        # every call with ``calc_bars_count = 42``): an ETHUSDT "30"
+                        # context plots ``bar_index`` 0..41 on the last 42 chart bars
+                        # and its ``ta.sma(close, 5)`` warms on the fifth, the chart
+                        # symbol's "60" context holds values on the last 82 chart
+                        # bars. A lower-timeframe context ignores its own count.
                         _calc_bars_count = self._calc_bars_count()
                         if stf is None and self.last_bar_time is not None:
-                            if _calc_bars_count > 0:
-                                data_source = _calc_window_security_feed(
-                                    str(data_source), str(sec_state.timeframe), chart_tf,
-                                    _calc_bars_count, int(self.last_bar_time),
-                                    sec_resample_dirs)
-                            elif sec_state.calc_bars_count and not sec_state.is_ltf:
+                            _ctx_sec = _try_in_seconds(str(sec_state.timeframe))
+                            _chart_sec = _try_in_seconds(chart_tf)
+                            _script_keep = (max(1, _calc_bars_count * _chart_sec // _ctx_sec)
+                                            if _calc_bars_count > 0 and _ctx_sec and _chart_sec
+                                            else 0)
+                            if sec_state.is_ltf:
+                                _keep = _script_keep
+                            else:
+                                _feed = (_feed_path, str(sec_state.timeframe),
+                                         sec_state.chart_type)
+                                _feed_requests.setdefault(_feed, []).append(
+                                    sec_state.calc_bars_count)
+                                if _probe:
+                                    self._probe_feed_requests.setdefault(_feed, []).append(
+                                        sec_state.calc_bars_count)
+                                _keep = self._calc_window_keep(
+                                    self._probe_feed_requests.get(_feed, [])
+                                    + _feed_requests[_feed], _script_keep)
+                            if _keep:
                                 data_source = _calc_window_security_feed(
                                     str(data_source), str(sec_state.timeframe),
-                                    str(sec_state.timeframe), sec_state.calc_bars_count,
+                                    str(sec_state.timeframe), _keep,
                                     int(self.last_bar_time), sec_resample_dirs)
                         load_htf_bar_opens(sec_state, str(data_source))
                         load_ltf_first_ms(sec_state, str(data_source))

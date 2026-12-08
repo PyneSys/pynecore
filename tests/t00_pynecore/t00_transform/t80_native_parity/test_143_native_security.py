@@ -254,6 +254,61 @@ def __test_native_security_matches_python_over_the_security_tests__():
         assert native.describe(native_tree) == native.describe(python_tree), source
 
 
+@pytest.mark.parametrize('body,is_global', [
+    pytest.param('    @method\n    def f(v):\n        return CALL\n    x = method_call(f, lib.close)\n',
+                 True, id='method_call_of_a_method'),
+    pytest.param('    @method\n    def f(v):\n        return CALL\n    x = lib.close.f()\n', True,
+                 id='receiver_call_of_a_method'),
+    pytest.param('    def f(v):\n        return CALL\n    x = lib.close.f()\n', False,
+                 id='receiver_call_of_a_plain_function'),
+    pytest.param('    @method\n    def sma(v):\n        return CALL\n    y = lib.ta.sma(lib.close, 20)\n'
+                 '    x = 0.0\n    if lib.bar_index > 5:\n        x = method_call(sma, lib.close)\n',
+                 False, id='lib_namespace_call_named_like_a_method'),
+    pytest.param('    @method\n    def sma(v):\n        return CALL\n    y = mylib.sma(lib.close, 20)\n'
+                 '    x = 0.0\n    if lib.bar_index > 5:\n        x = method_call(sma, lib.close)\n',
+                 False, id='library_call_named_like_a_method'),
+    pytest.param('    @method\n    def profit(v):\n        return CALL\n'
+                 '    y = lib.strategy.closedtrades.profit(0)\n    x = 0.0\n'
+                 '    if lib.bar_index > 5:\n        x = method_call(profit, lib.close)\n', False,
+                 id='lib_member_of_a_value_named_like_a_method'),
+    pytest.param('    @method\n    def get(v, i):\n        return CALL\n'
+                 '    values = lib.array.new_float(1)\n    x = method_call(get, values, 0)\n',
+                 False, id='builtin_named_method_call_on_an_array'),
+    pytest.param('    @method\n    def get(v, i):\n        return CALL\n'
+                 '    values = lib.array.new_float(1)\n    x = values.get(0)\n',
+                 False, id='builtin_named_receiver_call_on_an_array'),
+    pytest.param('    @method\n    def get(v, i):\n        return CALL\n'
+                 '    x = method_call(get, lib.box.all, 0)\n',
+                 False, id='builtin_named_method_call_on_a_lib_array_value'),
+    pytest.param('    @method\n    def get(v, i):\n        return CALL\n'
+                 '    x = method_call(get, lib.close, 0)\n',
+                 True, id='builtin_named_method_call_on_a_lib_scalar'),
+    pytest.param('    @method\n    def get(v, i):\n        return CALL\n'
+                 '    x = method_call(get, 1.5, 0)\n',
+                 True, id='builtin_named_method_call_on_a_literal'),
+    pytest.param('    @method\n    def get(v, i):\n        return CALL\n'
+                 '    x = lib.close.get(0)\n',
+                 True, id='builtin_named_receiver_call_on_a_lib_scalar'),
+    pytest.param('    @method\n    def get(v, i):\n        return CALL\n'
+                 '    values = lib.array.new_float(1)\n    x = get(values, 0)\n',
+                 True, id='builtin_named_method_called_directly'),
+])
+def __test_native_security_follows_method_calls_like_python__(body, is_global):
+    """The native step marks a call in a method reached from the entry exactly as Python does"""
+    __test_helper_require_native()
+    call = 'lib.request.security(lib.syminfo.tickerid, "60", lib.close, calc_bars_count=42)'
+    source = ('import mylib\n@lib.script.indicator("t")\ndef main():\n'
+              + body.replace('CALL', call))
+    python_tree, native_tree = __test_helper_step(source)
+    assert isinstance(native_tree, ast.Module), 'the native step declined the module'
+    assert isinstance(python_tree, ast.Module)
+    assert native.describe(native_tree) == native.describe(python_tree)
+    contexts = native_tree.body[-1]
+    assert isinstance(contexts, ast.Assign)
+    keys = [key.value for key in contexts.value.values[0].keys]  # type: ignore[attr-defined]
+    assert ('calc_bars_global' in keys) is is_global
+
+
 def __test_native_security_rejects_strategy_state__():
     """A strategy state read in a security expression is rejected natively too"""
     __test_helper_require_native()

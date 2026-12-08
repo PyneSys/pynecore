@@ -162,7 +162,7 @@ fn import_from(ast: &mut Ast, module: &str, name: &str, asname: Option<&str>) ->
 }
 
 /// The arguments, body and decorators of a (possibly async) function definition.
-fn function_parts(kind: &Kind) -> Option<(NodeId, &Vec<NodeId>, &Vec<NodeId>)> {
+pub(crate) fn function_parts(kind: &Kind) -> Option<(NodeId, &Vec<NodeId>, &Vec<NodeId>)> {
     match kind {
         Kind::FunctionDef { args, body, decorator_list, .. }
         | Kind::AsyncFunctionDef { args, body, decorator_list, .. } => {

@@ -16,15 +16,11 @@ use crate::data;
 use crate::pine_qualifier::SERIES;
 use crate::pine_type_rules::ImplSig;
 use crate::pine_type_rules::{
-    NUMERIC, OBJECT, PINE_LOOP, TYPELESS, UNKNOWN, array_of, builtin_call_type, class_of,
-    elements_of, impl_sig, is_map, join, namespace_of, object_ty, overload_candidates,
+    METHOD_NAMESPACES, NUMERIC, OBJECT, PINE_LOOP, TYPELESS, UNKNOWN, array_of, builtin_call_type,
+    class_of, elements_of, impl_sig, is_map, join, namespace_of, object_ty, overload_candidates,
     overload_result, param_defaults, pin_index, render_ty, tuple_of, value_chars,
 };
 use crate::pine_type_table::{CallSite, ClassSig, ExportSig};
-
-/// The lib namespaces `method_call` dispatches a builtin method to (`_METHOD_NAMESPACES`).
-const METHOD_NAMESPACES: &[&str] =
-    &["array", "matrix", "map", "line", "box", "label", "table", "linefill", "polyline"];
 
 /// What `udt` gives every user class besides its fields (`_UDT_ATTRS`).
 const UDT_ATTRS: &[&str] = &["copy", "new"];

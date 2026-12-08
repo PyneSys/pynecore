@@ -1,13 +1,15 @@
 import ast
 import hashlib
 import re
-from collections.abc import Container, Iterator
-from typing import Any, TypeVar
+from collections.abc import Container
+from typing import TypeVar
 
 from ..errorcodes import StrategyStateInSecurityError
 from . import ast_walk
+from .lib_registry import lib_types
 from .lib_series_attrs import NON_SERIES_LIB_ATTRS
 from .locations import anchor_all_at, anchor_at, fix_locations
+from .pine_type_rules import METHOD_NAMESPACES, SCALARS
 from .script_entry import is_script_entry
 from .security_calls import has_security_call, is_security_call, is_security_lower_tf_call
 from .security_dependencies import _DependencyAnalyzer
@@ -1604,9 +1606,12 @@ class SecurityTransformer(ast_walk.NodeTransformer):
 
         A call qualifies when it is reached unconditionally (see
         :meth:`_reached_ids`) in the script entry, or in a function whose call
-        qualifies the same way, resolved by name through the enclosing scopes.
+        qualifies the same way, resolved by name through the enclosing scopes
+        (see :meth:`_callee_name`).
         A call behind an ``if``, a loop, a ternary or a short-circuit operand
-        does not, nor does one in a function only called from such a place.
+        does not, nor does one in a function only called from such a place,
+        nor one in a method a builtin method of its name may answer instead
+        (see :meth:`_reaches_script_method`).
         MEASURED on TradingView (BINANCE:BTCUSDT 30, 2026-12-08): a chart-feed
         ``calc_bars_count`` limits the whole script from the entry and from a
         function the entry calls, but not from an ``if`` block, a ternary or a
@@ -1623,6 +1628,7 @@ class SecurityTransformer(ast_walk.NodeTransformer):
 
         found: set[int] = set()
         module_scope = defs(module.body)
+        imported = cls._imported_names(module)
         entries = [func for func in module_scope.values() if is_script_entry(func)]
         stack = [(func, [module_scope]) for func in entries]
         visited: set[int] = set()
@@ -1638,13 +1644,155 @@ class SecurityTransformer(ast_walk.NodeTransformer):
                     continue
                 if is_security_call(node):
                     found.add(id(node))
-                elif isinstance(node.func, ast.Name):
+                elif (name := cls._callee_name(node)) is not None:
+                    receiver = cls._method_receiver(node)
+                    if receiver is not False and not cls._reaches_script_method(name, receiver):
+                        continue
                     for depth, scope in enumerate(scopes):
-                        callee = scope.get(node.func.id)
+                        callee = scope.get(name)
                         if callee is not None:
-                            stack.append((callee, scopes[depth:]))
+                            if (not isinstance(node.func, ast.Attribute)
+                                    or (cls._is_method_def(callee)
+                                        and not cls._is_namespace(node.func, imported))):
+                                stack.append((callee, scopes[depth:]))
                             break
         return found
+
+    @staticmethod
+    def _method_receiver(call: ast.Call) -> ast.expr | None | bool:
+        """The receiver of a call that reaches its function by method dispatch.
+
+        :param call: the call node
+        :return: ``receiver`` of ``method_call(f, receiver, ...)`` and of
+            ``receiver.f(...)``, None for a ``method_call`` without one (or with
+            a starred one), False for a call that dispatches on no receiver
+        """
+        func = call.func
+        if isinstance(func, ast.Attribute):
+            return func.value
+        if (isinstance(func, ast.Name) and func.id == 'method_call'
+                and call.args and isinstance(call.args[0], ast.Name)):
+            receiver = call.args[1] if len(call.args) > 1 else None
+            return None if isinstance(receiver, ast.Starred) else receiver
+        return False
+
+    @staticmethod
+    def _reaches_script_method(name: str, receiver: ast.expr | None) -> bool:
+        """Whether a method dispatched on ``receiver`` provably runs the script's ``name``.
+
+        ``core.pine_method.method_call`` hands a builtin receiver (an array, a
+        matrix, a map, a drawing) to the method of that name in its lib
+        namespace (:data:`~pynecore.transformers.pine_type_rules.METHOD_NAMESPACES`)
+        before the script's own. A name no such namespace has always reaches
+        the script's method. A name one has reaches it only on a receiver
+        known to be a Pine scalar, which has no builtin methods: a bool,
+        number or string literal, or a lib value the registry types as one
+        (``lib.close``). The type of any other receiver is only known after
+        the type pass, which runs after this step, so such a call is not
+        followed: a ``calc_bars_count`` call it would reach keeps the bars of
+        its own count instead of limiting the whole script. That includes
+        PyneComp's ``method_call(get, x, 0)`` on a float variable ``x``.
+
+        :param name: the method's name
+        :param receiver: the receiver (:meth:`_method_receiver`), None for none
+        :return: True when the dispatch can only reach the script's method
+        """
+        names = lib_types()
+        if not any(f'{namespace}.{name}' in names for namespace in METHOD_NAMESPACES):
+            return True
+        if isinstance(receiver, ast.Constant):
+            return type(receiver.value) in (bool, int, float, str)
+        path: list[str] = []
+        node = receiver
+        while isinstance(node, ast.Attribute):
+            path.append(node.attr)
+            node = node.value
+        if not (path and isinstance(node, ast.Name) and node.id == 'lib'):
+            return False
+        entry = names.get('.'.join(reversed(path)))
+        return entry is not None and entry.get('kind') == 'value' and entry.get('ty') in SCALARS
+
+    @staticmethod
+    def _imported_names(module: ast.Module) -> set[str]:
+        """The names the module's top-level imports bind.
+
+        :param module: the module
+        :return: every name an ``import`` or ``from ... import`` binds
+        """
+        names: set[str] = set()
+        for stmt in module.body:
+            if isinstance(stmt, (ast.Import, ast.ImportFrom)):
+                for alias in stmt.names:
+                    names.add(alias.asname or alias.name.split('.')[0])
+        return names
+
+    @staticmethod
+    def _is_namespace(func: ast.Attribute, imported: set[str]) -> bool:
+        """Whether an attribute call reads its function off a namespace, not a value.
+
+        ``lib.ta.sma(...)`` calls the lib's ``ta.sma``, never a script method
+        named ``sma``. A ``lib`` chain is a namespace when the whole callee path
+        is a lib name (``lib.strategy.closedtrades.profit``, whose receiver is a
+        value too) or when the receiver is not a value the lib registry lists
+        (``lib.close``, ``lib.syminfo.tickerid`` are). Any other chain is rooted
+        at an imported module (a library) when its root is imported, a value
+        otherwise.
+
+        :param func: the called attribute
+        :param imported: the names the module's imports bind
+            (:meth:`_imported_names`)
+        :return: True for a namespace
+        """
+        path: list[str] = []
+        node = func.value
+        while isinstance(node, ast.Attribute):
+            path.append(node.attr)
+            node = node.value
+        if not isinstance(node, ast.Name):
+            return False
+        if node.id == 'lib':
+            receiver = '.'.join(reversed(path))
+            names = lib_types()
+            entry = names.get(receiver)
+            return (f'{receiver}.{func.attr}' in names
+                    or entry is None or entry.get('kind') != 'value')
+        return node.id in imported
+
+    @staticmethod
+    def _callee_name(call: ast.Call) -> str | None:
+        """The name a call reaches a function of the script by, if any.
+
+        A plain call ``f(...)`` names ``f``. A Pine method call names its
+        method: ``method_call(f, receiver, ...)``, the form PyneComp emits for a
+        method of a scalar receiver, and ``receiver.f(...)``, a receiver call
+        written by hand, which reaches ``f`` only when it is a ``@method``
+        (see :meth:`_is_method_def`) and ``receiver`` is a value, not a
+        namespace (see :meth:`_is_namespace`). MEASURED on TradingView (CAPITALCOM:EURUSD
+        30, 2026-12-08): a chart-feed ``calc_bars_count`` call in a method called
+        as ``close.lim()`` limits the whole script like a plain call.
+
+        :param call: the call node
+        :return: the callee's name, or None for a call that names no function
+        """
+        func = call.func
+        if isinstance(func, ast.Name):
+            method = call.args[0] if call.args else None
+            if func.id == 'method_call' and isinstance(method, ast.Name):
+                return method.id
+            return func.id
+        if isinstance(func, ast.Attribute):
+            return func.attr
+        return None
+
+    @staticmethod
+    def _is_method_def(func: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+        """Whether a function is declared a Pine method (``@method``)."""
+        for decorator in func.decorator_list:
+            target = decorator.func if isinstance(decorator, ast.Call) else decorator
+            if ((isinstance(target, ast.Name) and target.id == 'method')
+                    or (isinstance(target, ast.Attribute) and target.attr == 'method')):
+                return True
+        return False
 
     def _may_defer(self, module: ast.Module) -> bool:
         """Whether lowering ``module`` can defer a signal by reach.

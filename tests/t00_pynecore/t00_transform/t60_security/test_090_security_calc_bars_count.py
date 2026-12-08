@@ -36,6 +36,43 @@ def _contexts_and_signals(source: str) -> tuple[list[dict[str, str]], list[list[
     pytest.param('    def f():\n        return CALL\n    x = 0.0\n    if on:\n        x = f()\n',
                  False, id='helper_called_in_if'),
     pytest.param('    for i in range(2):\n        x = CALL\n', False, id='loop'),
+    pytest.param('    @method\n    def f(v):\n        return CALL\n    x = method_call(f, lib.close)\n',
+                 True, id='method_call_of_a_method'),
+    pytest.param('    @method\n    def f(v):\n        return CALL\n    x = lib.close.f()\n', True,
+                 id='receiver_call_of_a_method'),
+    pytest.param('    def f(v):\n        return CALL\n    x = lib.close.f()\n', False,
+                 id='receiver_call_of_a_plain_function'),
+    pytest.param('    @method\n    def sma(v):\n        return CALL\n    y = lib.ta.sma(lib.close, 20)\n'
+                 '    x = 0.0\n    if on:\n        x = method_call(sma, lib.close)\n', False,
+                 id='lib_namespace_call_named_like_a_method'),
+    pytest.param('    @method\n    def sma(v):\n        return CALL\n    y = mylib.sma(lib.close, 20)\n'
+                 '    x = 0.0\n    if on:\n        x = method_call(sma, lib.close)\n', False,
+                 id='library_call_named_like_a_method'),
+    pytest.param('    @method\n    def profit(v):\n        return CALL\n'
+                 '    y = lib.strategy.closedtrades.profit(0)\n    x = 0.0\n'
+                 '    if on:\n        x = method_call(profit, lib.close)\n', False,
+                 id='lib_member_of_a_value_named_like_a_method'),
+    pytest.param('    @method\n    def get(v, i):\n        return CALL\n'
+                 '    values = lib.array.new_float(1)\n    x = method_call(get, values, 0)\n',
+                 False, id='builtin_named_method_call_on_an_array'),
+    pytest.param('    @method\n    def get(v, i):\n        return CALL\n'
+                 '    values = lib.array.new_float(1)\n    x = values.get(0)\n',
+                 False, id='builtin_named_receiver_call_on_an_array'),
+    pytest.param('    @method\n    def get(v, i):\n        return CALL\n'
+                 '    x = method_call(get, lib.box.all, 0)\n',
+                 False, id='builtin_named_method_call_on_a_lib_array_value'),
+    pytest.param('    @method\n    def get(v, i):\n        return CALL\n'
+                 '    x = method_call(get, lib.close, 0)\n',
+                 True, id='builtin_named_method_call_on_a_lib_scalar'),
+    pytest.param('    @method\n    def get(v, i):\n        return CALL\n'
+                 '    x = method_call(get, 1.5, 0)\n',
+                 True, id='builtin_named_method_call_on_a_literal'),
+    pytest.param('    @method\n    def get(v, i):\n        return CALL\n'
+                 '    x = lib.close.get(0)\n',
+                 True, id='builtin_named_receiver_call_on_a_lib_scalar'),
+    pytest.param('    @method\n    def get(v, i):\n        return CALL\n'
+                 '    values = lib.array.new_float(1)\n    x = get(values, 0)\n',
+                 True, id='builtin_named_method_called_directly'),
 ])
 def __test_calc_bars_global_marks_calls_run_on_every_bar__(log, body, is_global):
     """Only a call evaluated on every bar from the script entry is marked calc_bars_global.
@@ -43,12 +80,13 @@ def __test_calc_bars_global_marks_calls_run_on_every_bar__(log, body, is_global)
     MEASURED on TradingView (BINANCE:BTCUSDT 30, 2026-12-08): a chart-feed call with
     ``calc_bars_count = 42`` limits the whole study from the entry and from a function
     the entry calls; behind an ``if``, a ternary or in a function called from an ``if``
-    it limits nothing.
+    it limits nothing. In a method called as ``close.lim()`` it limits too
+    (CAPITALCOM:EURUSD 30): PyneComp emits such a call as ``method_call(lim, close)``.
     """
     call = 'lib.request.security(lib.syminfo.tickerid, lib.timeframe.period, lib.close, ' \
            'calc_bars_count=42)'
-    source = ('@lib.script.indicator("t")\ndef main(on=lib.input.bool(True, "on")):\n'
-              + body.replace('CALL', call))
+    source = ('import mylib\n@lib.script.indicator("t")\n'
+              'def main(on=lib.input.bool(True, "on")):\n' + body.replace('CALL', call))
     contexts, signals = _contexts_and_signals(source)
     assert len(contexts) == 1
     assert ('calc_bars_global' in contexts[0]) is is_global

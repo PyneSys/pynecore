@@ -23,7 +23,8 @@ use super::collection::{
 use super::lift::reached_ids;
 use super::predicates::{is_security_call, is_security_lower_tf_call};
 use super::{Entries, Security};
-use crate::steps::dynamic_default::is_script_entry;
+use crate::pine_type_rules::{METHOD_NAMESPACES, SCALARS};
+use crate::steps::dynamic_default::{function_parts, is_script_entry};
 use crate::{Error, Raised};
 
 /// Compound statements whose statement lists [`Security::recurse_subbodies`]
@@ -637,9 +638,10 @@ impl Security {
     ///
     /// A call qualifies when it is reached unconditionally (see [`reached_ids`]) in
     /// the script entry, or in a function whose call qualifies the same way, resolved
-    /// by name through the enclosing scopes. A call behind an `if`, a loop, a ternary
+    /// by name through the enclosing scopes ([`callee_name`]). A call behind an `if`, a loop, a ternary
     /// or a short-circuit operand does not, nor does one in a function only called
-    /// from such a place. MEASURED on TradingView (BINANCE:BTCUSDT 30, 2026-12-08): a
+    /// from such a place, nor one in a method a builtin method of its name may answer
+    /// instead ([`reaches_script_method`]). MEASURED on TradingView (BINANCE:BTCUSDT 30, 2026-12-08): a
     /// chart-feed `calc_bars_count` limits the whole script from the entry and from a
     /// function the entry calls, but not from an `if` block, a ternary or a function
     /// called inside an `if`.
@@ -659,6 +661,7 @@ impl Security {
 
         let mut found = HashSet::new();
         let Kind::Module { body, .. } = ast.kind(module) else { unreachable!() };
+        let imported = imported_names(ast, body);
         let module_scope = Rc::new(defs(ast, body));
         let mut stack: Vec<(NodeId, Vec<Scope>)> = module_scope
             .values()
@@ -680,10 +683,21 @@ impl Security {
                 let Kind::Call { func, .. } = ast.kind(node) else { continue };
                 if is_security_call(ast, node) {
                     found.insert(node);
-                } else if let Kind::Name { id, .. } = ast.kind(*func) {
+                } else if let Some(name) = callee_name(ast, node) {
+                    if let Some(dispatched) = method_receiver(ast, node)
+                        && !reaches_script_method(ast, name, dispatched)
+                    {
+                        continue;
+                    }
+                    let receiver = matches!(ast.kind(*func), Kind::Attribute { .. });
                     for (depth, scope) in scopes.iter().enumerate() {
-                        if let Some(&callee) = scope.get(id) {
-                            stack.push((callee, scopes[depth..].to_vec()));
+                        if let Some(&callee) = scope.get(name) {
+                            let reaches = !receiver
+                                || (is_method_def(ast, callee)
+                                    && !is_namespace(ast, *func, &imported));
+                            if reaches {
+                                stack.push((callee, scopes[depth..].to_vec()));
+                            }
                             break;
                         }
                     }
@@ -692,6 +706,151 @@ impl Security {
         }
         found
     }
+}
+
+/// The name a call reaches a function of the script by (`_callee_name`): a
+/// plain call `f(...)` names `f`; a Pine method call names its method,
+/// `method_call(f, receiver, ...)` (PyneComp's form for a method of a scalar
+/// receiver) and `receiver.f(...)` (a receiver call written by hand, which
+/// reaches `f` only when it is a `@method`, [`is_method_def`], and `receiver` is
+/// a value, not a namespace, [`is_namespace`]). MEASURED on
+/// TradingView (CAPITALCOM:EURUSD 30, 2026-12-08): a chart-feed
+/// `calc_bars_count` call in a method called as `close.lim()` limits the whole
+/// script like a plain call.
+fn callee_name(ast: &Ast, call: NodeId) -> Option<&str> {
+    let Kind::Call { func, args, .. } = ast.kind(call) else { return None };
+    match ast.kind(*func) {
+        Kind::Name { id, .. } => {
+            if id == "method_call"
+                && let Some(Kind::Name { id: method, .. }) = args.first().map(|&a| ast.kind(a))
+            {
+                return Some(method);
+            }
+            Some(id)
+        }
+        Kind::Attribute { attr, .. } => Some(attr),
+        _ => None,
+    }
+}
+
+/// The receiver of a call that reaches its function by method dispatch
+/// (`_method_receiver`): `Some(Some(receiver))` for `method_call(f, receiver, ...)`
+/// and `receiver.f(...)`, `Some(None)` for a `method_call` without one (or with a
+/// starred one), None for a call that dispatches on no receiver.
+fn method_receiver(ast: &Ast, call: NodeId) -> Option<Option<NodeId>> {
+    let Kind::Call { func, args, .. } = ast.kind(call) else { return None };
+    match ast.kind(*func) {
+        Kind::Attribute { value, .. } => Some(Some(*value)),
+        Kind::Name { id, .. }
+            if id == "method_call"
+                && args.first().is_some_and(|&a| matches!(ast.kind(a), Kind::Name { .. })) =>
+        {
+            Some(args.get(1).copied().filter(|&a| !matches!(ast.kind(a), Kind::Starred { .. })))
+        }
+        _ => None,
+    }
+}
+
+/// Whether a method dispatched on `receiver` provably runs the script's `name`
+/// (`_reaches_script_method`): `core.pine_method.method_call` hands a builtin
+/// receiver to the method of that name in its lib namespace ([`METHOD_NAMESPACES`])
+/// before the script's own. A name no such namespace has always reaches the script's
+/// method; a name one has reaches it only on a receiver known to be a Pine scalar: a
+/// bool, number or string literal, or a lib value the registry types as one
+/// (`lib.close`). Any other receiver's type is only known after the type pass, so
+/// such a call is not followed, PyneComp's `method_call(get, x, 0)` on a float
+/// variable `x` included.
+fn reaches_script_method(ast: &Ast, name: &str, receiver: Option<NodeId>) -> bool {
+    let names = crate::data::lib_names();
+    if !METHOD_NAMESPACES.iter().any(|namespace| names.contains_key(&format!("{namespace}.{name}")))
+    {
+        return true;
+    }
+    let Some(receiver) = receiver else { return false };
+    if let Kind::Constant { value, .. } = ast.kind(receiver) {
+        return matches!(
+            value,
+            Constant::Bool(_) | Constant::Int(_) | Constant::Float(_) | Constant::Str(_)
+        );
+    }
+    let mut path: Vec<&str> = Vec::new();
+    let mut node = receiver;
+    while let Kind::Attribute { value, attr, .. } = ast.kind(node) {
+        path.push(attr);
+        node = *value;
+    }
+    if path.is_empty() || !matches!(ast.kind(node), Kind::Name { id, .. } if id == "lib") {
+        return false;
+    }
+    path.reverse();
+    names.get(&path.join(".")).is_some_and(|entry| {
+        entry.kind == "value" && entry.ty.as_deref().is_some_and(|ty| SCALARS.contains(&ty))
+    })
+}
+
+/// The names the module's top-level imports bind (`_imported_names`).
+fn imported_names<'a>(ast: &'a Ast, body: &[NodeId]) -> HashSet<&'a str> {
+    let mut names = HashSet::new();
+    for &stmt in body {
+        let (Kind::Import { names: aliases, .. } | Kind::ImportFrom { names: aliases, .. }) =
+            ast.kind(stmt)
+        else {
+            continue;
+        };
+        for &alias in aliases {
+            if let Kind::Alias { name, asname } = ast.kind(alias) {
+                names.insert(match asname {
+                    Some(asname) => asname.as_str(),
+                    None => name.split('.').next().unwrap_or(name),
+                });
+            }
+        }
+    }
+    names
+}
+
+/// Whether an attribute call reads its function off a namespace, not a value
+/// (`_is_namespace`): `lib.ta.sma(...)` calls the lib's `ta.sma`, never a script
+/// method named `sma`. A `lib` chain is a namespace when the whole callee path is a
+/// lib name (`lib.strategy.closedtrades.profit`, whose receiver is a value too) or
+/// when the receiver is not a value the lib registry lists (`lib.close`,
+/// `lib.syminfo.tickerid` are); any other chain is rooted at an imported module (a
+/// library) when its root is imported, a value otherwise.
+fn is_namespace(ast: &Ast, func: NodeId, imported: &HashSet<&str>) -> bool {
+    let Kind::Attribute { value, attr, .. } = ast.kind(func) else { return false };
+    let mut path: Vec<&str> = Vec::new();
+    let mut node = *value;
+    while let Kind::Attribute { value, attr, .. } = ast.kind(node) {
+        path.push(attr);
+        node = *value;
+    }
+    let Kind::Name { id, .. } = ast.kind(node) else { return false };
+    if id == "lib" {
+        path.reverse();
+        let receiver = path.join(".");
+        let names = crate::data::lib_names();
+        return names.contains_key(&format!("{receiver}.{attr}"))
+            || names.get(&receiver).is_none_or(|entry| entry.kind != "value");
+    }
+    imported.contains(id.as_str())
+}
+
+/// Whether a function is declared a Pine method (`@method`, `_is_method_def`).
+fn is_method_def(ast: &Ast, function: NodeId) -> bool {
+    let Some((_, _, decorators)) = function_parts(ast.kind(function)) else {
+        return false;
+    };
+    decorators.iter().any(|&decorator| {
+        let target = match ast.kind(decorator) {
+            Kind::Call { func, .. } => *func,
+            _ => decorator,
+        };
+        match ast.kind(target) {
+            Kind::Name { id, .. } => id == "method",
+            Kind::Attribute { attr, .. } => attr == "method",
+            _ => false,
+        }
+    })
 }
 
 /// The sid a marked call carries.

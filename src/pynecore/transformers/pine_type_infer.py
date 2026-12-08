@@ -93,8 +93,8 @@ from .pine_type_rules import (
     default_fit, FIT_REQUIRED, resolve_pin, is_unsettled, annotation_qualifier, qualifier_choice,
     has_twin,
     impl_sig, _param_defaults, _DYN_DEFAULT,  # noqa: internal API
-    CLASS_SEP, LIB_MODULE, SCALARS, PINE_LOOP, array_of, builtin_class_id, class_id, class_of,
-    element_of, elements_of, is_array,
+    CLASS_SEP, LIB_MODULE, METHOD_NAMESPACES, SCALARS, PINE_LOOP, array_of, builtin_class_id,
+    class_id, class_of, element_of, elements_of, is_array,
     is_map, is_matrix, is_tuple, key_of, matrix_of, namespace_of,
     object_ty, render_ty, shape_conflict, ternary_takes_first, tuple_of, value_of,
 )
@@ -128,12 +128,6 @@ _MAX_LOOP_PASSES = 5
 #: limit exists so a pathological one degrades to UNKNOWN instead of hanging
 #: the compiler.
 _MAX_CONTEXTS = 5000
-
-#: The lib namespaces ``core.pine_method.method_call`` dispatches a builtin
-#: method to, by the receiver's runtime class. A method name that reaches only
-#: one of them, or one they all answer the same way, is answerable statically.
-_METHOD_NAMESPACES: Final = ('array', 'matrix', 'map', 'line', 'box', 'label',
-                             'table', 'linefill', 'polyline')
 
 #: The receivers ``core.pine_method.method_call`` never asks for a Python attribute
 #: of their own: a Pine scalar has no methods, so a library method of the name of a
@@ -5064,7 +5058,7 @@ class _Inference:
             if published is not None:
                 return self._published_result(published, name, node, args, by_name=True)
         returns: list[str] = []
-        for candidate in _METHOD_NAMESPACES:
+        for candidate in METHOD_NAMESPACES:
             entry = lib_types().get(f'{candidate}.{name}')
             if entry is None:
                 continue

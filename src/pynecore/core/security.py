@@ -1926,11 +1926,14 @@ def create_chart_protocol(
             # proves — so the ones that have not signalled yet are resolved here
             # with the seed's own values instead of being left out. The runner
             # then sees a fully resolved group and re-checks it below; an
-            # adopted member whose own signal later disagrees raises.
+            # adopted member whose own signal later disagrees raises. The key
+            # holds the ``calc_bars_count`` argument too, so the member asks for
+            # the seed's count, which its feed is prepared with.
             adopted = [m for m in group if m not in resolved]
             if adopted:
                 for member in adopted:
                     adopted_from[member] = sec_id
+                    states[member].calc_bars_count = state.calc_bars_count
                     _resolve_context(member, states[member],
                                      *signal_values[sec_id])
                 group = _merge_group(sec_id)

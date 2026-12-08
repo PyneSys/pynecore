@@ -34,7 +34,7 @@ __all__ = [
     'is_matrix', 'is_map', 'is_tuple', 'arity', 'elements_of', 'class_of',
     'element_of', 'key_of', 'value_of', 'shape_mismatch', 'shape_conflict', 'ternary_takes_first',
     'render_ty',
-    'BUILTIN_CLASSES', 'BUILTIN_NAMESPACES', 'namespace_of',
+    'BUILTIN_CLASSES', 'BUILTIN_NAMESPACES', 'METHOD_NAMESPACES', 'namespace_of',
     'join', 'binop_type', 'unaryop_type', 'compare_type',
     'annotation_type', 'bare_wrapper', 'ANNOTATION_TYPES', 'LIB_TYPE_OVERRIDES',
     'OVERRIDE_PARAM_NAMES',
@@ -993,6 +993,13 @@ BUILTIN_NAMESPACES: Final[dict[str, str]] = {
     'Line': 'line', 'LineFill': 'linefill', 'Label': 'label', 'Box': 'box',
     'Table': 'table', 'Polyline': 'polyline',
 }
+
+#: The lib namespaces ``core.pine_method.method_call`` dispatches a builtin
+#: method to, by the receiver's runtime class, before any method of the script.
+#: A method name that reaches only one of them, or one they all answer the same
+#: way, is answerable statically.
+METHOD_NAMESPACES: Final = ('array', 'matrix', 'map', 'line', 'box', 'label',
+                            'table', 'linefill', 'polyline')
 
 
 def namespace_of(ty: str) -> str | None:

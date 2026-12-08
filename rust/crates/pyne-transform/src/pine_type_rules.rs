@@ -722,6 +722,11 @@ pub const BUILTIN_NAMESPACES: &[(&str, &str)] = &[
     ("Polyline", "polyline"),
 ];
 
+/// The lib namespaces `core.pine_method.method_call` dispatches a builtin method to, by
+/// the receiver's runtime class, before any method of the script (`METHOD_NAMESPACES`).
+pub const METHOD_NAMESPACES: &[&str] =
+    &["array", "matrix", "map", "line", "box", "label", "table", "linefill", "polyline"];
+
 /// The lib namespace a shaped receiver's methods are looked up in.
 pub fn namespace_of(ty: &str) -> Option<&'static str> {
     if ty.starts_with(ARRAY) {

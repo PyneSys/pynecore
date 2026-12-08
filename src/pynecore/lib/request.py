@@ -63,9 +63,11 @@ def security(symbol, timeframe, expression: T, *args, **kwargs) -> T:
     behind an ``if``, a ternary or a function called from one) that resolves to
     the chart's own symbol and timeframe limits the WHOLE script to the last
     ``calc_bars_count`` chart bars, like the declaration's ``calc_bars_count``;
-    several limits combine by their maximum. Any other call limits only its own
-    context, to the last ``calc_bars_count`` bars of its own timeframe, unless
-    the script is limited.
+    several limits combine by their maximum. Any other call asks for the last
+    ``calc_bars_count`` bars of its own feed (symbol, chart type and
+    timeframe), a call without one for the script's window (all of history when
+    nothing limits the script), and every call reading the same feed sees the
+    widest of these requests.
 
     This function exists for IDE support only. In compiled scripts, the
     SecurityTransformer rewrites all calls into the signal/write/read
