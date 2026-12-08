@@ -3,6 +3,8 @@
 
 ``lookahead_on`` multi-period calendar grids
 """
+import pytest
+
 from pynecore.lib import barmerge, plot, request, script, syminfo, time
 from pynecore.types import Series
 
@@ -90,12 +92,14 @@ def __test_helper_feeds(tmp_dir):
     return feeds
 
 
-def __test_helper_run(runner, batched):
+def __test_helper_run(runner, batched, monkeypatch=None):
     """Run the script on the hourly chart, per bar or as a developing batch.
 
     :param runner: The ``runner`` fixture.
     :param batched: Hand the runner a chart bar window, which arms the
         historical developing batch (``iter_dev_batch_records``).
+    :param monkeypatch: The ``monkeypatch`` fixture to run with
+        ``PYNE_ALLOW_LOOKAHEAD`` on, or ``None`` to run without it.
     :return: ``(chart bar open, plot values)`` per chart bar.
     """
     import sys
@@ -104,6 +108,10 @@ def __test_helper_run(runner, batched):
 
     from pynecore.core.ohlcv import ChartBarWindow, OHLCVWriter
 
+    if monkeypatch is not None:
+        from pynecore.core import script_runner, security
+        monkeypatch.setattr(security, "ALLOW_LOOKAHEAD", True)
+        monkeypatch.setattr(script_runner, "ALLOW_LOOKAHEAD", True)
     sys.modules.pop(Path(__file__).stem, None)
     rows = []
     with tempfile.TemporaryDirectory() as td:
@@ -166,3 +174,18 @@ def __test_lookahead_on_multi_period_calendar_grid_batched__(runner, log):
     round".
     """
     __test_helper_check(__test_helper_run(runner, batched=True))
+
+
+@pytest.mark.python_only("PYNE_ALLOW_LOOKAHEAD is a PyneCore measurement mode")
+def __test_allow_lookahead_multi_period_calendar_grid__(runner, monkeypatch, log):
+    """``PYNE_ALLOW_LOOKAHEAD`` steps into the containing period on the same calendar grid.
+
+    The measurement mode picked the period containing the chart bar without the
+    aggregator's grid mode, so a 24/7 market's nD period counted weekdays (5D:
+    01-01, 01-08 instead of 01-01, 01-06) and the context stalled on a period its
+    feed never had. MEASURED on the Wild "[RichG] Easy MTF Strategy" (``D`` / ``5D``
+    / ``15D`` / ``45D`` on BINANCE:BTCUSDT 30): the measurement run then read the
+    containing feed bar on 33906/33906 bars and its 9 closed trades match
+    TradingView's.
+    """
+    __test_helper_check(__test_helper_run(runner, batched=False, monkeypatch=monkeypatch))

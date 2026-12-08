@@ -139,6 +139,21 @@ class HTFAggregator:
         """Currently developing HTF bar, or None if no chart bar seen yet."""
         return self._state
 
+    def period_start(self, chart_time_ms: int) -> int:
+        """
+        Open time of the HTF period a chart bar falls in, on this aggregator's grid.
+
+        The same period :meth:`update` folds the chart bar into: a 24/7 market's
+        nD period counts calendar days, not the weekdays a grid without the
+        aggregator's ``grid_mode`` would infer.
+
+        :param chart_time_ms: Chart bar open timestamp in ms.
+        :return: The period's open timestamp in ms.
+        """
+        return self._resampler.get_bar_time(
+            chart_time_ms, self._tz, self._session_starts,
+            self._opening_hours, self._grid_mode)
+
     def update(
         self,
         chart_time_ms: int,

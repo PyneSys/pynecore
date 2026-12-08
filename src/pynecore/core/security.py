@@ -782,14 +782,17 @@ def _get_confirmed_time(state: SecurityState, chart_time: int,
         # chart bar instead of the last closed one, so a script can be measured
         # with TradingView's future-leak and without it. ``chart_time`` (not the
         # close instant) selects the period, so the period's last chart bar
-        # still maps to that period rather than the next.
-        resampler = state.resampler
-        assert resampler is not None
+        # still maps to that period rather than the next. The period comes from
+        # the aggregator's grid: without its ``grid_mode`` a 24/7 market's nD
+        # period would count weekdays (5D: 01-01, 01-08 instead of 01-01, 01-06).
+        aggregator = state.htf_aggregator
         if state.session_starts is not None:
+            resampler = state.resampler
+            assert resampler is not None
             return resampler.get_bar_time(
                 chart_time, state.session_tz, state.session_starts,
-                state.session_opening_hours)
-        return resampler.get_bar_time(chart_time, state.tz)
+                state.session_opening_hours, aggregator.grid_mode)
+        return aggregator.period_start(chart_time)
 
     if (ALLOW_LOOKAHEAD and state.lookahead is Lookahead.ON
             and state.resampler is not None and state.bar_opens):
