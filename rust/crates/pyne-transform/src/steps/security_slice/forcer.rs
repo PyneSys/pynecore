@@ -20,8 +20,8 @@ use pyne_ast::walk::{children, clone, copy_location, docstring_end, walk, walk_s
 use pyne_ast::{Ast, Category, ExprContext, FieldMut, FieldRef, Kind, NodeId, Unsupported};
 
 use super::{
-    Aliases, CLONE_PREFIX, VARIP_TYPES, contains_write, is_def, is_dispatch_test, module_body,
-    protocol_sid, walk_own,
+    Aliases, CLONE_PREFIX, PROTOCOL_NAMES, VARIP_TYPES, contains_write, is_def, is_dispatch_test,
+    module_body, protocol_sid, walk_own,
 };
 use crate::pine_type_rules::{SCALARS, get_ty};
 use crate::steps::dynamic_default::is_script_entry;
@@ -862,8 +862,10 @@ fn plain_aliases(ast: &Ast, roots: &[NodeId]) -> Aliases {
 /// (`_operand_names`).
 ///
 /// Only `lib` is dropped: it holds nothing a statement of the branch can mutate. Any
-/// other attribute owner is a value of the script itself. A name stamped with a
-/// scalar Pine type is dropped as well: it holds an immutable value no call can
+/// other attribute owner is a value of the script itself. The security split's own
+/// names (`PROTOCOL_NAMES`) are dropped for the same reason: kept as operands, the
+/// inline signal in front of a write would tie the write to its guard. A name stamped
+/// with a scalar Pine type is dropped as well: it holds an immutable value no call can
 /// change in place.
 fn operand_names(ast: &Ast, node: NodeId) -> HashSet<String> {
     let nodes = walk(ast, node);
@@ -883,7 +885,9 @@ fn operand_names(ast: &Ast, node: NodeId) -> HashSet<String> {
         .into_iter()
         .filter_map(|sub| match ast.kind(sub) {
             Kind::Name { id, .. }
-                if !roots.contains(&sub) && !SCALARS.contains(&get_ty(ast, sub)) =>
+                if !roots.contains(&sub)
+                    && !PROTOCOL_NAMES.contains(&id.as_str())
+                    && !SCALARS.contains(&get_ty(ast, sub)) =>
             {
                 Some(id.clone())
             }

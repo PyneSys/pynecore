@@ -456,17 +456,29 @@ impl Security {
                 entries.insert("currency".into(), entry);
             }
             // A call's ``calc_bars_count`` is resolved at runtime, through the
-            // signal. One reached on every bar from the script entry may limit the
-            // whole script (when it names the chart's own feed), so the runner has to
-            // know about it before the first bar.
+            // signal. The runner has to know about every such call before the first
+            // bar: a count widens the one series its feed shares with the other calls
+            // reading it (``has_calc_bars``), and one reached on every bar from the
+            // script entry may limit the whole script when it names the chart's own
+            // feed (``calc_bars_global``).
             let calc_bars = if is_ltf { None } else { extract_calc_bars_count(ast, call) };
             if let Some(calc_bars) = calc_bars {
                 let copy = clone(ast, calc_bars, &mut HashMap::new());
                 self.signal_calc_bars.insert(sec_id.clone(), copy);
+                entries.insert("has_calc_bars".into(), constant(ast, Constant::Bool(true)));
                 if self.global_calls.contains(&call) {
                     let flag = constant(ast, Constant::Bool(true));
                     entries.insert("calc_bars_global".into(), flag);
                 }
+                // A count known at module level makes the call's request known before
+                // any bar runs whenever its feed is too
+                if is_module_level_expr(ast, calc_bars) {
+                    let count = clone(ast, calc_bars, &mut HashMap::new());
+                    entries.insert("calc_bars_count".into(), count);
+                }
+            }
+            if !is_ltf && self.reachable_calls.contains(&call) {
+                self.reachable_sids.insert(sec_id.clone());
             }
             // Plain-OHLCV fast path: the security child serves the expression
             // straight from each bar without running main()
@@ -633,21 +645,33 @@ impl Security {
 }
 
 impl Security {
-    /// The `request.security()` calls evaluated on every bar of the script
-    /// (`_global_security_calls`).
+    /// The `request.security()` calls the script entry reaches
+    /// (`_entry_security_calls`).
     ///
-    /// A call qualifies when it is reached unconditionally (see [`reached_ids`]) in
-    /// the script entry, or in a function whose call qualifies the same way, resolved
-    /// by name through the enclosing scopes ([`callee_name`]). A call behind an `if`, a loop, a ternary
-    /// or a short-circuit operand does not, nor does one in a function only called
-    /// from such a place, nor one in a method a builtin method of its name may answer
-    /// instead ([`reaches_script_method`]). MEASURED on TradingView (BINANCE:BTCUSDT 30, 2026-12-08): a
-    /// chart-feed `calc_bars_count` limits the whole script from the entry and from a
-    /// function the entry calls, but not from an `if` block, a ternary or a function
-    /// called inside an `if`.
+    /// With `every_bar`, the calls evaluated on every bar of the script: a call
+    /// qualifies when it is reached unconditionally (see [`reached_ids`]) in the script
+    /// entry, or in a function whose call qualifies the same way, resolved by name
+    /// through the enclosing scopes ([`callee_name`]). A call behind an `if`, a loop, a
+    /// ternary or a short-circuit operand does not, nor does one in a function only
+    /// called from such a place, nor one in a method a builtin method of its name may
+    /// answer instead ([`reaches_script_method`]). MEASURED on TradingView
+    /// (BINANCE:BTCUSDT 30, 2026-12-08): a chart-feed `calc_bars_count` limits the
+    /// whole script from the entry and from a function the entry calls, but not from an
+    /// `if` block, a ternary or a function called inside an `if`.
+    ///
+    /// Without it, every call of the script entry and of the functions its calls reach
+    /// the same way, wherever the call stands: the code TradingView registers the
+    /// requests of before any bar runs. MEASURED (CAPITALCOM:EURUSD 30, 2026-12-08): a
+    /// `calc_bars_count = 500` call widens the window of a 42 call on its feed from
+    /// behind an `if` that never runs and from a function called behind an `if`, never
+    /// from a function nothing calls.
     ///
     /// Read on the untransformed module, before any function is lowered.
-    pub(crate) fn global_security_calls(ast: &Ast, module: NodeId) -> HashSet<NodeId> {
+    pub(crate) fn entry_security_calls(
+        ast: &Ast,
+        module: NodeId,
+        every_bar: bool,
+    ) -> HashSet<NodeId> {
         /// The functions a statement list defines by name, a later definition winning.
         fn defs(ast: &Ast, body: &[NodeId]) -> HashMap<String, NodeId> {
             body.iter()
@@ -675,9 +699,9 @@ impl Security {
             }
             let mut scopes = vec![Rc::new(defs(ast, function_body(ast, function)))];
             scopes.extend(outer);
-            let reached = reached_ids(ast, function_body(ast, function));
+            let reached = every_bar.then(|| reached_ids(ast, function_body(ast, function)));
             for node in walk_skip_funcs_body(ast, function) {
-                if !reached.contains(&node) {
+                if reached.as_ref().is_some_and(|reached| !reached.contains(&node)) {
                     continue;
                 }
                 let Kind::Call { func, .. } = ast.kind(node) else { continue };

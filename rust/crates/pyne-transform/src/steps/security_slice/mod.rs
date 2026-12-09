@@ -72,6 +72,20 @@ const EXTERNAL: &str = "\0external";
 const PROTOCOL_CALLS: [&str; 5] =
     ["__sec_read__", "__sec_write__", "__sec_signal__", "__sec_wait__", "__ltf_unzip__"];
 
+/// Every name the security split injects (`_PROTOCOL_NAMES`): the protocol calls and
+/// the dispatch state the runner hands each module (which contexts the process
+/// serves, which the chart serves itself). A statement of the script can neither
+/// rebind nor mutate any of them.
+const PROTOCOL_NAMES: [&str; 7] = [
+    "__sec_read__",
+    "__sec_write__",
+    "__sec_signal__",
+    "__sec_wait__",
+    "__ltf_unzip__",
+    "__active_security__",
+    "__same_context__",
+];
+
 /// Calls the earlier passes emit that stand for a plain expression: they run no
 /// script code of their own, so an unresolved one is not opaque.
 const MARKER_CALLS: [&str; 1] = ["inline_series"];

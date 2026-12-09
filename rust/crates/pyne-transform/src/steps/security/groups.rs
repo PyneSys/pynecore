@@ -426,4 +426,30 @@ impl Security {
             self.all_contexts[&sid].insert("signal_per_bar".into(), flag);
         }
     }
+
+    /// Mark the contexts of the calls the script entry reaches, in a module with a
+    /// counted call (`_mark_reachable`).
+    ///
+    /// A `calc_bars_count` widens the one series its feed shares with every other call
+    /// reading it, so before the first bar the runner has to know the request of each
+    /// call it does not see signalled then: a call in reachable code
+    /// ([`Security::entry_security_calls`]) is registered on TradingView however late it
+    /// runs, or whether it runs at all, while one in a function nothing calls is not.
+    /// Only a module with a counted non-LTF call (`has_calc_bars`) is marked: the
+    /// runner reads the mark only for a script it probes.
+    pub(crate) fn mark_reachable(&mut self, ast: &mut Ast) {
+        if !self.all_contexts.values().any(|entries| entries.contains_key("has_calc_bars")) {
+            return;
+        }
+        let sids: Vec<String> = self
+            .all_contexts
+            .keys()
+            .filter(|sid| self.reachable_sids.contains(*sid))
+            .cloned()
+            .collect();
+        for sid in sids {
+            let flag = constant(ast, Constant::Bool(true));
+            self.all_contexts[&sid].insert("reachable".into(), flag);
+        }
+    }
 }

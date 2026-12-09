@@ -1460,6 +1460,7 @@ def create_chart_protocol(
     merge_primary: 'dict[str, str] | None' = None,
     merge_members: 'dict[str, list[str]] | None' = None,
     invalid_ltf_ids: 'set[str] | frozenset[str]' = frozenset(),
+    first_signal_fn: 'Callable[[str, Any], None] | None' = None,
 ) -> tuple:
     """
     Create protocol functions for the **chart** process.
@@ -1546,6 +1547,10 @@ def create_chart_protocol(
                             and every read answers ``na``. Captured by
                             reference: the deferred resolver adds the contexts
                             whose timeframe is only known at runtime.
+    :param first_signal_fn: Optional callback told of each context's FIRST own
+                            ``__sec_signal__``, with the ``calc_bars_count`` that
+                            signal passes. A merged or adopted member is told
+                            with its own count, not its group's.
     :return: (sec_signal, sec_write, sec_read, sec_wait, cleanup,
               signal_rate_sources, begin_bar, end_bar)
     """
@@ -2241,6 +2246,8 @@ def create_chart_protocol(
         """
         if sec_id not in signal_order:
             signal_order[sec_id] = len(signal_order)
+            if first_signal_fn is not None:
+                first_signal_fn(sec_id, calc_bars_count)
         seed = adopted_from.get(sec_id)
         if seed is not None and signal_values[sec_id] != (symbol, timeframe, lookahead, gaps):
             # The chart resolved this context from its group's seed because the

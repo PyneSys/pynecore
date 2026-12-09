@@ -97,6 +97,12 @@ _PROTOCOL_CALLS = frozenset({
     '__ltf_unzip__',
 })
 
+#: Every name the security split injects: the protocol calls and the dispatch
+#: state the runner hands each module (which contexts the process serves, which
+#: the chart serves itself). A statement of the script can neither rebind nor
+#: mutate any of them.
+_PROTOCOL_NAMES = _PROTOCOL_CALLS | {'__active_security__', '__same_context__'}
+
 #: Calls the earlier passes emit that stand for a plain expression: they run
 #: no script code of their own, so an unresolved one is not opaque.
 _MARKER_CALLS = frozenset({'inline_series'})
@@ -2606,6 +2612,15 @@ def _operand_names(node: ast.AST) -> set[str]:
     it, so its root stays an operand and two statements naming it are treated
     as dependent.
 
+    The security split's own names (:data:`_PROTOCOL_NAMES`) are dropped for
+    the same reason. Every write block reads the dispatch state, and so does
+    the inline signal standing in front of it in the branch: kept as operands,
+    the signal would tie the write to its guard, and the child would publish
+    only on its own bars that take the branch. MEASURED: a write behind
+    ``bar_index > 1000`` with an input timeframe published from the context's
+    own bar 1001 on (chart bar 8015 of a 30-minute chart, "240" context), where
+    TradingView gives values from chart bar 1001 on.
+
     A name stamped with a scalar Pine type is dropped as well: it holds an
     immutable value no call can change in place, so handing it to a call —
     ``fn(close, use_alt, "60")`` — makes no later statement reading it
@@ -2622,7 +2637,8 @@ def _operand_names(node: ast.AST) -> set[str]:
                 roots.add(id(base))
     operands: set[str] = set()
     for sub in ast_walk.walk(node):
-        if isinstance(sub, ast.Name) and id(sub) not in roots and get_ty(sub) not in SCALARS:
+        if (isinstance(sub, ast.Name) and id(sub) not in roots
+                and sub.id not in _PROTOCOL_NAMES and get_ty(sub) not in SCALARS):
             operands.add(sub.id)
     return operands
 

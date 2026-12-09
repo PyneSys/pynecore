@@ -93,6 +93,101 @@ def __test_calc_bars_global_marks_calls_run_on_every_bar__(log, body, is_global)
     assert [signal[-1] for signal in signals] == ['42']
 
 
+def __test_has_calc_bars_marks_every_counted_htf_call__(log):
+    """Every non-LTF call with a calc_bars_count is marked has_calc_bars, wherever it stands.
+
+    MEASURED on TradingView (CAPITALCOM:EURUSD 30, 2026-12-08): a feed's series covers
+    the widest request of the calls reading it whether their ``if`` runs on every bar,
+    later or never, so the runner has to learn about each counted call before the first
+    bar, not only about the ones reached on every bar (``calc_bars_global``).
+    """
+    source = '''
+@lib.script.indicator("t")
+def main(on=lib.input.bool(True, "on")):
+    def window():
+        return 10
+    def helper():
+        return lib.request.security("EXCH:SYM", "60", lib.close, calc_bars_count=4)
+    n = window()
+    n = n + 1
+    a = lib.request.security(lib.syminfo.tickerid, "60", lib.close, calc_bars_count=42)
+    b = 0.0
+    if on:
+        b = lib.request.security(lib.syminfo.tickerid, "240", lib.close, calc_bars_count=500)
+    c = lib.request.security(lib.syminfo.tickerid, "D", lib.close, calc_bars_count=7) \\
+        if on else 0.0
+    d = 0.0
+    if on:
+        d = helper()
+    e = 0.0
+    if on:
+        e = lib.request.security(lib.syminfo.tickerid, "120", lib.close, calc_bars_count=n)
+    f = lib.request.security(lib.syminfo.tickerid, "W", lib.close)
+    g = lib.request.security_lower_tf(lib.syminfo.tickerid, "1", lib.close, calc_bars_count=3)
+'''
+    contexts, _signals = _contexts_and_signals(source)
+    # The entry's calls a .. g in source order, then the helper's
+    assert [(ctx.get('has_calc_bars'), 'calc_bars_global' in ctx) for ctx in contexts] == [
+        ('True', True),
+        ('True', False),
+        ('True', False),
+        ('True', False),
+        (None, False),
+        (None, False),
+        ('True', False),
+    ]
+
+
+def __test_reachable_marks_every_call_the_entry_reaches__(log):
+    """In a module with a counted call, every call the entry reaches is marked reachable.
+
+    MEASURED on TradingView (CAPITALCOM:EURUSD 30, 2026-12-08): a 500 call widens the
+    window of a 42 call on its feed from behind an ``if`` that never runs and from a
+    function called behind an ``if``, never from a function nothing calls. A count known
+    at module level is copied into the context, so the request of a call on a feed known
+    at module level is known before the first bar; a lower-timeframe call is not marked.
+    """
+    source = '''
+@lib.script.indicator("t")
+def main(on=lib.input.bool(True, "on"), tf=lib.input.timeframe("60", "tf")):
+    def window():
+        return 10
+    def guarded():
+        return lib.request.security("EXCH:SYM", "60", lib.close, calc_bars_count=4)
+    def dead():
+        return lib.request.security("EXCH:SYM", "60", lib.close, calc_bars_count=5)
+    n = window()
+    n = n + 1
+    a = lib.request.security("EXCH:SYM", "60", lib.close, calc_bars_count=42)
+    b = 0.0
+    if on:
+        b = lib.request.security("EXCH:SYM", tf, lib.close)
+    c = 0.0
+    if on:
+        c = lib.request.security("EXCH:SYM", "60", lib.close, calc_bars_count=n)
+    d = guarded() if on else 0.0
+    g = lib.request.security_lower_tf("EXCH:SYM", "1", lib.close, calc_bars_count=3)
+'''
+    contexts, _signals = _contexts_and_signals(source)
+    # The entry's calls a .. g in source order, then the two helpers'
+    assert [(ctx.get('reachable'), ctx.get('calc_bars_count')) for ctx in contexts] == [
+        ('True', '42'),
+        ('True', None),
+        ('True', None),
+        (None, None),
+        ('True', '4'),
+        (None, '5'),
+    ]
+    uncounted = '''
+@lib.script.indicator("t")
+def main():
+    a = lib.request.security("EXCH:SYM", "60", lib.close)
+'''
+    contexts, _signals = _contexts_and_signals(uncounted)
+    assert 'reachable' not in contexts[0]
+    log.info("reachable on the reached calls of a counted module, the module-level counts copied")
+
+
 def __test_calc_bars_global_needs_a_script_entry__(log):
     """A call in a function that is not the script entry is never marked calc_bars_global."""
     source = ('def main():\n    x = lib.request.security(lib.syminfo.tickerid, "60", lib.close, '

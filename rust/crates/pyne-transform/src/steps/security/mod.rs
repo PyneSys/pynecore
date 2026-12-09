@@ -74,9 +74,12 @@ pub(crate) struct Security {
     /// The `calc_bars_count` argument of every non-LTF call that has one, passed as
     /// the signal's sixth argument
     signal_calc_bars: HashMap<String, NodeId>,
-    /// The security calls reached on every bar from the script entry (see
-    /// [`Security::global_security_calls`])
+    /// The security calls reached on every bar from the script entry, and the ones
+    /// the script entry reaches at all (see [`Security::entry_security_calls`])
     global_calls: HashSet<NodeId>,
+    reachable_calls: HashSet<NodeId>,
+    /// The non-LTF sids of the calls in `reachable_calls`
+    reachable_sids: HashSet<String>,
     needs_barmerge: bool,
     needs_ltf_unzip: bool,
     ltf_sec_ids: HashSet<String>,
@@ -109,6 +112,8 @@ impl Security {
             signal_args: HashMap::new(),
             signal_calc_bars: HashMap::new(),
             global_calls: HashSet::new(),
+            reachable_calls: HashSet::new(),
+            reachable_sids: HashSet::new(),
             needs_barmerge: false,
             needs_ltf_unzip: false,
             ltf_sec_ids: HashSet::new(),
@@ -160,7 +165,8 @@ impl Security {
         } else {
             None
         };
-        self.global_calls = Security::global_security_calls(ast, node);
+        self.global_calls = Security::entry_security_calls(ast, node, true);
+        self.reachable_calls = Security::entry_security_calls(ast, node, false);
         self.visit_nested_defs(ast, node)?;
 
         if self.all_contexts.is_empty() {
@@ -201,6 +207,7 @@ impl Security {
         // Groups are decided on the FINAL pass only: the re-run above starts from
         // the untransformed module and assigns its own.
         self.assign_groups(ast, node, &load_counts);
+        self.mark_reachable(ast);
 
         // The barmerge import (this step runs after the import normalizer, so it
         // adds the import itself)

@@ -300,9 +300,13 @@ class SecurityTransformer(ast_walk.NodeTransformer):
         # The ``calc_bars_count`` argument of every non-LTF call that has one,
         # passed as the signal's sixth argument (see :meth:`_signal_call_args`)
         self._signal_calc_bars: dict[str, ast.expr] = {}
-        # Ids of the security calls reached on every bar from the script entry
-        # (see :meth:`_global_security_calls`)
+        # Ids of the security calls reached on every bar from the script entry,
+        # and of the ones the script entry reaches at all (see
+        # :meth:`_entry_security_calls`)
         self._global_calls: set[int] = set()
+        self._reachable_calls: set[int] = set()
+        # The non-LTF sids of the calls in :attr:`_reachable_calls`
+        self._reachable_sids: set[str] = set()
         self._needs_barmerge = False
         self._needs_ltf_unzip = False
         self._ltf_sec_ids: set[str] = set()
@@ -1450,14 +1454,23 @@ class SecurityTransformer(ast_walk.NodeTransformer):
                 ctx['currency'] = ast_walk.clone(currency)
 
             # A call's ``calc_bars_count`` is resolved at runtime, through the
-            # signal. One reached on every bar from the script entry may limit
-            # the whole script (when it names the chart's own feed), so the
-            # runner has to know about it before the first bar.
+            # signal. The runner has to know about every such call before the
+            # first bar: a count widens the one series its feed shares with the
+            # other calls reading it (``has_calc_bars``), and one reached on
+            # every bar from the script entry may limit the whole script when it
+            # names the chart's own feed (``calc_bars_global``).
             calc_bars = None if is_ltf else self._extract_calc_bars_count(call)
             if calc_bars is not None:
                 self._signal_calc_bars[sec_id] = ast_walk.clone(calc_bars)
+                ctx['has_calc_bars'] = ast.Constant(value=True)
                 if id(call) in self._global_calls:
                     ctx['calc_bars_global'] = ast.Constant(value=True)
+                # A count known at module level makes the call's request known
+                # before any bar runs whenever its feed is too
+                if self._is_module_level_expr(calc_bars):
+                    ctx['calc_bars_count'] = ast_walk.clone(calc_bars)
+            if not is_ltf and id(call) in self._reachable_calls:
+                self._reachable_sids.add(sec_id)
 
             # Plain-OHLCV fast path: when the expression is only raw price
             # series, the security child can serve it straight from each bar
@@ -1601,10 +1614,11 @@ class SecurityTransformer(ast_walk.NodeTransformer):
         return reached
 
     @classmethod
-    def _global_security_calls(cls, module: ast.Module) -> set[int]:
-        """Ids of the request.security() calls evaluated on every bar of the script.
+    def _entry_security_calls(cls, module: ast.Module, every_bar: bool) -> set[int]:
+        """Ids of the request.security() calls the script entry reaches.
 
-        A call qualifies when it is reached unconditionally (see
+        With ``every_bar``, the calls evaluated on every bar of the script: a
+        call qualifies when it is reached unconditionally (see
         :meth:`_reached_ids`) in the script entry, or in a function whose call
         qualifies the same way, resolved by name through the enclosing scopes
         (see :meth:`_callee_name`).
@@ -1617,9 +1631,18 @@ class SecurityTransformer(ast_walk.NodeTransformer):
         function the entry calls, but not from an ``if`` block, a ternary or a
         function called inside an ``if``.
 
+        Without it, every call of the script entry and of the functions its
+        calls reach the same way, wherever the call stands: the code
+        TradingView registers the requests of before any bar runs. MEASURED
+        (CAPITALCOM:EURUSD 30, 2026-12-08): a ``calc_bars_count = 500`` call
+        widens the window of a 42 call on its feed from behind an ``if`` that
+        never runs and from a function called behind an ``if``, never from a
+        function nothing calls.
+
         Read on the untransformed module, before any function is lowered.
 
         :param module: the module about to be lowered
+        :param every_bar: only the calls evaluated on every bar
         :return: the ids of the qualifying call nodes
         """
         def defs(body: list[ast.stmt]) -> dict[str, ast.FunctionDef | ast.AsyncFunctionDef]:
@@ -1638,9 +1661,10 @@ class SecurityTransformer(ast_walk.NodeTransformer):
                 continue
             visited.add(id(func))
             scopes = [defs(func.body), *outer]
-            reached = cls._reached_ids(func.body)
+            reached = cls._reached_ids(func.body) if every_bar else None
             for node in cls._walk_skip_funcs_body(func):
-                if not isinstance(node, ast.Call) or id(node) not in reached:
+                if not isinstance(node, ast.Call) or (reached is not None
+                                                      and id(node) not in reached):
                     continue
                 if is_security_call(node):
                     found.add(id(node))
@@ -1657,6 +1681,26 @@ class SecurityTransformer(ast_walk.NodeTransformer):
                                 stack.append((callee, scopes[depth:]))
                             break
         return found
+
+    def _mark_reachable(self) -> None:
+        """Mark the contexts of the calls the script entry reaches, in a module
+        with a counted call.
+
+        A ``calc_bars_count`` widens the one series its feed shares with every
+        other call reading it, so before the first bar the runner has to know
+        the request of each call it does not see signalled then (see
+        ``ScriptRunner._probe_calc_bars``): a call in reachable code
+        (:meth:`_entry_security_calls`) is registered on TradingView however
+        late it runs, or whether it runs at all, while one in a function
+        nothing calls is not. Only a module with a counted non-LTF call
+        (``has_calc_bars``) is marked: the runner reads the mark only for a
+        script it probes.
+        """
+        if not any('has_calc_bars' in ctx for ctx in self._all_contexts.values()):
+            return
+        for sid, ctx in self._all_contexts.items():
+            if sid in self._reachable_sids:
+                ctx['reachable'] = ast.Constant(value=True)
 
     @staticmethod
     def _method_receiver(call: ast.Call) -> ast.expr | None | bool:
@@ -2811,7 +2855,8 @@ class SecurityTransformer(ast_walk.NodeTransformer):
         # lowering is going to defer one.
         original = (ast_walk.clone(node) if not self._keep_top and self._may_defer(node)
                     else None)
-        self._global_calls = self._global_security_calls(node)
+        self._global_calls = self._entry_security_calls(node, every_bar=True)
+        self._reachable_calls = self._entry_security_calls(node, every_bar=False)
         self._visit_nested_defs(node)
 
         if self._all_contexts:
@@ -2840,6 +2885,7 @@ class SecurityTransformer(ast_walk.NodeTransformer):
             # Groups are decided on the FINAL pass only: the re-run above
             # starts from the untransformed module and assigns its own.
             self._assign_groups(node, load_counts)
+            self._mark_reachable()
 
             # Add barmerge import if needed (SecurityTransformer runs AFTER ImportNormalizer,
             # so we must add it ourselves)

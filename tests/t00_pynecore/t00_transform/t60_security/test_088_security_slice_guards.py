@@ -373,6 +373,41 @@ def main():
     log.info("neither expression-level guard survived in the clone")
 
 
+def __test_an_inline_signal_does_not_hold_the_write_in_its_branch__(log):
+    """A write whose signal stands inline in its branch still leaves the branch in the clone
+
+    A call with an input timeframe that not every bar reaches, or with a count computed
+    in the body, is signalled where it stands, right in front of its write. Both read the
+    protocol's dispatch state, which no statement of the script can change, so the
+    signal may not pin the write under the guard: the child would test it against its
+    own bars and publish only where they take the branch.
+    """
+    source = """
+@lib.script.indicator("t")
+def main(tf=lib.input.timeframe("240", "tf")):
+    n = 500
+    n = n + 0
+    by_input = lib.na
+    by_count = lib.na
+    if lib.bar_index > 1000:
+        by_input = lib.request.security(lib.syminfo.tickerid, tf, lib.bar_index)
+    if lib.bar_index > 1000:
+        by_count = lib.request.security(lib.syminfo.tickerid, "60", lib.bar_index,
+                                        calc_bars_count=n)
+    lib.plot(by_input)
+    lib.plot(by_count)
+"""
+    tree = __test_helper_transform(source)
+    names = __test_helper_slice_name_per_context(tree)
+    clones = __test_helper_clones(tree)
+    assert len(names) == 2 and all(names) and len(set(names)) == 2, names
+    for name in names:
+        clone = clones[name]
+        assert '__sec_signal__' in ast.unparse(clone), name
+        assert __test_helper_write_guards(clone) == [], (name, ast.unparse(clone))
+    log.info("both writes leave the branch their inline signal stands in")
+
+
 def __test_a_context_in_each_branch_keeps_both_writes__(log):
     """``if`` / ``else`` holding a context each: the child runs both branches"""
     source = """
