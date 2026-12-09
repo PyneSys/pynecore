@@ -853,7 +853,7 @@ pub fn reject_pipeline_names(ast: &Ast, module: NodeId) -> Result<(), Error> {
 
 /// Whether a name is one of the names the transform emits (`is_pipeline_name`).
 pub fn is_pipeline_name(name: &str) -> bool {
-    const WORDS: [&str; 19] = [
+    const WORDS: [&str; 21] = [
         "state",
         "attach_layout",
         "state_method",
@@ -866,12 +866,14 @@ pub fn is_pipeline_name(name: &str) -> bool {
         "slot_state",
         "dyn_default",
         "security_contexts",
+        "security_reach",
         "active_security",
         "same_context",
         "sec_read",
         "sec_write",
         "sec_wait",
         "sec_signal",
+        "sec_register",
         "ltf_unzip",
     ];
     let word = |c: char| c.is_alphanumeric() || c == '_';

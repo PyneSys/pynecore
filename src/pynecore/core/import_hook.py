@@ -270,7 +270,7 @@ _RUNTIME_ABI: tuple[tuple[str, tuple[str, ...]], ...] = (
     ('core/safe_convert.py', ('safe_div', 'safe_mod', 'safe_float', 'safe_int', 'native_int',
                               'safe_float_items', 'safe_float_matrix', 'implicit_convert')),
     ('core/security.py', ('__sec_signal__', '__sec_write__', '__sec_read__', '__sec_wait__',
-                          '__ltf_unzip__')),
+                          '__sec_register__', '__ltf_unzip__')),
     ('core/broker/models.py', ('ScriptRequirements',)),
 )
 

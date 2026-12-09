@@ -5154,7 +5154,8 @@ def setup_security_states(
 
 def inject_protocol(module, signal_fn, write_fn, read_fn, wait_fn,
                     active_security: 'frozenset[str] | None' = None,
-                    same_context: 'set[str] | frozenset[str]' = frozenset()):
+                    same_context: 'set[str] | frozenset[str]' = frozenset(),
+                    register_fn: 'Callable[[str, Any, Any, Any], None] | None' = None):
     """
     Inject protocol functions and __active_security__ into a script module's globals.
 
@@ -5166,13 +5167,41 @@ def inject_protocol(module, signal_fn, write_fn, read_fn, wait_fn,
     :param active_security: None in the chart context, the set of sec_ids this
                             security process serves in a child
     :param same_context: Frozenset of sec_ids sharing the chart's symbol+timeframe
+    :param register_fn: __sec_register__, set only while the runner probes the
+                        calls' requests (see :func:`request_register_fn`); None
+                        makes every registration block of the script a no-op
     """
     module.__sec_signal__ = signal_fn
     module.__sec_write__ = write_fn
     module.__sec_read__ = read_fn
     module.__sec_wait__ = wait_fn
+    module.__sec_register__ = register_fn
     module.__active_security__ = active_security
     module.__same_context__ = same_context
+
+
+def request_register_fn(registered: 'dict[str, tuple[Any, Any, Any]]') \
+        -> 'Callable[[str, Any, Any, Any], None]':
+    """
+    The ``__sec_register__`` of a probe: it records each context's request.
+
+    The security transformer emits ``__sec_register__(sid, symbol, timeframe,
+    calc_bars_count)`` in the script entry, ahead of the statement holding a
+    static ``request.security`` call whose request is not known at module level,
+    where every value of that request is already what the call reads (see
+    ``SecurityTransformer._plan_registrations``). TradingView registers the
+    request of every static call before any bar runs (see
+    :mod:`~pynecore.transformers.security_reach`), so the probe takes the request
+    from there whether the call ever runs or not.
+
+    :param registered: Filled with ``(symbol, timeframe, calc_bars_count)`` by
+                       sid, the first registration of each context
+    :return: The function to inject
+    """
+    def __sec_register__(sec_id: str, symbol=None, timeframe=None, calc_bars_count=None):
+        if sec_id not in registered:
+            registered[sec_id] = (symbol, timeframe, calc_bars_count)
+    return __sec_register__
 
 
 def remove_protocol(module):
@@ -5182,7 +5211,7 @@ def remove_protocol(module):
     :param module: The script module
     """
     for name in ('__sec_signal__', '__sec_write__', '__sec_read__', '__sec_wait__',
-                 '__active_security__', '__same_context__'):
+                 '__sec_register__', '__active_security__', '__same_context__'):
         module.__dict__.pop(name, None)
 
 

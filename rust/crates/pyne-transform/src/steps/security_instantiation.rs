@@ -9,6 +9,9 @@
 //! bearer with a single call site gets that site's static arguments pinned at the
 //! top of its body. Recursive, decorated (other than the Pine `method` marker),
 //! shadowed and otherwise referenced functions are left alone, as in the Python step.
+//! The method of a Pine method call, `method_call(f, receiver, ...)`, is a direct
+//! call of `f`, and a clone keeps the name of its method for the dispatch
+//! (`core.pine_method.method`, see [`instance_origin`]).
 
 use std::collections::{HashMap, HashSet};
 
@@ -60,6 +63,56 @@ fn function_name(ast: &Ast, function: NodeId) -> &str {
     match ast.kind(function) {
         Kind::FunctionDef { name, .. } | Kind::AsyncFunctionDef { name, .. } => name,
         _ => unreachable!(),
+    }
+}
+
+/// The name of the function a per-call-site clone was made of (`instance_origin`):
+/// the original's name (see [`Instantiation::unique_name`]), `name` itself for
+/// anything but a clone.
+pub(crate) fn instance_origin(name: &str) -> &str {
+    let stripped = name.trim_end_matches('_');
+    match stripped.rfind("__pyne_inst") {
+        Some(at) => {
+            let number = &stripped[at + "__pyne_inst".len()..];
+            if !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()) {
+                &stripped[..at]
+            } else {
+                name
+            }
+        }
+        None => name,
+    }
+}
+
+/// The name node a call calls a function of the module by (`_callee`): `f(...)` calls
+/// `f`, and so does the Pine method call `method_call(f, receiver, ...)`. `None` for a
+/// call of anything else.
+fn callee(ast: &Ast, call: NodeId) -> Option<NodeId> {
+    let Kind::Call { func, args, .. } = ast.kind(call) else { return None };
+    let Kind::Name { id, .. } = ast.kind(*func) else { return None };
+    if id == "method_call"
+        && let Some(&method) = args.first()
+        && matches!(ast.kind(method), Kind::Name { .. })
+    {
+        return Some(method);
+    }
+    Some(*func)
+}
+
+/// The positional arguments a call (see [`callee`]) passes its callee (`_call_args`).
+fn call_args(ast: &Ast, call: NodeId) -> &[NodeId] {
+    let Kind::Call { func, args, .. } = ast.kind(call) else { unreachable!("no call") };
+    if matches!(ast.kind(*func), Kind::Name { id, .. } if id == "method_call") {
+        return args.get(1..).unwrap_or_default();
+    }
+    args
+}
+
+/// The id of a name node.
+fn name_id(ast: &Ast, name: NodeId) -> &str {
+    match ast.kind(name) {
+        Kind::Name { id, .. } => id,
+        _ => unreachable!("no name"),
     }
 }
 
@@ -225,6 +278,13 @@ impl RegionIndex {
                         call_funcs.insert(*func);
                         index.call_sites.entry(id.clone()).or_default().push(node);
                     }
+                    // A Pine method call also calls the method it names
+                    if let Some(method) = callee(ast, node)
+                        && call_funcs.insert(method)
+                    {
+                        let id = name_id(ast, method).to_string();
+                        index.call_sites.entry(id).or_default().push(node);
+                    }
                 }
                 Kind::Name { id, .. } => {
                     if !call_funcs.contains(&node) {
@@ -299,11 +359,10 @@ fn candidates(ast: &Ast, module: NodeId) -> Vec<Candidate> {
     for info in &infos {
         let callees = edges.entry(function_name(ast, info.node).to_string()).or_default();
         for node in walk(ast, info.node) {
-            if let Kind::Call { func, .. } = ast.kind(node)
-                && let Kind::Name { id, .. } = ast.kind(*func)
-                && by_name.contains_key(id.as_str())
+            if let Some(called) = callee(ast, node)
+                && by_name.contains_key(name_id(ast, called))
             {
-                callees.insert(id.clone());
+                callees.insert(name_id(ast, called).to_string());
             }
         }
     }
@@ -367,7 +426,8 @@ fn specialize(ast: &mut Ast, function: NodeId, site: NodeId) -> Result<(), Unsup
     if vararg.is_some() || kwarg.is_some() || !posonlyargs.is_empty() {
         return Ok(());
     }
-    let Kind::Call { args: site_args, keywords, .. } = ast.kind(site) else { unreachable!() };
+    let Kind::Call { keywords, .. } = ast.kind(site) else { unreachable!() };
+    let site_args = call_args(ast, site);
     if site_args.iter().any(|&arg| matches!(ast.kind(arg), Kind::Starred { .. })) {
         return Ok(());
     }
@@ -482,12 +542,14 @@ impl<'a> RequestTotals<'a> {
                     continue;
                 }
                 todo.extend(children(ast, node));
-                let Kind::Call { func, .. } = ast.kind(node) else { continue };
+                if !matches!(ast.kind(node), Kind::Call { .. }) {
+                    continue;
+                }
                 if is_security_call(ast, node) || is_security_lower_tf_call(ast, node) {
                     count += 1;
                 }
-                if let Kind::Name { id, .. } = ast.kind(*func) {
-                    names.push(id.clone());
+                if let Some(target) = callee(ast, node) {
+                    names.push(name_id(ast, target).to_string());
                 }
             }
             own.insert(info.node, count);
@@ -587,10 +649,8 @@ fn check_request_fanout(ast: &Ast, module: NodeId) -> Result<(), Error> {
         }
         defs.push(info.node);
         for node in walk(ast, info.node) {
-            if let Kind::Call { func, .. } = ast.kind(node)
-                && let Kind::Name { id, .. } = ast.kind(*func)
-            {
-                called.insert(id.clone());
+            if let Some(target) = callee(ast, node) {
+                called.insert(name_id(ast, target).to_string());
             }
         }
     }
@@ -666,9 +726,8 @@ impl Instantiation {
                 _ => unreachable!(),
             }
             statements_mut(ast, info.owner).insert(index + offset, copy);
-            let Kind::Call { func, .. } = ast.kind(site) else { unreachable!() };
-            let func = *func;
-            let Kind::Name { id, .. } = ast.kind_mut(func) else { unreachable!() };
+            let target = callee(ast, site).expect("a call site calls by name");
+            let Kind::Name { id, .. } = ast.kind_mut(target) else { unreachable!() };
             *id = clone_name;
         }
         Ok(true)

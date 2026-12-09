@@ -879,6 +879,7 @@ pub const BUILTIN_CALL_TYPES: &[(&str, CallRule)] = &[
     ("__sec_write__", Is(VOID)),
     ("__sec_signal__", Is(VOID)),
     ("__sec_wait__", Is(VOID)),
+    ("__sec_register__", Is(VOID)),
     ("__pyne_bool_na·__", Is(BOOL)),
     ("__ltf_unzip__", Is(OBJECT)),
     ("range", Is(OBJECT)),
@@ -911,6 +912,7 @@ pub const BUILTIN_NAME_TYPES: &[(&str, &str)] = &[
     ("__file__", STR),
     ("__active_security__", OBJECT),
     ("__same_context__", OBJECT),
+    ("__sec_register__", OBJECT),
 ];
 
 /// Lib names whose TradingView type is not what the Python annotation says, keyed by

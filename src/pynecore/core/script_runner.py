@@ -1361,7 +1361,7 @@ class ScriptRunner:
     """
 
     __slots__ = ('script_module', 'script', 'ohlcv_iter', '_calc_bars_from_calls', '_probe_last_bar',
-                 '_probe_feed_requests',
+                 '_probe_feed_requests', '_probe_dynamic_first',
                  'syminfo', 'update_syminfo_every_run', 'bar_index', 'tz', 'plot_writer', 'strat_writer',
                  'trades_writer', 'last_bar_index', 'last_bar_time',
                  'viz_writer', 'viz_journal', '_viz_shadow', 'viz_events',
@@ -1825,15 +1825,18 @@ class ScriptRunner:
             broker_plugin.venue_clock_bound_ms = clock_guard.bound
 
         self.ohlcv_iter = ohlcv_iter
-        # The largest ``calc_bars_count`` of the script's chart-feed
-        # ``request.security`` calls reached on every bar, found by the probe of
-        # :meth:`_probe_calc_bars`; 0 until then, and when no call limits the script.
+        # The largest ``calc_bars_count`` of the script's static chart-feed
+        # ``request.security`` calls, found by the probe of :meth:`_probe_calc_bars`;
+        # 0 until then, and when no call limits the script.
         self._calc_bars_from_calls = 0
         # Set while :meth:`_probe_calc_bars` probes the chart's last bar alone
         self._probe_last_bar = False
-        # The ``calc_bars_count`` of every security call the probe reached, by the
-        # feed it resolved to (see :meth:`_calc_window_keep`)
+        # The ``calc_bars_count`` of every static security call the probe found, by
+        # the feed it resolved to (see :meth:`_calc_window_keep`)
         self._probe_feed_requests: dict[tuple, list[int | None]] = {}
+        # Per feed no static call names, the ``calc_bars_count`` of the dynamic call
+        # that ran first on it in the probe (see :meth:`_calc_window_keep`)
+        self._probe_dynamic_first: dict[tuple, int | None] = {}
         self.syminfo = syminfo
         self.update_syminfo_every_run = update_syminfo_every_run
         # A list or tuple of bars knows its own end; a stream does not, and its bars are left
@@ -2842,9 +2845,12 @@ class ScriptRunner:
 
         TradingView loads one series per feed (symbol, chart type and timeframe) and
         every ``request.security`` call that resolves to it reads that series, so the
-        series covers what each call asks for: a call's ``calc_bars_count = N`` its
-        last N bars, a call without one (or with an na count) the script's own
-        window, which is all of history when nothing limits the script. MEASURED
+        series covers what each request making it asks for: a call's
+        ``calc_bars_count = N`` its last N bars, a call without one (or with an na
+        count) the script's own window, which is all of history when nothing limits
+        the script. The requests making it are the static calls' (see
+        :meth:`_probe_calc_bars`), or, when no static call names the feed, the one
+        of the dynamic call that runs first on it. MEASURED
         (CAPITALCOM:EURUSD 30, 2026-12-08, each context plotting its own
         ``bar_index``): with no script limit, a "240" call with
         ``calc_bars_count = 42`` and one without it both hold all 3011 bars; under a
@@ -2855,7 +2861,7 @@ class ScriptRunner:
         nothing (a "240" call with ``calc_bars_count = 3`` under a call-imposed
         limit of 42, BINANCE:BTCUSDT 30).
 
-        :param requests: The ``calc_bars_count`` of every call reading the feed,
+        :param requests: The ``calc_bars_count`` of every request making the feed,
             ``None`` for a call without one.
         :param script_keep: The feed's bars inside the script's window, 0 when
             nothing limits the script.
@@ -2882,18 +2888,142 @@ class ScriptRunner:
                 modules.append(lib_mod)
         return modules
 
+    @staticmethod
+    def _static_contexts(modules: list) -> set[str]:
+        """The contexts TradingView registers before the first bar, across the
+        script's libraries.
+
+        A module's own entry reaches the contexts the security transformer marks
+        ``static`` (see :mod:`~pynecore.transformers.security_reach`): the
+        script's, and a library's from that library's own ``main``, which the
+        runner runs every bar too. A library is transformed as a module of its
+        own, so the transformer cannot see how the script calls its functions:
+        it records the library functions each module's entry and each function of
+        a library reach, with the path state of each call (``__security_reach__``,
+        ``[binding, attribute path, state]`` triples), and the path states each
+        function of a library reaches each of its contexts with (``roots``). This
+        joins them, library to library too: a context is static when a path from
+        the script's entry to it is unguarded or has a series guard. The states
+        are those of :mod:`~pynecore.transformers.security_reach`: 0 for no
+        guard, 1 for simple guards only, 2 for a series guard; a path going on
+        under another guard takes the larger state. TradingView inlines a
+        library, so a call in a library function counts as one of the script's
+        on the path through that function: INFERRED from the behavior of the
+        script's own functions, not measured (that needs a published library).
+
+        :param modules: :meth:`_security_modules` of the script, the script first
+        :return: The sids of the static contexts
+        """
+        static: set[str] = set()
+        for module in modules:
+            for sid, ctx in (getattr(module, '__security_contexts__', None) or {}).items():
+                if ctx.get('static'):
+                    static.add(sid)
+        pending: list[tuple[Any, str, int]] = [(module, '', 0) for module in modules]
+        seen: set[tuple[int, str, int]] = set()
+        while pending:
+            module, root, arrival = pending.pop()
+            if (id(module), root, arrival) in seen:
+                continue
+            seen.add((id(module), root, arrival))
+            if root:
+                for sid, ctx in (getattr(module, '__security_contexts__', None) or {}).items():
+                    states = (ctx.get('roots') or {}).get(root, ())
+                    if any(max(arrival, state) != 1 for state in states):
+                        static.add(sid)
+            reach = getattr(module, '__security_reach__', None) or {}
+            for binding, path, state in reach.get(root, ()):
+                target = ScriptRunner._reach_target(module, binding, path, modules)
+                if target is not None:
+                    pending.append((*target, max(arrival, state)))
+        return static
+
+    def _probe_reads(self, read: Callable, contexts: dict[str, dict], static: set[str],
+                     states: dict, paths: dict, no_process: set[str], same: set[str],
+                     feed_key: Callable[[str, Any], tuple]) -> Callable:
+        """Wrap the probe's chart-side read to note the dynamic call that runs
+        first on each feed.
+
+        A dynamic call registers nothing before the first bar (see
+        :mod:`~pynecore.transformers.security_reach`): it reads its feed as the
+        static requests made it, and when none names the feed, the first dynamic
+        call that runs creates it with its own request, which every later one
+        reads. MEASURED (CAPITALCOM:EURUSD 30, 2026-12-09, two "240" calls
+        behind ``if on``): counts 42 then 500 give both the last 42 bars, 500
+        then 42 the last 500, 42 then none all bars. Its guards are simple, so a
+        dynamic call that runs at all runs on the first bar, in the order of the
+        script. The real run then cuts every context of the feed to that
+        request (:attr:`~ScriptRunner._probe_dynamic_first`).
+
+        :param read: The chart-side ``__sec_read__``
+        :param contexts: The contexts, by sid
+        :param static: The static contexts (:meth:`_static_contexts`)
+        :param states: The contexts' states, by sid
+        :param paths: The data each context resolved to, by sid
+        :param no_process: The contexts without a process of their own
+        :param same: The contexts the chart serves itself
+        :param feed_key: The feed a resolved context reads, from its sid and data
+        :return: The wrapped read
+        """
+        dynamic_first = self._probe_dynamic_first
+        noted: set[str] = set()
+
+        def __sec_read__(sec_id: str, default=None, _scope_id=None):
+            if sec_id not in noted:
+                noted.add(sec_id)
+                path = paths.get(sec_id)
+                if (sec_id not in static and not contexts[sec_id].get('is_ltf')
+                        and path is not None and not isinstance(path, PluginSymbol)
+                        and sec_id not in no_process and sec_id not in same):
+                    dynamic_first.setdefault(feed_key(sec_id, path),
+                                             states[sec_id].calc_bars_count)
+            return read(sec_id, default, _scope_id)
+
+        return __sec_read__
+
+    @staticmethod
+    def _reach_target(module: ModuleType, binding: str, path: str,
+                      modules: list) -> tuple[ModuleType, str] | None:
+        """The library function a ``__security_reach__`` pair names.
+
+        :param module: The module the pair was recorded in
+        :param binding: The name the module's import binds
+        :param path: The attributes read off it, dotted, empty for a function
+            imported by name
+        :param modules: The script's library modules (:meth:`_security_modules`)
+        :return: The library module and the function's name there, None for
+            anything that is not a function of another one of them
+        """
+        parent: Any = None
+        value: Any = vars(module).get(binding)
+        name = binding
+        for attr in path.split('.') if path else ():
+            parent, value, name = value, getattr(value, attr, None), attr
+        if isinstance(parent, ModuleType):
+            return next(((lib_module, name) for lib_module in modules
+                         if lib_module is parent), None)
+        if value is None:
+            return None
+        for lib_module in modules:
+            if lib_module is module:
+                continue
+            for key, item in vars(lib_module).items():
+                if item is value:
+                    return lib_module, key
+        return None
+
     def _needs_calc_bars_probe(self) -> bool:
         """Whether a ``request.security`` call of the script may limit its calculation.
 
         The security transformer marks every non-LTF call with a
         ``calc_bars_count`` (``has_calc_bars``), in the script or in a library it
-        imports, and the ones among them reached on every bar from a module's
-        entry (``calc_bars_global``). Such a call matters before the first bar in
-        two ways, both depending on values only a run knows, the feed the call
-        resolves to and the count itself (Pine "simple" values): one reached on
-        every bar limits the whole script when it names the chart's own feed, and
-        any of them widens the one series its feed shares with every other call
-        reading it, wherever and whenever that call runs (see
+        imports, and the static ones of a module with such a call (``static``, see
+        :mod:`~pynecore.transformers.security_reach`). Such a call matters before
+        the first bar in two ways, both depending on values only a run knows, the
+        feed the call resolves to and the count itself (Pine "simple" values): a
+        static one limits the whole script when it names the chart's own feed,
+        and the static requests on a feed make the one series every call reading
+        it shares, wherever and whenever those calls run (see
         :meth:`_calc_window_keep`). The probe runs only where the run knows the
         chart bars a count counts back from (:meth:`_calc_window_known`); elsewhere
         no count cuts a context's feed either.
@@ -2908,69 +3038,76 @@ class ScriptRunner:
     def _probe_calc_bars(self) -> None:
         """Find the ``calc_bars_count`` the script's security calls impose.
 
-        TradingView limits the WHOLE script to the last N chart bars when a
-        ``request.security`` call with ``calc_bars_count = N`` is evaluated on
-        every bar (not behind an ``if``, a ternary or a function called from
-        one) and resolves to the chart's own symbol and timeframe: ``bar_index``
-        is 0 on the first calculated bar and every other context is cut, exactly
-        as with a declared ``calc_bars_count = N``. Several such calls: the
-        largest N. MEASURED on BINANCE:BTCUSDT 30, 2026-12-08.
+        TradingView decides which calls it knows before the first bar from where
+        they stand (see :mod:`~pynecore.transformers.security_reach`): a STATIC
+        call, one some path from the script entry reaches unguarded or under a
+        series guard, has its request registered before any bar runs, whether it
+        runs then, later or never; a DYNAMIC call, one reached through simple
+        guards only (inputs, ``timeframe.isintraday``), registers nothing.
+        MEASURED (CAPITALCOM:EURUSD 30, 2026-12-09, TV probes q1..q11, L1..L25,
+        W1..W11).
 
-        TradingView also registers the request of every call of reachable code
-        before any bar runs, so a feed's series covers the widest request on it
-        (see :meth:`_calc_window_keep`) however the calls are guarded and however
-        late they run. MEASURED (CAPITALCOM:EURUSD 30, 2026-12-08, two
+        TradingView limits the WHOLE script to the last N chart bars when a static
+        ``request.security`` call with ``calc_bars_count = N`` resolves to the
+        chart's own symbol and timeframe, even when it never runs (``if close <
+        0``): ``bar_index`` is 0 on the first calculated bar and every other
+        context is cut, exactly as with a declared ``calc_bars_count = N``.
+        Several such calls: the largest N (BINANCE:BTCUSDT 30, 2026-12-08). A
+        dynamic one limits nothing, whether it runs or not.
+
+        A feed's series covers the widest static request on it (see
+        :meth:`_calc_window_keep`) however the static calls are guarded and
+        however late they run. MEASURED (CAPITALCOM:EURUSD 30, 2026-12-08, two
         ``request.security(syminfo.tickerid, "240", bar_index, ...)`` calls, each in
-        its own ``if``): counts 42 and 500 give both calls the last 500 "240" bars
-        whether the 500 call runs on every bar, only from bar 1001 or never, and
-        whether the 42 call runs on every bar or only from bar 1001, and so they do
-        when the 500 call, run from bar 1001, takes its timeframe from an input,
+        its own series ``if``): counts 42 and 500 give both calls the last 500
+        "240" bars whether the 500 call runs on every bar, only from bar 1001 or
+        never, and so they do when the 500 call takes its timeframe from an input,
         stands in a function or takes its count from a value computed in the body;
         a 42 call beside one without a count gives both all 3012 bars; a 500 call
-        in a function nothing calls changes nothing.
+        in a function nothing calls changes nothing. A dynamic call reads the feed
+        as the static requests made it, and when none names the feed, as the first
+        dynamic call that ran created it with its own request (see
+        :meth:`_probe_reads`).
 
         The feeds and the counts are only known once the script runs, so the run
         is made twice: this probe executes bars with every output muted (no
         writer, no plot, log, alert or order) and ends through the run's own
         teardown, then the real run starts from scratch with the count in
-        :attr:`~ScriptRunner._calc_bars_from_calls` and the request of every call
-        in :attr:`~ScriptRunner._probe_feed_requests`. The bars the probe consumed
-        (the sub-timeframe bars under ``--timeframe``) are fed to the real run
-        again.
+        :attr:`~ScriptRunner._calc_bars_from_calls`, the request of every static
+        call in :attr:`~ScriptRunner._probe_feed_requests` and the first dynamic
+        request of every other feed in :attr:`~ScriptRunner._probe_dynamic_first`.
+        The bars the probe consumed (the sub-timeframe bars under ``--timeframe``)
+        are fed to the real run again.
 
-        What the probe registers, of the calls the security transformer marks
-        ``reachable`` (the ones the script entry reaches, in a module with a
-        counted call):
+        What the probe registers, of the static calls (``static`` contexts, and a
+        library's joined with how the script reaches it, :meth:`_static_contexts`):
 
         * a call whose feed and count are both known at module level (literal
           symbol, timeframe and count, ``calc_bars_count`` in its context): before
           the first bar, whether it ever runs or not;
+        * one the script entry registers ahead of the statement holding it
+          (``__sec_register__``, see the security transformer's
+          ``_plan_registrations``): its symbol, timeframe and count are bound
+          before that statement, as in an ``if close < 0`` with an input
+          timeframe, so the probe has it on the first bar whether it runs or not;
         * any other one at its own first signal, with the count that signal
           passes. The security transformer signals a call at the top of the
           function it stands in whenever its feed is known at module level and its
           arguments are Pine "simple" chains, so in the script entry most calls
           signal on the first bar, taken or not. The probe goes on bar after bar
-          until every such call has signalled, or the data ends.
+          until every such call has signalled or been registered, or the data ends.
 
-        So the probe is one bar long unless a reachable call waits for a later bar:
-        one whose symbol or timeframe is only known at run time and that is not
-        reached every time its function runs, one whose count is computed in the
-        body, a call in a function the first bar does not call. A call the probe
-        sees signalled without the mark (a library's) is registered too.
+        So the probe is one bar long unless a static call waits for a later bar:
+        one whose request is only known by running the statement holding it (a
+        count computed inside its own ``if``), or a call in a function whose only
+        calls are not in the entry's statements alone.
 
-        What it cannot register is the request of a reachable call that never
-        runs and is not known at module level: a call whose symbol, timeframe or
-        count is only known at run time, behind an ``if`` that never holds or in a
-        function only such a branch calls. TradingView registers it; here it
-        widens nothing, and the probe has run the whole history waiting for it.
-        MEASURED (CAPITALCOM:EURUSD 30, 2026-12-08): a ``calc_bars_count = 42``
-        call beside a 500 one taking an input timeframe behind ``if close < 0``
-        holds 500 bars on TradingView. The probe's security values are real, but
-        a context of a feed an awaited call has not widened yet holds the
-        narrower window there, so a call guarded by such a value may run in the
-        real run and never in the probe (inferred, not measured). Nor does the
-        probe see the request of a library function's call before the call runs:
-        the library's own module cannot tell whether the script calls it.
+        What it cannot register is the request of such a static call that never
+        runs: TradingView registers it; here it widens nothing, and the probe has
+        run the whole history waiting for it. The probe's security values are
+        real, but a context of a feed an awaited call has not widened yet holds
+        the narrower window there, so a call guarded by such a value may run in
+        the real run and never in the probe (inferred, not measured).
 
         The probe never raises: an error and what its bar logged and plotted
         before it are the real run's to report. TradingView knows the count
@@ -3003,6 +3140,7 @@ class ScriptRunner:
         feed(recording())
         self._calc_bars_from_calls = 0
         self._probe_feed_requests = {}
+        self._probe_dynamic_first = {}
         try:
             # Any error at all: the real run raises it again, unmuted
             # noinspection PyBroadException
@@ -3223,11 +3361,16 @@ class ScriptRunner:
         # The contexts served by the chart itself, once security setup made the set
         same_context_ids: set[str] = set()
         # What the probe of :meth:`_probe_calc_bars` learns of the calls: the
-        # count each context's own first signal passed, the reachable contexts
-        # whose request only that signal tells, and the recording of both into
-        # :attr:`~ScriptRunner._probe_feed_requests` after every probed bar
+        # count each context's own first signal passed, the request the entry
+        # registered ahead of a call, the static contexts, the ones among them
+        # whose request only one of those tells, the count of each static context
+        # a registration names the chart's own feed for, and the recording of
+        # them into :attr:`~ScriptRunner._probe_feed_requests` after every probed bar
         probe_signals: dict[str, Any] = {}
+        probe_registered: dict[str, tuple[Any, Any, Any]] = {}
+        probe_static: set[str] = set()
         probe_awaited: set[str] = set()
+        probe_same: dict[str, int | None] = {}
         probe_record: Callable[[], None] | None = None
         sec_sync_block = None
         sec_result_blocks = None
@@ -3317,6 +3460,7 @@ class ScriptRunner:
                     load_htf_bar_opens, load_ltf_first_ms, watch_security_child,
                     batch_eligible, plan_historical_batch,
                     dev_batch_eligible, prepare_developing_batch, dev_skip_active,
+                    request_register_fn,
                 )
                 from .security_shm import create_ring_conditions
                 from .security_process import run_security_process
@@ -3622,9 +3766,9 @@ class ScriptRunner:
                 # FIRST SIGNAL and the spawn only at its first READ, so the two
                 # halves have to hand their result over through this map.
                 _sec_prepared: dict[str, tuple] = {}
-                # The ``calc_bars_count`` of every call prepared so far, by feed,
-                # beside the ones the probe found (:meth:`_calc_window_keep`)
-                _feed_requests: dict[tuple, list[int | None]] = {}
+                # The bars each feed is cut to, fixed by the first context
+                # prepared on it (:meth:`_calc_window_keep`)
+                _feed_windows: dict[tuple, int] = {}
 
                 def _feed_key(sid: str, data_source) -> tuple:
                     """The feed a resolved context reads: its data as resolved,
@@ -3634,14 +3778,16 @@ class ScriptRunner:
                     return str(data_source), str(_state.timeframe), _state.chart_type
 
                 if _probe:
-                    # A reachable call whose feed and count are both known at
+                    # A static call whose feed and count are both known at
                     # module level is registered before the first bar, as
                     # TradingView registers it, however late it runs, or whether
-                    # it runs at all. Every other reachable call is awaited:
-                    # only its own signal tells its request.
+                    # it runs at all. Every other static call is awaited: only
+                    # its own signal or a registration of its request in the
+                    # entry tells its request. A dynamic call registers nothing.
                     probe_recorded: set[str] = set()
+                    probe_static.update(self._static_contexts(sec_modules))
                     for _sid, _ctx in sec_contexts.items():
-                        if not _ctx.get('reachable') or _ctx.get('is_ltf'):
+                        if _sid not in probe_static or _ctx.get('is_ltf'):
                             continue
                         if (_sid in deferred_sec_ids
                                 or (_ctx.get('has_calc_bars') and 'calc_bars_count' not in _ctx)):
@@ -3654,13 +3800,55 @@ class ScriptRunner:
                                 _feed_key(_sid, _path), []).append(
                                 self._calc_bars_request(_ctx.get('calc_bars_count')))
 
+                    def _registered_feed(sid: str, symbol: Any, timeframe: Any) -> tuple | None:
+                        """The feed a registered request names (see ``_feed_key``),
+                        found as the context's own resolution would find it but
+                        without resolving it: nothing is prepared or recorded for
+                        a call that may never run (a feed without data is still
+                        logged, as the context's own resolution logs it).
+
+                        :return: The feed, None for one the chart serves itself,
+                            one without data and a request without a symbol.
+                        """
+                        if sid not in deferred_sec_ids:
+                            _rpath = sec_ohlcv_paths.get(sid)
+                            if _rpath is None or sid in no_process_ids:
+                                return None
+                            return _feed_key(sid, _rpath)
+                        if symbol is None:
+                            return None
+                        _sym, _tf = str(symbol), str(timeframe) if timeframe is not None else None
+                        _base, _chart_type, _resolved_tf, _other, _kind = _runtime_feed(
+                            sid, _sym, _tf)
+                        if _kind != 'feed':
+                            return None
+                        _missing = dict(self._missing_sec_data)
+                        _warmup = dict(self._chart_type_warmup)
+                        try:
+                            _rpath = self._resolve_security_data({sid: {
+                                'symbol': _sym, 'timeframe': _resolved_tf,
+                                'ignore_invalid_symbol': cast('dict[str, dict]', sec_contexts)[
+                                    sid].get('ignore_invalid_symbol', False),
+                            }}, defer_missing=True)[sid]
+                        except InvalidDataError:
+                            return None
+                        finally:
+                            self._missing_sec_data.clear()
+                            self._missing_sec_data.update(_missing)
+                            self._chart_type_warmup.clear()
+                            self._chart_type_warmup.update(_warmup)
+                        if _rpath is None or isinstance(_rpath, PluginSymbol):
+                            return None
+                        return str(_rpath), str(_resolved_tf), _chart_type
+
                     def _record_probe_requests() -> None:
-                        """Record the request of every context signalled since the
-                        last call, on the feed it resolved to. A lower-timeframe
-                        context, one the chart serves itself and one without a feed
-                        have none."""
+                        """Record the request of every static context signalled
+                        or registered since the last call, on the feed it resolved
+                        to. A lower-timeframe context, one the chart serves itself
+                        and one without a feed have none; a registration naming
+                        the chart's own feed is kept for the script's limit."""
                         for _rsid, _count in probe_signals.items():
-                            if _rsid in probe_recorded:
+                            if _rsid in probe_recorded or _rsid not in probe_static:
                                 continue
                             probe_recorded.add(_rsid)
                             _rpath = sec_ohlcv_paths.get(_rsid)
@@ -3670,6 +3858,19 @@ class ScriptRunner:
                             self._probe_feed_requests.setdefault(
                                 _feed_key(_rsid, _rpath), []).append(
                                 self._calc_bars_request(_count))
+                        for _rsid, (_symbol, _timeframe, _count) in probe_registered.items():
+                            if _rsid in probe_recorded or _rsid not in probe_static:
+                                continue
+                            probe_recorded.add(_rsid)
+                            if (_rsid in deferred_sec_ids and _symbol is not None
+                                    and _runtime_feed(_rsid, str(_symbol), None if _timeframe is None
+                                                      else str(_timeframe))[4] == 'same'):
+                                probe_same[_rsid] = self._calc_bars_request(_count)
+                                continue
+                            _feed = _registered_feed(_rsid, _symbol, _timeframe)
+                            if _feed is not None:
+                                self._probe_feed_requests.setdefault(_feed, []).append(
+                                    self._calc_bars_request(_count))
 
                     probe_record = _record_probe_requests
 
@@ -3760,12 +3961,21 @@ class ScriptRunner:
                             if sec_state.is_ltf:
                                 _keep = _script_keep
                             else:
+                                # The static requests the probe found on the feed,
+                                # else the request of the dynamic call that ran on
+                                # it first, else this context's own: it creates the
+                                # feed
                                 _feed = _feed_key(sid, _feed_path)
-                                _feed_requests.setdefault(_feed, []).append(
-                                    sec_state.calc_bars_count)
-                                _keep = self._calc_window_keep(
-                                    self._probe_feed_requests.get(_feed, [])
-                                    + _feed_requests[_feed], _script_keep)
+                                _kept = _feed_windows.get(_feed)
+                                if _kept is None:
+                                    _requests = self._probe_feed_requests.get(_feed)
+                                    if not _requests:
+                                        _requests = [self._probe_dynamic_first[_feed]
+                                                     if _feed in self._probe_dynamic_first
+                                                     else sec_state.calc_bars_count]
+                                    _kept = self._calc_window_keep(_requests, _script_keep)
+                                    _feed_windows[_feed] = _kept
+                                _keep = _kept
                             if _keep:
                                 data_source = _calc_window_security_feed(
                                     str(data_source), str(sec_state.timeframe),
@@ -3920,34 +4130,28 @@ class ScriptRunner:
                         _failure_read_conn,
                     )
 
-                # Callback for lazy resolution of deferred security contexts
-                # noinspection PyProtectedMember
-                def _deferred_resolve(sid: str, symbol: str, timeframe: str | None):
-                    if sid not in deferred_sec_ids:
-                        return
-                    deferred_sec_ids.discard(sid)
+                def _runtime_feed(sid: str, symbol: str,
+                                  timeframe: str | None) -> tuple[str, str | None, str, bool, str]:
+                    """How a context resolves from a runtime symbol and timeframe.
+
+                    The decisions of ``_deferred_resolve``, with no side
+                    effect, so a registered request (see :meth:`_probe_calc_bars`)
+                    names the same feed the context's own resolution does.
+
+                    :param sid: The context's id.
+                    :param symbol: The symbol, with any chart-type marker.
+                    :param timeframe: The timeframe, empty or None for the chart's.
+                    :return: ``(base symbol, chart type, timeframe, other listing,
+                        kind)``, the kind ``'invalid_ltf'`` for a lower-timeframe
+                        request above the body's timeframe, ``'same'`` for the
+                        chart's own symbol and timeframe, ``'feed'`` otherwise.
+                    """
                     # Strip any chart-type marker (``ticker.heikinashi()``) so the
-                    # same-context / same-symbol decisions run on the base symbol,
-                    # and record the chart type so the child transforms per bar.
-                    # ``symbol`` keeps the marker for ``_resolve_security_data``
-                    # (which needs it to route a same-symbol request to the chart
-                    # feed).
-                    from ..lib.ticker import _split_chart_type
+                    # same-context / same-symbol decisions run on the base symbol.
                     base_symbol, chart_type = _split_chart_type(symbol)
-                    # Resolve actual timeframe
-                    current_chart_tf = run_tf
-                    resolved_tf = timeframe if timeframe else current_chart_tf
-                    _state = sec_states[sid]  # noqa - guaranteed non-None inside if sec_contexts
-                    if (_state.is_ltf
-                            and _ltf_timeframe_too_high(resolved_tf, current_chart_tf)):
-                        if not cast('dict[str, dict]', sec_contexts)[sid].get(
-                                'ignore_invalid_timeframe'):
-                            raise _ltf_timeframe_error(resolved_tf, current_chart_tf)
-                        _state.timeframe = resolved_tf
-                        invalid_ltf_ids.add(sid)
-                        no_process_ids.add(sid)
-                        _publish_sec_record(sid)
-                        return
+                    resolved_tf = timeframe if timeframe else run_tf
+                    if sec_states[sid].is_ltf and _ltf_timeframe_too_high(resolved_tf, run_tf):  # noqa
+                        return base_symbol, chart_type, resolved_tf, False, 'invalid_ltf'
                     # The context may turn out to be the chart's own symbol and
                     # timeframe: no subprocess and no data file is needed, the
                     # inline same-context write/read path serves it. A chart-type
@@ -3957,7 +4161,34 @@ class ScriptRunner:
                         str(base_symbol), resolved_tf)
                     if (chart_type is None and chart_ticker is not None
                             and str(base_symbol) in own_symbols and not other_listing
-                            and _same_timeframe(resolved_tf, current_chart_tf)):
+                            and _same_timeframe(resolved_tf, run_tf)):
+                        return base_symbol, chart_type, resolved_tf, other_listing, 'same'
+                    return base_symbol, chart_type, resolved_tf, other_listing, 'feed'
+
+                # Callback for lazy resolution of deferred security contexts
+                # noinspection PyProtectedMember
+                def _deferred_resolve(sid: str, symbol: str, timeframe: str | None):
+                    if sid not in deferred_sec_ids:
+                        return
+                    deferred_sec_ids.discard(sid)
+                    # ``symbol`` keeps any chart-type marker for
+                    # ``_resolve_security_data`` (which needs it to route a
+                    # same-symbol request to the chart feed); the chart type is
+                    # recorded so the child transforms per bar.
+                    base_symbol, chart_type, resolved_tf, other_listing, kind = _runtime_feed(
+                        sid, symbol, timeframe)
+                    current_chart_tf = run_tf
+                    _state = sec_states[sid]  # noqa - guaranteed non-None inside if sec_contexts
+                    if kind == 'invalid_ltf':
+                        if not cast('dict[str, dict]', sec_contexts)[sid].get(
+                                'ignore_invalid_timeframe'):
+                            raise _ltf_timeframe_error(resolved_tf, current_chart_tf)
+                        _state.timeframe = resolved_tf
+                        invalid_ltf_ids.add(sid)
+                        no_process_ids.add(sid)
+                        _publish_sec_record(sid)
+                        return
+                    if kind == 'same':
                         _state.timeframe = resolved_tf
                         _state.same_timeframe = True
                         _state.resampler = None
@@ -4212,9 +4443,15 @@ class ScriptRunner:
                 )
                 self._sec_begin_bar_fn = sec_begin_bar_fn
                 self._sec_end_bar_fn = sec_end_bar_fn
+                if _probe:
+                    read_fn = self._probe_reads(read_fn, sec_contexts,
+                                                probe_static, sec_states, sec_ohlcv_paths,
+                                                no_process_ids, same_ctx_ref, _feed_key)
                 for _sec_mod in sec_modules:
                     inject_protocol(_sec_mod, signal_fn, write_fn, read_fn, wait_fn,
-                                    same_context=same_ctx_ref)
+                                    same_context=same_ctx_ref,
+                                    register_fn=(request_register_fn(probe_registered)
+                                                 if _probe else None))
                 self._signal_rate_sources_fn = signal_rate_sources_fn
 
             # Initialize calc_on_order_fills snapshot (for COOF or live mode).
@@ -4260,18 +4497,28 @@ class ScriptRunner:
                 Called after every probed bar, also one that raised. The first bar
                 signals every context reached on every bar, one that raises those
                 before the error. The probe goes on, muted as on its first bar, until
-                every awaited context has signalled (see :meth:`_probe_calc_bars`).
+                every awaited context has signalled or had its request registered
+                (see :meth:`_probe_calc_bars`).
                 """
                 probed_states = sec_states or {}
-                self._calc_bars_from_calls = max(self._calc_bars_from_calls, max(
-                    (probed_states[probed_sid].calc_bars_count or 0
-                     for probed_sid, probed_ctx in (sec_contexts or {}).items()
-                     if probed_ctx.get('calc_bars_global')
-                     and probed_sid in same_context_ids),
-                    default=0))
+                probed_contexts = sec_contexts or {}
+                for probed_sid in probe_static:
+                    if not probed_contexts[probed_sid].get('has_calc_bars'):
+                        continue
+                    if probed_sid in same_context_ids:
+                        probed_count = probed_states[probed_sid].calc_bars_count
+                        if probed_count is None:
+                            probed_count = self._calc_bars_request(
+                                probe_registered[probed_sid][2] if probed_sid in probe_registered
+                                else probed_contexts[probed_sid].get('calc_bars_count'))
+                    else:
+                        probed_count = probe_same.get(probed_sid)
+                    self._calc_bars_from_calls = max(self._calc_bars_from_calls,
+                                                     probed_count or 0)
                 if probe_record is not None:
                     probe_record()
-                return probe_awaited.issubset(probe_signals)
+                return all(probed_sid in probe_signals or probed_sid in probe_registered
+                           for probed_sid in probe_awaited)
 
             # --timeframe mode: magnifier_iter provides sub-TF data
             if self._magnifier_iter is not None:

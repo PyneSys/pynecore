@@ -287,6 +287,17 @@ pub(crate) fn param_mapping(
     function: NodeId,
     call: NodeId,
 ) -> Option<HashMap<String, NodeId>> {
+    let Kind::Call { args, keywords, .. } = ast.kind(call) else { unreachable!() };
+    param_mapping_of(ast, function, args, keywords)
+}
+
+/// [`param_mapping`] of a call passing `call_args` and `keywords`.
+pub(crate) fn param_mapping_of(
+    ast: &Ast,
+    function: NodeId,
+    call_args: &[NodeId],
+    keywords: &[NodeId],
+) -> Option<HashMap<String, NodeId>> {
     let Kind::Arguments { posonlyargs, args, vararg, kwonlyargs, kwarg, .. } =
         ast.kind(function_args(ast, function))
     else {
@@ -295,7 +306,6 @@ pub(crate) fn param_mapping(
     if vararg.is_some() || kwarg.is_some() {
         return None;
     }
-    let Kind::Call { args: call_args, keywords, .. } = ast.kind(call) else { unreachable!() };
     if call_args.iter().any(|&arg| matches!(ast.kind(arg), Kind::Starred { .. })) {
         return None;
     }

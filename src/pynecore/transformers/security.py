@@ -6,13 +6,13 @@ from typing import TypeVar
 
 from ..errorcodes import StrategyStateInSecurityError
 from . import ast_walk
-from .lib_registry import lib_types
 from .lib_series_attrs import NON_SERIES_LIB_ATTRS
 from .locations import anchor_all_at, anchor_at, fix_locations
-from .pine_type_rules import METHOD_NAMESPACES, SCALARS
 from .script_entry import is_script_entry
 from .security_calls import has_security_call, is_security_call, is_security_lower_tf_call
 from .security_dependencies import _DependencyAnalyzer
+from .security_reach import (ReachWalker, def_lists, is_library_entry, is_static, library_names,
+                             reads_series_lib_value)
 
 
 # Strategy state accessors are meaningful only in the chart context — the
@@ -246,6 +246,69 @@ class _SignalArgSubstituter(ast_walk.NodeTransformer):
         return node
 
 
+#: The calls a request registration may evaluate ahead of its ``request.security``
+#: call (see :meth:`SecurityTransformer._is_registration_expr`): Pine builtins that
+#: build a symbol, a timeframe or a count with no state and no effect of their own.
+_REGISTRATION_CALLS = frozenset({
+    *(f'lib.ticker.{name}' for name in ('heikinashi', 'inherit', 'kagi', 'linebreak',
+                                        'modify', 'new', 'pointfigure', 'renko', 'standard')),
+    'lib.timeframe.from_seconds', 'lib.timeframe.in_seconds',
+    *(f'lib.string.{name}' for name in ('contains', 'endswith', 'format', 'length', 'lower',
+                                        'pos', 'repeat', 'replace', 'replace_all',
+                                        'startswith', 'substring', 'tonumber', 'tostring',
+                                        'trim', 'upper')),
+    *(f'lib.math.{name}' for name in ('abs', 'ceil', 'floor', 'max', 'min', 'round')),
+    'lib.nz',
+})
+
+
+class _RegistrationArgSubstituter(ast_walk.NodeTransformer):
+    """Rewrite a request argument from a function's names into its caller's.
+
+    A parameter becomes the argument the caller passes, a name the function
+    binds fails, and a name it does not bind at all is passed through as the
+    entry's, which defines the function: it is marked (``_entry_name``), so a
+    caller further up, which may bind the same name, leaves it alone.
+
+    :ivar failed: set when a name has no exact equivalent in the caller
+    """
+
+    def __init__(self, mapping: dict[str, ast.expr], bound: set[str]):
+        self.mapping = mapping
+        self.bound = bound
+        self.failed = False
+
+    def visit_Name(self, node: ast.Name) -> ast.expr:
+        if node.id == 'lib' or getattr(node, '_entry_name', False):
+            return node
+        if node.id in self.mapping:
+            return ast_walk.clone(self.mapping[node.id])
+        if node.id in self.bound:
+            self.failed = True
+            return node
+        free = ast.Name(id=node.id, ctx=ast.Load())
+        free._entry_name = True  # type: ignore[attr-defined]
+        return free
+
+
+class _ChainSubstituter(ast_walk.NodeTransformer):
+    """Replace the names a binding chain folded by their values.
+
+    The values of :meth:`SecurityTransformer._chain_values`, already folded, go
+    in as they are. A marked entry name (``_entry_name``) is replaced only in the
+    entry's own chain (``entry``); in a helper's it is not one of its names.
+    """
+
+    def __init__(self, values: dict[str, ast.expr], entry: bool):
+        self.values = values
+        self.entry = entry
+
+    def visit_Name(self, node: ast.Name) -> ast.expr:
+        if node.id in self.values and (self.entry or not getattr(node, '_entry_name', False)):
+            return ast_walk.clone(self.values[node.id])
+        return node
+
+
 class SecurityTransformer(ast_walk.NodeTransformer):
     """
     Transform request.security() calls into multiprocessing signal/write/read pattern.
@@ -300,13 +363,16 @@ class SecurityTransformer(ast_walk.NodeTransformer):
         # The ``calc_bars_count`` argument of every non-LTF call that has one,
         # passed as the signal's sixth argument (see :meth:`_signal_call_args`)
         self._signal_calc_bars: dict[str, ast.expr] = {}
-        # Ids of the security calls reached on every bar from the script entry,
-        # and of the ones the script entry reaches at all (see
-        # :meth:`_entry_security_calls`)
-        self._global_calls: set[int] = set()
-        self._reachable_calls: set[int] = set()
-        # The non-LTF sids of the calls in :attr:`_reachable_calls`
-        self._reachable_sids: set[str] = set()
+        # Ids of the security calls the module's entries reach statically (see
+        # :meth:`_scan_reach`), and the non-LTF sids of their contexts
+        self._static_calls: set[int] = set()
+        self._static_sids: set[str] = set()
+        # In a library module, per function it defines, the path states of each
+        # security call the function reaches; and the library functions the
+        # entry ('') and those functions reach, with their path states (see
+        # :meth:`_scan_reach`)
+        self._root_states: dict[str, dict[int, set[int]]] = {}
+        self._links: dict[str, dict[tuple[str, str], set[int]]] = {}
         self._needs_barmerge = False
         self._needs_ltf_unzip = False
         self._ltf_sec_ids: set[str] = set()
@@ -1455,22 +1521,20 @@ class SecurityTransformer(ast_walk.NodeTransformer):
 
             # A call's ``calc_bars_count`` is resolved at runtime, through the
             # signal. The runner has to know about every such call before the
-            # first bar: a count widens the one series its feed shares with the
-            # other calls reading it (``has_calc_bars``), and one reached on
-            # every bar from the script entry may limit the whole script when it
-            # names the chart's own feed (``calc_bars_global``).
+            # first bar (``has_calc_bars``): a count widens the one series its
+            # feed shares with the other calls reading it, and a static one
+            # limits the whole script when it names the chart's own feed (see
+            # :meth:`_mark_static`).
             calc_bars = None if is_ltf else self._extract_calc_bars_count(call)
             if calc_bars is not None:
                 self._signal_calc_bars[sec_id] = ast_walk.clone(calc_bars)
                 ctx['has_calc_bars'] = ast.Constant(value=True)
-                if id(call) in self._global_calls:
-                    ctx['calc_bars_global'] = ast.Constant(value=True)
                 # A count known at module level makes the call's request known
                 # before any bar runs whenever its feed is too
                 if self._is_module_level_expr(calc_bars):
                     ctx['calc_bars_count'] = ast_walk.clone(calc_bars)
-            if not is_ltf and id(call) in self._reachable_calls:
-                self._reachable_sids.add(sec_id)
+            if not is_ltf and id(call) in self._static_calls:
+                self._static_sids.add(sec_id)
 
             # Plain-OHLCV fast path: when the expression is only raw price
             # series, the security child can serve it straight from each bar
@@ -1613,230 +1677,518 @@ class SecurityTransformer(ast_walk.NodeTransformer):
             reached.update(id(expr) for expr in cls._unconditional_exprs(stmt))
         return reached
 
-    @classmethod
-    def _entry_security_calls(cls, module: ast.Module, every_bar: bool) -> set[int]:
-        """Ids of the request.security() calls the script entry reaches.
+    @staticmethod
+    def _defs(body: list[ast.stmt]) -> dict[str, ast.FunctionDef | ast.AsyncFunctionDef]:
+        """The functions a statement list defines, by name (the last one of a name wins)."""
+        return {stmt.name: stmt for stmt in body
+                if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef))}
 
-        With ``every_bar``, the calls evaluated on every bar of the script: a
-        call qualifies when it is reached unconditionally (see
-        :meth:`_reached_ids`) in the script entry, or in a function whose call
-        qualifies the same way, resolved by name through the enclosing scopes
-        (see :meth:`_callee_name`).
-        A call behind an ``if``, a loop, a ternary or a short-circuit operand
-        does not, nor does one in a function only called from such a place,
-        nor one in a method a builtin method of its name may answer instead
-        (see :meth:`_reaches_script_method`).
-        MEASURED on TradingView (BINANCE:BTCUSDT 30, 2026-12-08): a chart-feed
-        ``calc_bars_count`` limits the whole script from the entry and from a
-        function the entry calls, but not from an ``if`` block, a ternary or a
-        function called inside an ``if``.
+    def _scan_reach(self, module: ast.Module) -> None:
+        """Which security calls of the module TradingView registers before the first bar.
 
-        Without it, every call of the script entry and of the functions its
-        calls reach the same way, wherever the call stands: the code
-        TradingView registers the requests of before any bar runs. MEASURED
-        (CAPITALCOM:EURUSD 30, 2026-12-08): a ``calc_bars_count = 500`` call
-        widens the window of a 42 call on its feed from behind an ``if`` that
-        never runs and from a function called behind an ``if``, never from a
-        function nothing calls.
+        Walks the untransformed module with
+        :class:`~pynecore.transformers.security_reach.ReachWalker`:
+        :attr:`~SecurityTransformer._static_calls` gets the calls its entries reach statically (see
+        :mod:`~pynecore.transformers.security_reach`), :attr:`~SecurityTransformer._links` under ``''``
+        the library functions they reach, each with the path states it is
+        reached with.
 
-        Read on the untransformed module, before any function is lowered.
+        For a library module, :attr:`~SecurityTransformer._root_states` gets, per function the
+        library exports
+        (:meth:`~pynecore.transformers.security_reach.ReachWalker.library_roots`),
+        the path states of every security call the function reaches, and
+        :attr:`~SecurityTransformer._links` under its name the library functions it reaches. The
+        runner joins them with what the importing script reaches
+        (``ScriptRunner._static_contexts``): TradingView inlines a library into
+        the script, so a call in a library function is static when a path from
+        the script's entry through the library function is. INFERRED from the
+        behavior of script functions, not measured: measuring it needs a
+        published library.
 
         :param module: the module about to be lowered
-        :param every_bar: only the calls evaluated on every bar
-        :return: the ids of the qualifying call nodes
         """
-        def defs(body: list[ast.stmt]) -> dict[str, ast.FunctionDef | ast.AsyncFunctionDef]:
-            return {stmt.name: stmt for stmt in body
-                    if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef))}
-
-        found: set[int] = set()
-        module_scope = defs(module.body)
-        imported = cls._imported_names(module)
-        entries = [func for func in module_scope.values() if is_script_entry(func)]
-        stack = [(func, [module_scope]) for func in entries]
-        visited: set[int] = set()
-        while stack:
-            func, outer = stack.pop()
-            if id(func) in visited:
-                continue
-            visited.add(id(func))
-            scopes = [defs(func.body), *outer]
-            reached = cls._reached_ids(func.body) if every_bar else None
-            for node in cls._walk_skip_funcs_body(func):
-                if not isinstance(node, ast.Call) or (reached is not None
-                                                      and id(node) not in reached):
-                    continue
-                if is_security_call(node):
-                    found.add(id(node))
-                elif (name := cls._callee_name(node)) is not None:
-                    receiver = cls._method_receiver(node)
-                    if receiver is not False and not cls._reaches_script_method(name, receiver):
-                        continue
-                    for depth, scope in enumerate(scopes):
-                        callee = scope.get(name)
-                        if callee is not None:
-                            if (not isinstance(node.func, ast.Attribute)
-                                    or (cls._is_method_def(callee)
-                                        and not cls._is_namespace(node.func, imported))):
-                                stack.append((callee, scopes[depth:]))
-                            break
-        return found
-
-    def _mark_reachable(self) -> None:
-        """Mark the contexts of the calls the script entry reaches, in a module
-        with a counted call.
-
-        A ``calc_bars_count`` widens the one series its feed shares with every
-        other call reading it, so before the first bar the runner has to know
-        the request of each call it does not see signalled then (see
-        ``ScriptRunner._probe_calc_bars``): a call in reachable code
-        (:meth:`_entry_security_calls`) is registered on TradingView however
-        late it runs, or whether it runs at all, while one in a function
-        nothing calls is not. Only a module with a counted non-LTF call
-        (``has_calc_bars``) is marked: the runner reads the mark only for a
-        script it probes.
-        """
-        if not any('has_calc_bars' in ctx for ctx in self._all_contexts.values()):
+        walker = ReachWalker(module)
+        entries = walker.entries()
+        for entry in entries:
+            walker.walk_entry(entry)
+        self._static_calls = {call for call, states in walker.calls.items() if is_static(states)}
+        self._links = {'': dict(walker.links)} if walker.links else {}
+        self._root_states = {}
+        if not any(is_library_entry(func) for func in entries):
             return
-        for sid, ctx in self._all_contexts.items():
-            if sid in self._reachable_sids:
-                ctx['reachable'] = ast.Constant(value=True)
+        for func, outer, parent in walker.library_roots():
+            walker.reset()
+            walker.walk_root(func, outer, parent)
+            for call, states in walker.calls.items():
+                self._root_states.setdefault(func.name, {}).setdefault(call, set()).update(states)
+            for link, states in walker.links.items():
+                self._links.setdefault(func.name, {}).setdefault(link, set()).update(states)
 
-    @staticmethod
-    def _method_receiver(call: ast.Call) -> ast.expr | None | bool:
-        """The receiver of a call that reaches its function by method dispatch.
+    def _reach_assign(self) -> ast.Assign:
+        """``__security_reach__``: the library functions the module's code reaches.
 
-        :param call: the call node
-        :return: ``receiver`` of ``method_call(f, receiver, ...)`` and of
-            ``receiver.f(...)``, None for a ``method_call`` without one (or with
-            a starred one), False for a call that dispatches on no receiver
+        A dict of :attr:`~SecurityTransformer._links`, the entry's under ``''``, a library function's
+        under its name, each a sorted list of ``[binding, attribute path, path
+        state]`` triples, one per state the library function is reached with
+        (see :class:`~pynecore.transformers.security_reach.ReachWalker`). The
+        runner joins them with the ``roots`` of the libraries' contexts
+        (``ScriptRunner._static_contexts``).
         """
-        func = call.func
-        if isinstance(func, ast.Attribute):
-            return func.value
-        if (isinstance(func, ast.Name) and func.id == 'method_call'
-                and call.args and isinstance(call.args[0], ast.Name)):
-            receiver = call.args[1] if len(call.args) > 1 else None
-            return None if isinstance(receiver, ast.Starred) else receiver
+        keys = sorted(self._links)
+        return ast.Assign(
+            targets=[ast.Name(id='__security_reach__', ctx=ast.Store())],
+            value=ast.Dict(
+                keys=[ast.Constant(value=key) for key in keys],
+                values=[ast.List(elts=[ast.List(elts=[ast.Constant(value=binding),
+                                                      ast.Constant(value=path),
+                                                      ast.Constant(value=state)],
+                                                ctx=ast.Load())
+                                       for (binding, path), states in sorted(self._links[key].items())
+                                       for state in sorted(states)],
+                                 ctx=ast.Load())
+                        for key in keys]))
+
+    # --- Request registration ahead of a call ---
+
+    @classmethod
+    def _is_registration_expr(cls, node: ast.expr) -> bool:
+        """Whether a registration may evaluate ``node`` ahead of its call.
+
+        Constants, names, attribute reads, operators and conditional
+        expressions over them, and calls of the functions in
+        :data:`_REGISTRATION_CALLS`: nothing with a state or an effect of its
+        own, as the call evaluates the expression again when it runs.
+
+        :param node: an argument expression, in the entry's names
+        :return: True when it may be evaluated twice
+        """
+        if isinstance(node, (ast.Constant, ast.Name)):
+            return True
+        if isinstance(node, ast.Attribute):
+            return cls._is_registration_expr(node.value)
+        if isinstance(node, ast.Call):
+            path: list[str] = []
+            func = node.func
+            while isinstance(func, ast.Attribute):
+                path.append(func.attr)
+                func = func.value
+            if not isinstance(func, ast.Name):
+                return False
+            path.append(func.id)
+            return ('.'.join(reversed(path)) in _REGISTRATION_CALLS
+                    and all(not isinstance(arg, ast.Starred) and cls._is_registration_expr(arg)
+                            for arg in node.args)
+                    and all(kw.arg is not None and cls._is_registration_expr(kw.value)
+                            for kw in node.keywords))
+        if isinstance(node, (ast.BinOp, ast.UnaryOp, ast.BoolOp, ast.Compare, ast.IfExp,
+                             ast.JoinedStr, ast.FormattedValue)):
+            return all(cls._is_registration_expr(child)
+                       for child in ast_walk.iter_child_nodes(node)
+                       if isinstance(child, ast.expr))
         return False
 
     @staticmethod
-    def _reaches_script_method(name: str, receiver: ast.expr | None) -> bool:
-        """Whether a method dispatched on ``receiver`` provably runs the script's ``name``.
-
-        ``core.pine_method.method_call`` hands a builtin receiver (an array, a
-        matrix, a map, a drawing) to the method of that name in its lib
-        namespace (:data:`~pynecore.transformers.pine_type_rules.METHOD_NAMESPACES`)
-        before the script's own. A name no such namespace has always reaches
-        the script's method. A name one has reaches it only on a receiver
-        known to be a Pine scalar, which has no builtin methods: a bool,
-        number or string literal, or a lib value the registry types as one
-        (``lib.close``). The type of any other receiver is only known after
-        the type pass, which runs after this step, so such a call is not
-        followed: a ``calc_bars_count`` call it would reach keeps the bars of
-        its own count instead of limiting the whole script. That includes
-        PyneComp's ``method_call(get, x, 0)`` on a float variable ``x``.
-
-        :param name: the method's name
-        :param receiver: the receiver (:meth:`_method_receiver`), None for none
-        :return: True when the dispatch can only reach the script's method
-        """
-        names = lib_types()
-        if not any(f'{namespace}.{name}' in names for namespace in METHOD_NAMESPACES):
-            return True
-        if isinstance(receiver, ast.Constant):
-            return type(receiver.value) in (bool, int, float, str)
-        path: list[str] = []
-        node = receiver
-        while isinstance(node, ast.Attribute):
-            path.append(node.attr)
-            node = node.value
-        if not (path and isinstance(node, ast.Name) and node.id == 'lib'):
-            return False
-        entry = names.get('.'.join(reversed(path)))
-        return entry is not None and entry.get('kind') == 'value' and entry.get('ty') in SCALARS
-
-    @staticmethod
-    def _imported_names(module: ast.Module) -> set[str]:
-        """The names the module's top-level imports bind.
-
-        :param module: the module
-        :return: every name an ``import`` or ``from ... import`` binds
-        """
+    def _stored_names(node: ast.AST) -> set[str]:
+        """Every name ``node`` binds or deletes, nested definitions included."""
         names: set[str] = set()
-        for stmt in module.body:
-            if isinstance(stmt, (ast.Import, ast.ImportFrom)):
-                for alias in stmt.names:
-                    names.add(alias.asname or alias.name.split('.')[0])
+        for sub in ast_walk.walk(node):
+            if isinstance(sub, ast.Name) and isinstance(sub.ctx, (ast.Store, ast.Del)):
+                names.add(sub.id)
         return names
 
     @staticmethod
-    def _is_namespace(func: ast.Attribute, imported: set[str]) -> bool:
-        """Whether an attribute call reads its function off a namespace, not a value.
+    def _holds(node: ast.AST, anchor: ast.AST) -> bool:
+        """Whether ``anchor`` is ``node`` or stands inside it."""
+        return any(sub is anchor for sub in ast_walk.walk(node))
 
-        ``lib.ta.sma(...)`` calls the lib's ``ta.sma``, never a script method
-        named ``sma``. A ``lib`` chain is a namespace when the whole callee path
-        is a lib name (``lib.strategy.closedtrades.profit``, whose receiver is a
-        value too) or when the receiver is not a value the lib registry lists
-        (``lib.close``, ``lib.syminfo.tickerid`` are). Any other chain is rooted
-        at an imported module (a library) when its root is imported, a value
-        otherwise.
+    @classmethod
+    def _chain_values(cls, region: list[ast.stmt],
+                      anchor: ast.AST) -> tuple[dict[str, ast.expr], set[str]]:
+        """What the names ``region`` binds hold where ``anchor`` is evaluated.
 
-        :param func: the called attribute
-        :param imported: the names the module's imports bind
-            (:meth:`_imported_names`)
-        :return: True for a namespace
+        The statements that run before ``anchor`` on every run reaching it are
+        those ahead of it in its own statement list and, going out, ahead of
+        the ``if`` (in the arm holding it) or ``with`` holding that list, up to
+        ``region``. Their plain bindings (``k = v``, ``k: T = v``, ``k += v``)
+        are folded in order: each value with the names bound before it replaced
+        by what they hold then, so ``k = length + 0`` then ``k = k + 0`` gives
+        ``k`` the value ``length + 0 + 0``. A name read before its first
+        binding keeps its name: it holds the value from before ``region``.
+
+        A name is unknowable (the second result) when ``region`` binds it
+        anywhere else: in a nested ``if`` / loop / ``try`` / ``match`` ahead of
+        ``anchor``, in the other arm of an ``if`` on the way, in a loop or other
+        construct holding ``anchor``, at or after ``anchor``, by an unpacking, a
+        loop target or a walrus, or when a persistent binding (a Pine ``var``)
+        meets any other binding of it, which makes its value change from bar
+        to bar.
+
+        :param region: the statements, in order, one of which holds ``anchor``
+        :param anchor: the node the values are read at
+        :return: the folded value of each name bound on the way, and the
+            unknowable names
         """
-        path: list[str] = []
-        node = func.value
-        while isinstance(node, ast.Attribute):
-            path.append(node.attr)
-            node = node.value
-        if not isinstance(node, ast.Name):
+        values: dict[str, ast.expr] = {}
+        unknown: set[str] = set()
+        persistent: set[str] = set()
+        block = region
+        while True:
+            index = next((i for i, stmt in enumerate(block) if cls._holds(stmt, anchor)), None)
+            if index is None:
+                for stmt in block:
+                    unknown |= cls._stored_names(stmt)
+                break
+            for stmt in block[:index]:
+                cls._fold_binding(stmt, values, unknown, persistent)
+            for stmt in block[index + 1:]:
+                unknown |= cls._stored_names(stmt)
+            holder = block[index]
+            inner: list[ast.stmt] | None = None
+            if isinstance(holder, ast.If) and not cls._holds(holder.test, anchor):
+                in_body = any(cls._holds(stmt, anchor) for stmt in holder.body)
+                inner, other = ((holder.body, holder.orelse) if in_body
+                                else (holder.orelse, holder.body))
+                unknown |= cls._stored_names(holder.test)
+                for stmt in other:
+                    unknown |= cls._stored_names(stmt)
+            elif (isinstance(holder, (ast.With, ast.AsyncWith))
+                  and not any(cls._holds(item, anchor) for item in holder.items)):
+                inner = holder.body
+                for item in holder.items:
+                    unknown |= cls._stored_names(item)
+            if inner is None:
+                unknown |= cls._stored_names(holder)
+                break
+            block = inner
+        for name in unknown:
+            values.pop(name, None)
+        return values, unknown
+
+    @classmethod
+    def _fold_binding(cls, stmt: ast.stmt, values: dict[str, ast.expr], unknown: set[str],
+                      persistent: set[str]) -> None:
+        """Fold one statement ahead of an anchor into :meth:`_chain_values`'s state."""
+        target: ast.expr | None = None
+        value: ast.expr | None = None
+        is_persistent = False
+        if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1:
+            target, value = stmt.targets[0], stmt.value
+        elif isinstance(stmt, ast.AnnAssign):
+            target, value = stmt.target, stmt.value
+            annotation = stmt.annotation
+            is_persistent = (isinstance(annotation, ast.Subscript)
+                             and isinstance(annotation.value, ast.Name)
+                             and annotation.value.id in ('Persistent', 'IBPersistent'))
+        elif isinstance(stmt, ast.AugAssign) and isinstance(stmt.target, ast.Name):
+            target = stmt.target
+            value = ast.BinOp(left=ast.Name(id=stmt.target.id, ctx=ast.Load()), op=stmt.op,
+                              right=stmt.value)
+        if not isinstance(target, ast.Name) or value is None:
+            unknown |= cls._stored_names(stmt)
+            return
+        name = target.id
+        unknown |= cls._stored_names(value)
+        if name in persistent or (is_persistent and name in values):
+            unknown.add(name)
+        if is_persistent:
+            persistent.add(name)
+        known = {key: held for key, held in values.items() if key not in unknown}
+        values[name] = _ChainSubstituter(known, True).visit(ast_walk.clone(value))
+
+    def _to_caller(self, expr: ast.expr, func: ast.FunctionDef | ast.AsyncFunctionDef,
+                   site: ast.Call, anchor: ast.AST) -> ast.expr | None:
+        """Rewrite an expression of ``func``'s names into the names of its caller.
+
+        A name ``func`` binds on the way to ``anchor`` becomes the value it holds
+        there (:meth:`_chain_values`), a parameter read before any binding of it
+        the argument ``site`` passes, a name ``func`` does not bind at all a name
+        of the entry, which defines ``func``. A name of the entry is marked, so
+        the callers on the way up leave it alone.
+
+        :param expr: the expression, as evaluated where the call stands in ``func``
+        :param func: a function the entry defines
+        :param site: its only call
+        :param anchor: the node of ``func`` the expression is evaluated at
+        :return: the expression in the caller's names, None when a name has no
+            exact equivalent there
+        """
+        mapping = self._param_mapping(func, site)
+        if mapping is None:
+            return None
+        counts, declared = self._binding_counts(func)
+        args = func.args
+        params = ({a.arg for a in (*args.posonlyargs, *args.args, *args.kwonlyargs)}
+                  | {a.arg for a in (args.vararg, args.kwarg) if a is not None})
+        values, unknown = self._chain_values(func.body, anchor)
+        unknown |= declared
+        for name in declared:
+            values.pop(name, None)
+        folded = _ChainSubstituter(values, False).visit(expr)
+        substituter = _RegistrationArgSubstituter(
+            {name: value for name, value in mapping.items() if name not in unknown},
+            set(counts) | declared | params)
+        result = substituter.visit(folded)
+        return None if substituter.failed else result
+
+    def _plan_registrations(self, module: ast.Module) -> dict[int, tuple[
+            ast.FunctionDef | ast.AsyncFunctionDef, ast.stmt, list[ast.expr | None]]]:
+        """Where and how the entry can register each call's request ahead of the call.
+
+        TradingView registers the request (symbol, timeframe and
+        ``calc_bars_count``, Pine "simple" values) of every static call (see
+        :mod:`~pynecore.transformers.security_reach`) before any bar runs,
+        whether the call ever runs or not. MEASURED (CAPITALCOM:EURUSD 30,
+        2026-12-08, TV probes c6, c8, v13): a 500 call behind a series ``if``
+        widens the feed of a 42 call when its timeframe is an input or its count
+        a value computed in the body, and it runs late or never.
+
+        A call qualifies when it stands in the entry, or in a function the entry
+        defines whose only call is in another such function or in the entry, and
+        so on up to the entry, and every argument of its request translates into
+        the entry's names (:meth:`_to_caller`). The registration goes in front
+        of the entry's top-level statement ``S`` that holds the call, or the
+        outermost call leading to it. The arguments must be
+        :meth:`_is_registration_expr` and read no series lib value
+        (``lib.close``, ``lib.bar_index``: Pine takes a "simple" request only),
+        and every name they read must hold there the value the call reads.
+        A name bound inside ``S`` or inside a helper on the way, say in the
+        ``if`` the call stands in, is replaced by the value its bindings ahead
+        of the call fold to (:meth:`_chain_values`), even when that branch
+        never runs. MEASURED (TV probes R1, R7): ``k = length + 0``, or that
+        and ``k := k + 0``, and a call with ``calc_bars_count = k`` under an
+        ``if close < 0`` that never holds widen the feed to ``length`` bars.
+        What is left must be a parameter of the entry or a name an earlier
+        top-level statement binds, declared ``global`` / ``nonlocal`` nowhere:
+        the registration reads it live, as the call would (c8: ``n = w()``,
+        ``n := n + 0`` ahead of the call's statement). A name bound inside
+        ``S`` off the way to the call (in a nested ``if`` or a loop, in the
+        other arm, after the call) is known only by running it: such a call is
+        left to its own signal.
+
+        Read on the untransformed module.
+
+        :param module: the module about to be lowered
+        :return: by id of the call node, the entry, ``S`` and the symbol,
+            timeframe and count expressions in the entry's names (None for one the
+            call does not pass)
+        """
+        plans: dict[int, tuple[ast.FunctionDef | ast.AsyncFunctionDef, ast.stmt,
+                               list[ast.expr | None]]] = {}
+        declared: set[str] = set()
+        loads: dict[str, int] = {}
+        for sub in ast_walk.walk(module):
+            if isinstance(sub, (ast.Global, ast.Nonlocal)):
+                declared.update(sub.names)
+            elif isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Load):
+                loads[sub.id] = loads.get(sub.id, 0) + 1
+        for entry in self._defs(module.body).values():
+            if not is_script_entry(entry):
+                continue
+            helpers = self._defs(entry.body)
+            # Each helper's call sites: (calling function, the call as a plain call,
+            # the node the call stands at)
+            sites: dict[str, list[tuple[ast.FunctionDef | ast.AsyncFunctionDef,
+                                        ast.Call, ast.Call]]] = {}
+            calls: list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, ast.Call]] = []
+            for func in (entry, *helpers.values()):
+                for node in self._walk_skip_funcs_body(func):
+                    if not isinstance(node, ast.Call):
+                        continue
+                    if is_security_call(node):
+                        calls.append((func, node))
+                        continue
+                    callee = node.func
+                    method = node.args[0] if node.args else None
+                    if (isinstance(callee, ast.Name) and callee.id == 'method_call'
+                            and isinstance(method, ast.Name)):
+                        site = ast.Call(func=method, args=node.args[1:],
+                                        keywords=node.keywords)
+                        name = method.id
+                    elif isinstance(callee, ast.Name):
+                        site, name = node, callee.id
+                    else:
+                        continue
+                    if name in helpers:
+                        sites.setdefault(name, []).append((func, site, node))
+            entry_params = {a.arg for a in (*entry.args.posonlyargs, *entry.args.args,
+                                            *entry.args.kwonlyargs)}
+            for func, call in calls:
+                # Each helper on the way up, the call of it, and the node the
+                # arguments are evaluated at inside it
+                chain: list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, ast.Call,
+                                  ast.AST]] = []
+                anchor: ast.AST = call
+                current = func
+                while current is not entry and len(chain) <= len(helpers):
+                    found = sites.get(current.name)
+                    if (helpers.get(current.name) is not current or loads.get(current.name) != 1
+                            or not found or len(found) != 1):
+                        break
+                    caller, site, node = found[0]
+                    chain.append((current, site, anchor))
+                    anchor = node
+                    current = caller
+                if current is not entry:
+                    continue
+                index = next((i for i, stmt in enumerate(entry.body)
+                              if not isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef))
+                              and any(sub is anchor for sub in ast_walk.walk(stmt))), None)
+                if index is None:
+                    continue
+                stmt = entry.body[index]
+                bound = set(entry_params)
+                for earlier in entry.body[:index]:
+                    if isinstance(earlier, (ast.Assign, ast.AnnAssign, ast.AugAssign)) and (
+                            not isinstance(earlier, ast.AnnAssign) or earlier.value is not None):
+                        bound |= self._stored_names(earlier)
+                values, unknown = self._chain_values([stmt], anchor)
+                usable = bound - unknown - declared - set(helpers)
+                values = {name: value for name, value in values.items()
+                          if name not in declared and name not in helpers}
+                symbol, timeframe = self._extract_args(call)[:2]
+                exprs: list[ast.expr | None] = []
+                for expr in (symbol, timeframe, self._extract_calc_bars_count(call)):
+                    if expr is None:
+                        exprs.append(None)
+                        continue
+                    translated: ast.expr | None = ast_walk.clone(expr)
+                    for helper, site, inner in chain:
+                        translated = self._to_caller(translated, helper, site, inner)
+                        if translated is None:
+                            break
+                    if translated is not None and values:
+                        translated = _ChainSubstituter(values, True).visit(translated)
+                    if (translated is None or not self._is_registration_expr(translated)
+                            or reads_series_lib_value(translated)
+                            or any(isinstance(sub, ast.Name) and sub.id != 'lib'
+                                   and sub.id not in usable
+                                   for sub in ast_walk.walk(translated))):
+                        break
+                    exprs.append(translated)
+                else:
+                    plans[id(call)] = (entry, stmt, exprs)
+        return plans
+
+    @staticmethod
+    def _request_known(ctx: dict[str, ast.expr]) -> bool:
+        """Whether a context's request is known at module level.
+
+        The runner's rule: a symbol and a timeframe (an absent one is the
+        chart's) that are not ``None`` placeholders, and a ``calc_bars_count``
+        copied into the context when the call passes one.
+        """
+        def placeholder(key: str, absent: bool) -> bool:
+            value = ctx.get(key)
+            if value is None:
+                return absent
+            return isinstance(value, ast.Constant) and value.value is None
+
+        return not (placeholder('symbol', True) or placeholder('timeframe', False)
+                    or ('has_calc_bars' in ctx and 'calc_bars_count' not in ctx))
+
+    def _emit_registrations(self, plans: dict[int, tuple[
+            ast.FunctionDef | ast.AsyncFunctionDef, ast.stmt, list[ast.expr | None]]]) -> None:
+        """Register in the probe every request the entry can know ahead of its call.
+
+        In front of the entry's statement a plan names (see
+        :meth:`_plan_registrations`), for every static context whose request
+        is not known at module level (the runner registers those before the
+        first bar) and that the entry does not signal on every run::
+
+            if __sec_register__ is not None:
+                __sec_register__(sid, symbol, timeframe, calc_bars_count)
+
+        The runner sets ``__sec_register__`` only while it probes the requests
+        (``ScriptRunner._probe_calc_bars``), so a run pays one name test per
+        block and evaluates no argument; a security child never registers.
+
+        :param plans: the plans read off the untransformed module
+        """
+        blocks: dict[int, tuple[ast.FunctionDef | ast.AsyncFunctionDef, ast.stmt,
+                                list[ast.stmt]]] = {}
+        signalled: dict[int, set[str]] = {}
+        for sid, ctx in self._all_contexts.items():
+            plan = plans.get(id(self._sid_call[sid]))
+            if plan is None or sid not in self._static_sids or self._request_known(ctx):
+                continue
+            entry, stmt, exprs = plan
+            if id(entry) not in signalled:
+                signalled[id(entry)] = self._signalled_every_run(entry)
+            if sid in signalled[id(entry)]:
+                continue
+            call = self._func_call('__sec_register__', ast.Constant(value=sid), *(
+                ast_walk.clone(expr) if expr is not None else ast.Constant(value=None)
+                for expr in exprs))
+            blocks.setdefault(id(stmt), (entry, stmt, []))[2].append(ast.Expr(value=call))
+        for entry, stmt, body in blocks.values():
+            index = next((i for i, sub in enumerate(entry.body) if sub is stmt), None)
+            if index is None:
+                continue
+            entry.body.insert(index, anchor_all_at(ast.If(
+                test=ast.Compare(left=ast.Name(id='__sec_register__', ctx=ast.Load()),
+                                 ops=[ast.IsNot()], comparators=[ast.Constant(value=None)]),
+                body=body, orelse=[]), stmt))
+
+    def _signalled_every_run(self, func: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
+        """The sids a lowered function signals in its own statement list on every run.
+
+        :param func: the lowered function
+        :return: the sids of the ``__sec_signal__`` calls of its top-level chart
+            guard blocks ahead of any statement that can end it
+        """
+        sids: set[str] = set()
+        for stmt in func.body:
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            calls = self._guard_block_calls(stmt, '__sec_signal__')
+            if calls:
+                sids.update(sid for call in calls if (sid := self._call_sid(call)) is not None)
+            if self._can_exit(stmt):
+                break
+        return sids
+
+    def _mark_static(self, module: ast.Module) -> bool:
+        """Mark the contexts TradingView registers before the first bar, and in a
+        library the functions reaching each context.
+
+        A ``calc_bars_count`` widens the one series its feed shares with every
+        other call reading it, and a chart-feed one limits the whole script, so
+        before the first bar the runner has to know the request of every static
+        call (see :mod:`~pynecore.transformers.security_reach`), whether it runs
+        then, later or never (``ScriptRunner._probe_calc_bars``): those of the
+        module's entries are marked ``static``. A library's context also lists
+        the functions of the library that reach it, each with the path states it
+        reaches the context with (``roots``, see :meth:`_scan_reach`), which the
+        runner joins with what the script reaches.
+
+        Only a module whose calls the runner may have to know before the first
+        bar is marked: one with a counted non-LTF call (``has_calc_bars``), a
+        library, and a module calling a library, whose counted calls the module
+        cannot see.
+
+        :param module: the lowered module
+        :return: whether the module is marked
+        """
+        if not (any('has_calc_bars' in ctx for ctx in self._all_contexts.values())
+                or self._root_states or library_names(module)
+                or any(is_library_entry(func) for funcs in def_lists(module.body).values()
+                       for func in funcs if is_script_entry(func))):
             return False
-        if node.id == 'lib':
-            receiver = '.'.join(reversed(path))
-            names = lib_types()
-            entry = names.get(receiver)
-            return (f'{receiver}.{func.attr}' in names
-                    or entry is None or entry.get('kind') != 'value')
-        return node.id in imported
-
-    @staticmethod
-    def _callee_name(call: ast.Call) -> str | None:
-        """The name a call reaches a function of the script by, if any.
-
-        A plain call ``f(...)`` names ``f``. A Pine method call names its
-        method: ``method_call(f, receiver, ...)``, the form PyneComp emits for a
-        method of a scalar receiver, and ``receiver.f(...)``, a receiver call
-        written by hand, which reaches ``f`` only when it is a ``@method``
-        (see :meth:`_is_method_def`) and ``receiver`` is a value, not a
-        namespace (see :meth:`_is_namespace`). MEASURED on TradingView (CAPITALCOM:EURUSD
-        30, 2026-12-08): a chart-feed ``calc_bars_count`` call in a method called
-        as ``close.lim()`` limits the whole script like a plain call.
-
-        :param call: the call node
-        :return: the callee's name, or None for a call that names no function
-        """
-        func = call.func
-        if isinstance(func, ast.Name):
-            method = call.args[0] if call.args else None
-            if func.id == 'method_call' and isinstance(method, ast.Name):
-                return method.id
-            return func.id
-        if isinstance(func, ast.Attribute):
-            return func.attr
-        return None
-
-    @staticmethod
-    def _is_method_def(func: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
-        """Whether a function is declared a Pine method (``@method``)."""
-        for decorator in func.decorator_list:
-            target = decorator.func if isinstance(decorator, ast.Call) else decorator
-            if ((isinstance(target, ast.Name) and target.id == 'method')
-                    or (isinstance(target, ast.Attribute) and target.attr == 'method')):
-                return True
-        return False
+        for sid, ctx in self._all_contexts.items():
+            if sid in self._ltf_sec_ids:
+                continue
+            if sid in self._static_sids:
+                ctx['static'] = ast.Constant(value=True)
+            call_id = id(self._sid_call[sid])
+            roots = [(root, sorted(states[call_id]))
+                     for root, states in sorted(self._root_states.items()) if call_id in states]
+            if roots:
+                ctx['roots'] = ast.Dict(
+                    keys=[ast.Constant(value=root) for root, _ in roots],
+                    values=[ast.List(elts=[ast.Constant(value=state) for state in states],
+                                     ctx=ast.Load())
+                            for _, states in roots])
+        return True
 
     def _may_defer(self, module: ast.Module) -> bool:
         """Whether lowering ``module`` can defer a signal by reach.
@@ -2847,16 +3199,21 @@ class SecurityTransformer(ast_walk.NodeTransformer):
     def visit_Module(self, node: ast.Module) -> ast.Module:
         self._module_file = getattr(node, '_module_file_path', '<script>')
         if not has_security_call(node):
-            # Every rewrite of this pass starts at a security call: a module
-            # without one would only be walked to be handed back unchanged
+            # Every rewrite of this pass starts at a security call. A module
+            # without one only records the library functions its code reaches,
+            # which may hold calls of their own.
+            if library_names(node):
+                self._scan_reach(node)
+                if self._links:
+                    node.body.append(self._reach_assign())
             return node
         # Only a context deferred by reach can call for the re-run below, which
         # starts from the module as it is now: the copy is kept only when the
         # lowering is going to defer one.
         original = (ast_walk.clone(node) if not self._keep_top and self._may_defer(node)
                     else None)
-        self._global_calls = self._entry_security_calls(node, every_bar=True)
-        self._reachable_calls = self._entry_security_calls(node, every_bar=False)
+        self._scan_reach(node)
+        plans = self._plan_registrations(node)
         self._visit_nested_defs(node)
 
         if self._all_contexts:
@@ -2885,7 +3242,8 @@ class SecurityTransformer(ast_walk.NodeTransformer):
             # Groups are decided on the FINAL pass only: the re-run above
             # starts from the untransformed module and assigns its own.
             self._assign_groups(node, load_counts)
-            self._mark_reachable()
+            if self._mark_static(node):
+                self._emit_registrations(plans)
 
             # Add barmerge import if needed (SecurityTransformer runs AFTER ImportNormalizer,
             # so we must add it ourselves)
@@ -2915,6 +3273,8 @@ class SecurityTransformer(ast_walk.NodeTransformer):
                     ]
                 )
             ))
+        if self._links:
+            node.body.append(self._reach_assign())
 
         return node
 

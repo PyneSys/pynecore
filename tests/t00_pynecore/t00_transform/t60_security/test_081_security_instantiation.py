@@ -149,6 +149,36 @@ def main():
     log.info("Pine method instantiation OK")
 
 
+def __test_method_call_site_clones__(log):
+    """The method a Pine method call ``method_call(f, receiver)`` names is instantiated there.
+
+    A method called both directly and through a function dispatching it on a parameter
+    (TV probe p7, CAPITALCOM:EURUSD 30, 2026-12-09) had one context written twice a bar
+    and stopped the run (R0054). The dispatching function bears the method's request, so
+    it is instantiated per call site too, and so is the method per ``method_call``.
+    """
+    source = """
+def main():
+    @method
+    def get(x: float, n: int):
+        return lib.request.security(lib.syminfo.tickerid, lib.timeframe.period, lib.close)
+    def h(p):
+        return method_call(get, p, 0)
+    a = get(lib.close, 1)
+    b = h(lib.close)
+    c = h(values)
+"""
+    result = _transform(source)
+    assert result.count('def get') == 3
+    assert result.count('def h') == 2
+    assert 'a = get__pyne_inst' in result
+    assert 'b = h(lib.close)' in result
+    assert 'c = h__pyne_inst' in result
+    assert result.count('return method_call(get, p, 0)') == 1
+    assert result.count('return method_call(get__pyne_inst') == 1
+    log.info("method_call sites instantiated")
+
+
 def __test_other_decorator_bails__(log):
     """A function with any other decorator keeps the shared context.
 

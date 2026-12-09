@@ -1098,7 +1098,7 @@ impl<'a> DependencyAnalyzer<'a> {
                     }
                     return Taint::new();
                 }
-                "__sec_signal__" | "__sec_wait__" => return Taint::new(),
+                "__sec_signal__" | "__sec_wait__" | "__sec_register__" => return Taint::new(),
                 _ => {}
             }
         }

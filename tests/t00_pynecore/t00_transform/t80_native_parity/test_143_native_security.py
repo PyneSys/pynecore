@@ -232,9 +232,10 @@ def __test_native_security_step_matches_python__(name):
     assert keys and all(key.startswith('sec·') for key in keys)
     if name == 'calc_bars':
         # In sid order: a, b, e, f, g, h, lo, then main's inner(), deeper(), gated() and the
-        # module's shadowed inner(). The entry's own calls and the helpers it calls limit the
-        # whole script; e, f, gated(), the lower-timeframe call and the shadowed inner() do not
-        flagged = [any(isinstance(key, ast.Constant) and key.value == 'calc_bars_global'
+        # module's shadowed inner(). The entry's own calls and the helpers it calls are static;
+        # e, f and gated(), behind an input only, the lower-timeframe call and the shadowed
+        # inner() are not
+        flagged = [any(isinstance(key, ast.Constant) and key.value == 'static'
                        for key in ctx.keys)  # type: ignore[attr-defined]
                    for ctx in contexts.value.values]  # type: ignore[attr-defined]
         assert flagged == [True, True, False, False, True, True, False, True, True, False, False]
@@ -254,7 +255,28 @@ def __test_native_security_matches_python_over_the_security_tests__():
         assert native.describe(native_tree) == native.describe(python_tree), source
 
 
-@pytest.mark.parametrize('body,is_global', [
+def __test_native_security_marks_static_calls_like_python__():
+    """Every guard and binding shape of the static-marking test lowers natively to Python's tree"""
+    __test_helper_require_native()
+    module = ast.parse(__test_helper_transform_test(
+        'test_090_security_calc_bars_count.py').read_text())
+    test = next(node for node in module.body if isinstance(node, ast.FunctionDef)
+                and node.name == '__test_static_marks_the_calls_registered_before_the_first_bar__')
+    shapes = test.decorator_list[0].args[1].elts  # type: ignore[attr-defined]
+    bodies = [ast.literal_eval(shape.args[0]) for shape in shapes]
+    assert len(bodies) > 40
+    call = 'lib.request.security(lib.syminfo.tickerid, lib.timeframe.period, lib.close, ' \
+           'calc_bars_count=42)'
+    for body in bodies:
+        source = ('import mylib\n@lib.script.indicator("t")\n'
+                  'def main(on=lib.input.bool(True, "on")):\n' + body.replace('CALL', call))
+        python_tree, native_tree = __test_helper_step(source)
+        assert isinstance(native_tree, ast.Module), source
+        assert isinstance(python_tree, ast.Module), source
+        assert native.describe(native_tree) == native.describe(python_tree), source
+
+
+@pytest.mark.parametrize('body,is_static', [
     pytest.param('    @method\n    def f(v):\n        return CALL\n    x = method_call(f, lib.close)\n',
                  True, id='method_call_of_a_method'),
     pytest.param('    @method\n    def f(v):\n        return CALL\n    x = lib.close.f()\n', True,
@@ -262,14 +284,14 @@ def __test_native_security_matches_python_over_the_security_tests__():
     pytest.param('    def f(v):\n        return CALL\n    x = lib.close.f()\n', False,
                  id='receiver_call_of_a_plain_function'),
     pytest.param('    @method\n    def sma(v):\n        return CALL\n    y = lib.ta.sma(lib.close, 20)\n'
-                 '    x = 0.0\n    if lib.bar_index > 5:\n        x = method_call(sma, lib.close)\n',
+                 '    x = 0.0\n    if on:\n        x = method_call(sma, lib.close)\n',
                  False, id='lib_namespace_call_named_like_a_method'),
     pytest.param('    @method\n    def sma(v):\n        return CALL\n    y = mylib.sma(lib.close, 20)\n'
-                 '    x = 0.0\n    if lib.bar_index > 5:\n        x = method_call(sma, lib.close)\n',
+                 '    x = 0.0\n    if on:\n        x = method_call(sma, lib.close)\n',
                  False, id='library_call_named_like_a_method'),
     pytest.param('    @method\n    def profit(v):\n        return CALL\n'
                  '    y = lib.strategy.closedtrades.profit(0)\n    x = 0.0\n'
-                 '    if lib.bar_index > 5:\n        x = method_call(profit, lib.close)\n', False,
+                 '    if on:\n        x = method_call(profit, lib.close)\n', False,
                  id='lib_member_of_a_value_named_like_a_method'),
     pytest.param('    @method\n    def get(v, i):\n        return CALL\n'
                  '    values = lib.array.new_float(1)\n    x = method_call(get, values, 0)\n',
@@ -293,20 +315,21 @@ def __test_native_security_matches_python_over_the_security_tests__():
                  '    values = lib.array.new_float(1)\n    x = get(values, 0)\n',
                  True, id='builtin_named_method_called_directly'),
 ])
-def __test_native_security_follows_method_calls_like_python__(body, is_global):
+def __test_native_security_follows_method_calls_like_python__(body, is_static):
     """The native step marks a call in a method reached from the entry exactly as Python does"""
     __test_helper_require_native()
     call = 'lib.request.security(lib.syminfo.tickerid, "60", lib.close, calc_bars_count=42)'
-    source = ('import mylib\n@lib.script.indicator("t")\ndef main():\n'
-              + body.replace('CALL', call))
+    source = ('import mylib\n@lib.script.indicator("t")\n'
+              'def main(on=lib.input.bool(True, "on")):\n' + body.replace('CALL', call))
     python_tree, native_tree = __test_helper_step(source)
     assert isinstance(native_tree, ast.Module), 'the native step declined the module'
     assert isinstance(python_tree, ast.Module)
     assert native.describe(native_tree) == native.describe(python_tree)
-    contexts = native_tree.body[-1]
-    assert isinstance(contexts, ast.Assign)
+    contexts = next(node for node in native_tree.body if isinstance(node, ast.Assign)
+                    and isinstance(node.targets[0], ast.Name)
+                    and node.targets[0].id == '__security_contexts__')
     keys = [key.value for key in contexts.value.values[0].keys]  # type: ignore[attr-defined]
-    assert ('calc_bars_global' in keys) is is_global
+    assert ('static' in keys) is is_static
 
 
 def __test_native_security_rejects_strategy_state__():

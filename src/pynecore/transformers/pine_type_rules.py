@@ -1191,13 +1191,14 @@ BUILTIN_CALL_TYPES: Final[dict[str, object]] = {
     # run(__file__)``. ``run`` is the runner entry point and returns nothing a
     # script can read
     'run': VOID,
-    # ``SecurityTransformer``'s plumbing. The write, the signal and the wait
-    # are statements; the unzip transposes an intrabar buffer into arrays. The
+    # ``SecurityTransformer``'s plumbing. The write, the signal, the wait and
+    # the request registration are statements; the unzip transposes an intrabar buffer into arrays. The
     # READ is the one that carries a value, and it is typed from the write of
     # the same id (see ``_security_read``)
     '__sec_write__': VOID,
     '__sec_signal__': VOID,
     '__sec_wait__': VOID,
+    '__sec_register__': VOID,
     # ``DynamicDefaultTransformer``'s plumbing: the bool na factory a UDT
     # field's ``na(bool)`` default is bound to
     '__pyne_bool_na·__': BOOL,
@@ -1260,6 +1261,7 @@ BUILTIN_NAME_TYPES: Final[dict[str, str]] = {
     '__file__': STR,
     '__active_security__': OBJECT,
     '__same_context__': OBJECT,
+    '__sec_register__': OBJECT,
 }
 
 

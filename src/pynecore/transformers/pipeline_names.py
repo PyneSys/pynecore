@@ -30,8 +30,8 @@ PIPELINE_NAME = re.compile(
     r'|state|attach_layout|state_method|resolve_slot|bind_any|bind_loop|bind_slot|bind_pinned'
     r'|loop_state|slot_state|dyn_default'
     # The request.security protocol
-    r'|security_contexts|active_security|same_context'
-    r'|sec_read|sec_write|sec_wait|sec_signal|ltf_unzip'
+    r'|security_contexts|security_reach|active_security|same_context'
+    r'|sec_read|sec_write|sec_wait|sec_signal|sec_register|ltf_unzip'
     r')__')
 
 

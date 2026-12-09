@@ -5,11 +5,11 @@ Guarded calls on one feed share the widest window, run or not
 """
 import pytest
 
-from pynecore.lib import bar_index, close, na, plot, request, script, syminfo, timeframe
+from pynecore.lib import bar_index, close, input, na, plot, request, script, syminfo, timeframe
 
 
 @script.indicator(title="Call Calc Bars Count Guarded", shorttitle="CCBCG")
-def main():
+def main(on=input.bool(True, "on")):
     both_3: float = na(float)
     both_5: float = na(float)
     late_3: float = na(float)
@@ -41,7 +41,7 @@ def main():
         after_3 = request.security("EXCH:AFTER", "60", bar_index, calc_bars_count=3)
     if bar_index > 20:
         after_5 = request.security("EXCH:AFTER", "60", bar_index, calc_bars_count=5)
-    if close > 0:
+    if on:
         same_3 = request.security(syminfo.tickerid, timeframe.period, bar_index,
                                   calc_bars_count=3)
     plot(both_3, "both_3")
@@ -102,8 +102,9 @@ def __test_guarded_calls_share_the_widest_window__(runner, log):
     both hold all 3012 bars. TradingView registers the calls before any bar runs.
     Here the counts are 3 and 5 on five "60" feeds of 15 bars: each smaller-count call
     comes first and would keep only its own last 3 bars if its window were fixed before
-    the other call's request was known. The chart-feed call behind an ``if`` still does
-    not limit the script.
+    the other call's request was known. The chart-feed call behind an input ``if`` does
+    not limit the script: it is a dynamic call (TV probes k, L7, L17, L25), while one
+    behind a series ``if`` would (test_113_call_calc_bars_count_series_guard.py).
     """
     import os
     import tempfile

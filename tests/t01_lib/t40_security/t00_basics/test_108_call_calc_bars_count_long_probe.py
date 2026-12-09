@@ -28,7 +28,10 @@ def main(tf=input.timeframe("60", "tf"), fail_at=input.int(-1, "fail at")):
     same = request.security(syminfo.tickerid, timeframe.period, close, calc_bars_count=10)
     late: float = na(float)
     if bar_index > 20:
-        late = request.security("EXCH:SYM", tf, close, calc_bars_count=4)
+        late_tf = tf
+        if close > 0:
+            late_tf = late_tf + ""
+        late = request.security("EXCH:SYM", late_tf, close, calc_bars_count=4)
     plot(bar_index, "bi")
     plot(last_bar_index, "lbi")
     plot(count, "count")
@@ -108,11 +111,12 @@ def __test_helper_run(runner, monkeypatch, tmp_path, inputs=None):
 def __test_a_long_probe_leaks_nothing_into_the_run__(runner, log, monkeypatch, tmp_path):
     """Twenty-two muted probe bars leave no state, drawing, log line or order behind.
 
-    The chart-feed call limits the script to its last 10 bars; the call with an input
-    timeframe first runs on bar 21, so the probe goes on until then, muted as on its
-    first bar. The ``var`` counter, the windowed builtin, the label registry, the log and
-    the order book must all start on the first calculated bar, as after a probe of one
-    bar (``test_093_call_calc_bars_count``).
+    The chart-feed call limits the script to its last 10 bars; the call whose timeframe
+    is rebound under a nested ``if`` inside its own ``if`` first runs on bar 21, and only
+    running it tells its request, so the probe goes on until then, muted as on its first
+    bar. The ``var`` counter, the windowed builtin, the label registry, the log and the
+    order book must all start on the first calculated bar, as after a probe of one bar
+    (``test_093_call_calc_bars_count``).
     """
     bars, rows, trades, logged, probed = __test_helper_run(runner, monkeypatch, tmp_path)
 
@@ -141,7 +145,8 @@ def __test_a_later_probe_bar_that_raises_ends_the_probe__(runner, log, monkeypat
     The error is outside the window the chart-feed call limits the script to, so the run
     never reaches it, as on TradingView, which knows the count before any bar runs
     (``test_097_call_calc_bars_count_probe_error``). The probe stops at the error, before
-    the call with the input timeframe signals; what it recorded stands.
+    the call whose timeframe is rebound under a nested ``if`` signals; what it recorded
+    stands.
     """
     bars, rows, trades, logged, probed = __test_helper_run(
         runner, monkeypatch, tmp_path, inputs={"fail_at": 12})

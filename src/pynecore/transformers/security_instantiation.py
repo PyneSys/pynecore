@@ -26,7 +26,10 @@ Bail-outs — the affected function keeps the legacy shared-context behavior:
   except the Pine ``method`` marker, which returns the function itself,
 - functions whose name is referenced outside a direct-call position
   (aliases, callbacks, stores) or rebound in their scope region (parameters,
-  imports, class, ``except`` and ``match`` names),
+  imports, class, ``except`` and ``match`` names); the method of a Pine method
+  call, ``method_call(f, receiver, ...)``, is a direct call of ``f``, and a
+  clone keeps the name of its method for the dispatch
+  (:func:`~pynecore.core.pine_method.method`),
 - duplicate top-of-scope definitions of the same name (shadowing),
 - attribute-style call sites (methods, cross-module library calls) are not
   rewritten — a library function with security calls instantiated from
@@ -44,7 +47,7 @@ from . import ast_walk
 from .locations import anchor_all_at
 from .security_calls import has_security_call, is_security_call, is_security_lower_tf_call
 
-__all__ = ['SecurityInstantiationTransformer']
+__all__ = ['SecurityInstantiationTransformer', 'instance_origin']
 
 # The call graph is acyclic once recursive functions are excluded, so cloning
 # always terminates, but a call chain that calls its callee more than once at
@@ -77,6 +80,42 @@ class _FuncInfo:
         # The subtree in which this def's name is in scope (the whole module
         # for module-level defs, the enclosing function for nested defs).
         self.region = region
+
+
+def instance_origin(name: str) -> str:
+    """The name of the function a per-call-site clone was made of.
+
+    :param name: A function's name
+    :return: The original's name (see :meth:`SecurityInstantiationTransformer._unique_name`),
+        ``name`` itself for anything but a clone
+    """
+    head, separator, number = name.rstrip('_').rpartition('__pyne_inst')
+    return head if separator and number.isdigit() else name
+
+
+def _callee(call: ast.Call) -> ast.Name | None:
+    """The name a call calls a function of the module by.
+
+    ``f(...)`` calls ``f``, and so does the Pine method call
+    ``method_call(f, receiver, ...)``.
+
+    :param call: The call
+    :return: The name node, None for a call of anything else
+    """
+    func = call.func
+    if not isinstance(func, ast.Name):
+        return None
+    if func.id == 'method_call' and call.args and isinstance(call.args[0], ast.Name):
+        return call.args[0]
+    return func
+
+
+def _call_args(call: ast.Call) -> list[ast.expr]:
+    """The positional arguments a call (see :func:`_callee`) passes its callee."""
+    func = call.func
+    if isinstance(func, ast.Name) and func.id == 'method_call':
+        return call.args[1:]
+    return call.args
 
 
 def _ordered_walk(node: ast.AST):
@@ -115,6 +154,11 @@ class _RegionIndex:
                     # Pre-order: the call is seen before its func child
                     call_funcs.add(id(func))
                     self.call_sites.setdefault(func.id, []).append(n)
+                # A Pine method call also calls the method it names
+                method = _callee(n)
+                if method is not None and id(method) not in call_funcs:
+                    call_funcs.add(id(method))
+                    self.call_sites.setdefault(method.id, []).append(n)
             elif isinstance(n, ast.Name):
                 if id(n) not in call_funcs:
                     self.non_call_refs.add(n.id)
@@ -235,9 +279,9 @@ class SecurityInstantiationTransformer:
             callees = edges.setdefault(info.node.name, set())
             for n in ast_walk.walk(info.node):
                 if isinstance(n, ast.Call):
-                    func = n.func
-                    if isinstance(func, ast.Name) and func.id in by_name:
-                        callees.add(func.id)
+                    called = _callee(n)
+                    if called is not None and called.id in by_name:
+                        callees.add(called.id)
 
         # Cycle detection over the bearing subgraph — any bearer on a cycle
         # (recursion, mutual recursion) is excluded, or cloning would never
@@ -379,9 +423,9 @@ class SecurityInstantiationTransformer:
                     continue
                 if cls._is_security_call(n):
                     count += 1
-                func = n.func
-                if isinstance(func, ast.Name):
-                    names.append(func.id)
+                target = _callee(n)
+                if target is not None:
+                    names.append(target.id)
             own[id(info.node)] = count
             callees[id(info.node)] = names
 
@@ -455,8 +499,8 @@ class SecurityInstantiationTransformer:
         for info in infos:
             by_name.setdefault(info.node.name, []).append(info)
             for n in ast_walk.walk(info.node):
-                if isinstance(n, ast.Call) and isinstance(n.func, ast.Name):
-                    called.add(n.func.id)
+                if isinstance(n, ast.Call) and (target := _callee(n)) is not None:
+                    called.add(target.id)
 
         for name, defs in by_name.items():
             if len(defs) != 1 or name not in called:
@@ -502,9 +546,9 @@ class SecurityInstantiationTransformer:
             clone = ast_walk.clone(info.node)
             clone.name = self._unique_name(name, existing)
             info.owner_body.insert(index + k - 1, clone)
-            site_func = site.func
-            assert isinstance(site_func, ast.Name)
-            site_func.id = clone.name
+            target = _callee(site)
+            assert target is not None
+            target.id = clone.name
         return True
 
     # --- call-site specialization ---
@@ -542,7 +586,8 @@ class SecurityInstantiationTransformer:
             return
         if fn_args.posonlyargs:
             return
-        if any(isinstance(a, ast.Starred) for a in site.args):
+        site_args = _call_args(site)
+        if any(isinstance(a, ast.Starred) for a in site_args):
             return
         if any(kw.arg is None for kw in site.keywords):
             return
@@ -550,9 +595,9 @@ class SecurityInstantiationTransformer:
         positional = [a.arg for a in fn_args.args]
         by_name = positional + [a.arg for a in fn_args.kwonlyargs]
         bound: dict[str, ast.expr] = {}
-        if len(site.args) > len(positional):
+        if len(site_args) > len(positional):
             return
-        for idx, value in enumerate(site.args):
+        for idx, value in enumerate(site_args):
             bound[positional[idx]] = value
         for kw in site.keywords:
             if kw.arg not in by_name:

@@ -1111,7 +1111,7 @@ class _DependencyAnalyzer:
                         target |= new
                         self._changed = True
                 return set()
-            if func.id in ('__sec_signal__', '__sec_wait__'):
+            if func.id in ('__sec_signal__', '__sec_wait__', '__sec_register__'):
                 return set()
 
         taint = self._expr_taint(func) if not isinstance(func, ast.Name) else set()

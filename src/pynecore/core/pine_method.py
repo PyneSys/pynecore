@@ -43,12 +43,31 @@ from .pine_export import Exported, in_module_bool_mode, unset_proxy_error
 _PINE_SCALAR_TYPES: frozenset[type] = frozenset({str, int, float, bool})
 
 
+def _instance_origin(name: str) -> str:
+    """The name of the function a per-call-site clone was made of.
+
+    The security instantiation names the clones of ``f`` ``f__pyne_inst<N>``,
+    with ``_`` appended until the name is free
+    (``SecurityInstantiationTransformer._unique_name``).
+
+    :param name: A function's name
+    :return: The original's name, ``name`` itself for anything but a clone
+    """
+    head, separator, number = name.rstrip('_').rpartition('__pyne_inst')
+    return head if separator and number.isdigit() else name
+
+
 def method(func: Callable) -> Callable:
     """
     Decorator to mark a function as a Pine method.
     This is used to indicate that the function should be treated as a method in Pine Script.
+
+    It also records the method's Pine name (``__pine_name__``), the name
+    ``method_call`` looks a builtin method of the receiver up by: a per-call-site
+    clone of the method (``get__pyne_inst3``) is still the method ``get``.
     """
     setattr(func, '__pine_method__', True)
+    setattr(func, '__pine_name__', _instance_origin(func.__name__))
     return func
 
 
@@ -328,7 +347,7 @@ def _dispatcher(cache: dict[str, tuple[Any, list | None, Callable]],
             # It may not detected well the type and there may be a user with the same method
             # name. So we 1st trt if it is a built-in object and has that method, because it
             # has priority
-            _method = _get_builtin_method(method.__name__, var)
+            _method = _get_builtin_method(getattr(method, '__pine_name__', method.__name__), var)
             if _method:
                 if __pyne_captures__ is None:
                     captures: tuple[str, ...] | None = getattr(method, '__pyne_closure__', None)

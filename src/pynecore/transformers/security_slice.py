@@ -93,7 +93,7 @@ _WRITE_SKIPPING_NODES: tuple[type[ast.AST], ...] = (*_EXIT_NODES, ast.Raise)
 #: The protocol calls the security split injects. None of them touches a name
 #: of the script, so they carry no data dependency of their own.
 _PROTOCOL_CALLS = frozenset({
-    '__sec_read__', '__sec_write__', '__sec_signal__', '__sec_wait__',
+    '__sec_read__', '__sec_write__', '__sec_signal__', '__sec_wait__', '__sec_register__',
     '__ltf_unzip__',
 })
 
