@@ -122,6 +122,7 @@ with PyneComp, run by PyneCore, and every comparable output is compared with Tra
 | `barmerge.gaps_on`      | full         | Returns `na` between periods                                                                                                                                                                    |
 | `lookahead_off`         | full         | Confirmed previous period (default)                                                                                                                                                             |
 | `ignore_invalid_symbol` | full         | Returns `na` for missing symbols                                                                                                                                                                |
+| `calc_bars_count`       | full         | Limits the script and widens shared feeds as on TradingView; one unmeasured case differs — see [Known Differences](../lib/request-security.md#known-differences-from-tradingview)               |
 | `lookahead_on`          | no-lookahead | Steps into the containing period, so the `close[1]` idiom matches TV; a bare `close` reads the period as built so far instead of its final value — see [No lookahead, ever](#no-lookahead-ever) |
 | `currency` parameter    | full         | Auto-converts via `CurrencyRateProvider`                                                                                                                                                        |
 

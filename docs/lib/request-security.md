@@ -527,5 +527,17 @@ Markets with an **intraday recess** (e.g. a lunch break) keep a single grid anch
 primary session open; the bar whose window spans the recess simply holds the data of the first
 trade after it, as on TradingView for the common case.
 
+**A `calc_bars_count` call that never runs, with a request known only at run time.** TradingView
+registers the request of a static call (one the script reaches unguarded or behind a series
+condition) before the first bar, even when the call never runs. PyneCore reads that request from
+the source ahead of the run, which works when the symbol, timeframe and count come from inputs,
+constants and simple built-in values (see `calc_bars_count` in the
+[request reference](../reference/lib/request.md)). When one of them reads a value rebound under a
+nested condition or in a loop inside the call's branch, a price or other series value, or the
+result of a script function, the request is known only once the call runs. If such a call never
+runs, its request neither limits the script to its last bars nor widens its feed, so the script
+calculates more bars than on TradingView. TradingView's result for this shape is not measured.
+Live and broker runs are not affected: they never cut the feed windows.
+
 > For technical implementation details (AST transformation, shared memory layout, process lifecycle),
 > see the [request.security() Internals](../advanced/request-security-internals.md) page.
