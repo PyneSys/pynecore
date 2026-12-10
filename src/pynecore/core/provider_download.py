@@ -187,9 +187,12 @@ def _missing_slots(real_ts: list[int], start_ts: int, end_ts: int,
     have no real bar.
 
     The expected grid is inferred from the real bars themselves — anchored on
-    the newest real bar and stepped back by ``tf_seconds`` — so the reported
-    slots share the feed's phase and only genuinely-absent slots surface. With
-    no real bars the grid phase is unknown and an empty list is returned.
+    the newest real bar and stepped by ``tf_seconds`` — so the reported slots
+    share the feed's phase and only genuinely-absent slots surface. After the
+    newest real bar only the slots that fully elapsed before ``end_ts`` count:
+    the slot still open at ``end_ts`` may be a forming bar the venue does not
+    serve yet. With no real bars the grid phase is unknown and an empty list is
+    returned.
 
     :param real_ts: Real (non-gap-fill) bar timestamps; need not be sorted.
     :param start_ts: Inclusive window start (epoch seconds).
@@ -209,6 +212,12 @@ def _missing_slots(real_ts: list[int], start_ts: int, end_ts: int,
             missing.append(slot)
         slot -= tf_seconds
     missing.reverse()
+    # Walk forward to the last slot that closed before ``end_ts``.
+    slot = anchor + tf_seconds
+    while slot + tf_seconds <= end_ts:
+        if slot >= start_ts:
+            missing.append(slot)
+        slot += tf_seconds
     return missing
 
 
@@ -270,6 +279,15 @@ def _merge_intervals(slots: list[int], tf_seconds: int) -> list[tuple[int, int]]
     return intervals
 
 
+_MAX_LISTED_INTERVALS = 5
+"""How many missing intervals a coverage warning lists per class before it
+summarizes the rest as ``... and K more``. One interval renders as 37
+characters, so five keep each line under 300 characters and a whole warning
+with both lists capped under 800, while still showing the pattern (a weekly
+closure, one isolated hole); the slot count before the list always states the
+full extent."""
+
+
 def _format_missing_report(bar_count: int, real_bars: int, oldest_ts: int | None,
                            in_session: list[int], closed: list[int],
                            tf_seconds: int, horizon_reached: bool) -> str:
@@ -277,23 +295,33 @@ def _format_missing_report(bar_count: int, real_bars: int, oldest_ts: int | None
 
     Distinguishes a venue history-horizon limit (extending ``from`` yields no
     older bars) from in-session holes (incomplete pagination / omitted ticks),
-    and lists the exact missing intervals for each class instead of a vague
-    sparse-coverage count.
+    and names the missing intervals of each class instead of a vague
+    sparse-coverage count: the first :data:`_MAX_LISTED_INTERVALS` of them,
+    oldest first, then how many more there are.
     """
     def fmt(ts: int) -> str:
         return datetime.fromtimestamp(ts, UTC).strftime('%Y-%m-%d %H:%M')
 
     def fmt_intervals(slots: list[int]) -> str:
-        parts = [f"{fmt(a)}..{fmt(b)}Z" for a, b in _merge_intervals(slots, tf_seconds)]
+        intervals = _merge_intervals(slots, tf_seconds)
+        parts = [f"{fmt(a)}..{fmt(b)}Z" for a, b in intervals[:_MAX_LISTED_INTERVALS]]
+        rest = len(intervals) - _MAX_LISTED_INTERVALS
+        if rest > 0:
+            parts.append(f"... and {rest} more interval(s)")
         return ', '.join(parts)
 
     lines = [f"Warning: requested {bar_count} bars, got {real_bars} real bars."]
     if horizon_reached and oldest_ts is not None:
-        lines.append(
-            f"  Venue history horizon reached: oldest bar the feed serves is "
-            f"{fmt(oldest_ts)}Z. The remaining {bar_count - real_bars} bar(s) "
-            f"predate the venue's available history (not a pagination gap)."
-        )
+        horizon_line = (f"  Venue history horizon reached: oldest bar the feed serves is "
+                        f"{fmt(oldest_ts)}Z.")
+        # The in-session holes after the oldest bar are listed below, so only
+        # the rest of the deficit is attributed to the horizon.
+        deficit = bar_count - real_bars
+        predating = deficit - len(in_session)
+        if predating > 0:
+            horizon_line += (f" {predating} of the {deficit} missing bar(s) predate the "
+                             f"venue's available history (not a pagination gap).")
+        lines.append(horizon_line)
     if in_session:
         lines.append(
             f"  {len(in_session)} in-session slot(s) missing (incomplete "
@@ -307,6 +335,41 @@ def _format_missing_report(bar_count: int, real_bars: int, oldest_ts: int | None
     if not horizon_reached and not in_session and not closed:
         lines.append("  Cause could not be localized from the downloaded range.")
     return '\n'.join(lines)
+
+
+def _coverage_report(bar_count: int, real_ts: list[int], window_from_ts: int,
+                     window_to_ts: int, syminfo: 'SymInfo', tf_seconds: int,
+                     horizon_reached: bool) -> str:
+    """Localize a bar-count shortfall and build its warning message.
+
+    The missing slots are looked for from the window start, except when the
+    venue history horizon is reached: then the walk starts at the oldest real
+    bar, because the slots before it never existed at the venue. The horizon
+    line of the message accounts for them, so they are neither in-session
+    holes nor closed-session gaps.
+
+    The session calendar resolves one second (``is_in_session``), so the
+    millisecond bar timestamps are stepped down here, the single place where
+    the two units meet.
+
+    :param bar_count: The requested number of bars.
+    :param real_ts: Real bar timestamps in the window, Unix milliseconds.
+    :param window_from_ts: Inclusive window start, Unix milliseconds.
+    :param window_to_ts: Exclusive window end, Unix milliseconds.
+    :param syminfo: Symbol calendar (``opening_hours``, ``timezone``).
+    :param tf_seconds: Timeframe length in seconds.
+    :param horizon_reached: An earlier ``from`` surfaced no older bar.
+    :return: The warning message.
+    """
+    grid_ts = [ts // 1000 for ts in real_ts]
+    oldest_ts = min(grid_ts) if grid_ts else None
+    start_ts = window_from_ts // 1000
+    if horizon_reached and oldest_ts is not None:
+        start_ts = max(start_ts, oldest_ts)
+    missing = _missing_slots(grid_ts, start_ts, window_to_ts // 1000, tf_seconds)
+    in_session, closed = _classify_missing_slots(missing, syminfo, tf_seconds)
+    return _format_missing_report(bar_count, len(real_ts), oldest_ts, in_session, closed,
+                                  tf_seconds, horizon_reached)
 
 
 @contextmanager
@@ -725,23 +788,10 @@ def download_provider_history(provider_str: str, time_from_str: str | None, *,
                 )
 
                 if horizon_reached or attempt == max_retries:
-                    # The coverage report walks the session calendar, whose
-                    # resolution is one second (``is_in_session``), so the
-                    # millisecond bar timestamps are stepped down here — the
-                    # single place where the two units meet.
-                    grid_ts = [ts // 1000 for ts in real_ts]
-                    missing_slots = _missing_slots(
-                        grid_ts, window_from_ts // 1000, window_to_ts // 1000,
-                        int(tf_seconds),
-                    )
-                    in_session, closed = _classify_missing_slots(
-                        missing_slots, syminfo, int(tf_seconds),
-                    )
                     report.warning(
-                        _format_missing_report(
-                            bar_count, real_bars,
-                            None if oldest_ts is None else oldest_ts // 1000,
-                            in_session, closed, int(tf_seconds), horizon_reached,
+                        _coverage_report(
+                            bar_count, real_ts, window_from_ts, window_to_ts,
+                            syminfo, int(tf_seconds), horizon_reached,
                         )
                     )
                     break

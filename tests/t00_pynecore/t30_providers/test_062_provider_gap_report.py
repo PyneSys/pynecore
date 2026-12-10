@@ -3,15 +3,17 @@ Tests for ``pyne run`` provider-mode bar-count coverage reporting.
 
 When a ``-N bars`` download cannot reach the requested count, the retry loop
 must localize the shortfall precisely: distinguish a venue history-horizon
-limit from in-session holes (incomplete pagination / omitted ticks) and list
-the exact missing intervals, instead of a vague sparse-coverage count.
+limit from in-session holes (incomplete pagination / omitted ticks) and name
+the missing intervals, instead of a vague sparse-coverage count.
 """
 from datetime import date, datetime, time, UTC
 from types import SimpleNamespace
 
 from pynecore.core.provider_download import (
+    _MAX_LISTED_INTERVALS,
     _missing_slots,
     _classify_missing_slots,
+    _coverage_report,
     _merge_intervals,
     _format_missing_report,
 )
@@ -31,6 +33,16 @@ def __test_missing_slots_finds_interior_hole__():
     real = [anchor - 4 * TF, anchor - 3 * TF, anchor - 1 * TF, anchor]
     missing = _missing_slots(real, anchor - 4 * TF, anchor + TF, TF)
     assert missing == [anchor - 2 * TF]
+
+
+def __test_missing_slots_finds_trailing_closed_slots__():
+    """Slots that closed after the newest real bar are missing; the still-open one is not."""
+    newest = _ts(2025, 1, 6, 10, 4)
+    real = [newest - 2 * TF, newest - TF, newest]
+    # The window ends 30 s into the 10:07 slot: 10:05 and 10:06 closed without a bar.
+    end = newest + 3 * TF + 30
+    missing = _missing_slots(real, newest - 2 * TF, end, TF)
+    assert missing == [newest + TF, newest + 2 * TF]
 
 
 def __test_missing_slots_empty_without_real_bars__():
@@ -130,3 +142,71 @@ def __test_classify_honours_session_corrections__():
     in_session, closed = _classify_missing_slots([morning, afternoon], syminfo, TF)
     assert in_session == [morning]
     assert closed == [afternoon]
+
+
+def __test_coverage_report_horizon_skips_slots_before_oldest_bar__():
+    """At the history horizon, slots older than the oldest real bar are not reported."""
+    hour = 3600
+    syminfo = SimpleNamespace(opening_hours=[], timezone="UTC", session_corrections={})
+    window_from = _ts(2025, 1, 6, 0, 0)
+    oldest = _ts(2025, 1, 7, 0, 0)
+    hole = _ts(2025, 1, 7, 12, 0)
+    real_ms = [ts * 1000 for ts in range(oldest, oldest + 24 * hour, hour) if ts != hole]
+
+    def report(horizon_reached: bool) -> str:
+        return _coverage_report(
+            bar_count=48, real_ts=real_ms, window_from_ts=window_from * 1000,
+            window_to_ts=(oldest + 24 * hour) * 1000, syminfo=syminfo,
+            tf_seconds=hour, horizon_reached=horizon_reached,
+        )
+
+    at_horizon = report(True)
+    assert "horizon reached" in at_horizon and "2025-01-07 00:00Z" in at_horizon
+    assert "1 in-session slot(s) missing" in at_horizon
+    assert "2025-01-07 12:00..2025-01-07 13:00Z" in at_horizon
+    # The interior hole is not attributed to the horizon as well.
+    assert "24 of the 25 missing bar(s) predate" in at_horizon
+    assert "2025-01-06" not in at_horizon
+
+    # Without the horizon the slots before the oldest bar stay unexplained holes.
+    retries_exhausted = report(False)
+    assert "horizon" not in retries_exhausted.lower()
+    assert "25 in-session slot(s) missing" in retries_exhausted
+    assert "2025-01-06 00:00..2025-01-07 00:00Z" in retries_exhausted
+
+
+def __test_format_caps_listed_intervals__():
+    """Each interval list stops after the cap and counts the intervals it leaves out."""
+    base = _ts(2025, 1, 6, 10, 0)
+    # Every other slot missing: each missing slot is an interval of its own.
+    exact = [base + 2 * i * TF for i in range(_MAX_LISTED_INTERVALS)]
+    msg = _format_missing_report(
+        bar_count=100, real_bars=90, oldest_ts=base,
+        in_session=exact, closed=[], tf_seconds=TF, horizon_reached=False,
+    )
+    assert "more interval" not in msg
+    assert msg.count("..") == _MAX_LISTED_INTERVALS
+
+    extra = 7
+    over = [base + 2 * i * TF for i in range(_MAX_LISTED_INTERVALS + extra)]
+    msg = _format_missing_report(
+        bar_count=100, real_bars=90, oldest_ts=base,
+        in_session=[], closed=over, tf_seconds=TF, horizon_reached=False,
+    )
+    assert f"{len(over)} slot(s) fall in known-closed sessions" in msg
+    assert f"... and {extra} more interval(s)" in msg
+    assert "2025-01-06 10:00..2025-01-06 10:01Z" in msg
+    assert "2025-01-06 10:08..2025-01-06 10:09Z" in msg
+    assert "2025-01-06 10:10" not in msg  # the sixth interval is summarized, not listed
+
+
+def __test_format_stays_short_for_a_long_request__():
+    """A 20000-slot shortfall in 10000 separate holes still yields a short warning."""
+    base = _ts(2025, 1, 6, 0, 0)
+    slots = [base + 2 * i * TF for i in range(10000)]
+    msg = _format_missing_report(
+        bar_count=20000, real_bars=10000, oldest_ts=base,
+        in_session=slots, closed=slots, tf_seconds=TF, horizon_reached=False,
+    )
+    assert "... and 9995 more interval(s)" in msg
+    assert len(msg) < 800
