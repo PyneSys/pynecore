@@ -4131,11 +4131,16 @@ class SimPosition(PositionBase):
         # see ``_activate_trails_on_fill`` -- so it reaches this gate already
         # triggered. On every later bar a close past the level implies the high
         # already pierced it, so process_orders has already armed the carried order
-        # and this gate never fires there.
+        # and this gate never fires there. A close exactly ON the level has reached
+        # it, as a path tick on the level arms the walk. MEASURED on
+        # CAPITALCOM:EURUSD 30m with ``trail_price=close`` issued from the
+        # entry-fill bar: 1211/1211 long and 1211/1211 short trades match with
+        # this inclusive gate, a strict one missed 639 and 604 (TradingView fills
+        # at the next bar's open when that open is already past the level).
         if order.sign < 0:
             # Long position: trailing sell-stop riding under the high-water mark.
             if not order.trail_triggered:
-                if close <= trail_price:
+                if close < trail_price:
                     return
                 order.trail_triggered = True
                 order.trail_stop = round_to_mintick(trail_price - offset_price)
@@ -4145,7 +4150,7 @@ class SimPosition(PositionBase):
         elif order.sign > 0:
             # Short position: trailing buy-stop riding above the low-water mark.
             if not order.trail_triggered:
-                if close >= trail_price:
+                if close > trail_price:
                     return
                 order.trail_triggered = True
                 order.trail_stop = round_to_mintick(trail_price + offset_price)
@@ -8584,9 +8589,13 @@ def _exit_leg(position: PositionBase, exit_id: str, from_entry: str,
     # half the fills one tick further. ``trail_points`` stays fractional:
     # the activation price resolves with directional tick-rounding
     # (bracket trail probe 91, ``trail_points=atr``, matches TV that way).
+    # A negative offset trails like an offset of 0. MEASURED on CAPITALCOM:EURUSD
+    # 30m (623 long and 616 short trades, ``trail_price=`` and ``trail_points=``
+    # forms): ``trail_offset=-5`` produces the trade list of ``trail_offset=0``
+    # trade for trade -- the stop never sits beyond the water mark.
     _trail_offset = trail_offset if trail_offset == trail_offset else None  # is_na_arg
     if _trail_offset is not None:
-        _trail_offset = float(int(_trail_offset))
+        _trail_offset = max(float(int(_trail_offset)), 0.0)
     _trail_price = trail_price if trail_price == trail_price else None  # is_na_arg
 
     # A missing ``trail_offset`` does NOT disable the trailing leg. TradingView's
@@ -8602,8 +8611,15 @@ def _exit_leg(position: PositionBase, exit_id: str, from_entry: str,
     _stop = stop if stop == stop else None  # is_na_arg
     if _stop is not None:
         _stop = _price_round(_stop, -direction)
+    # The activation level is a level the price must REACH, like the limit: it
+    # rounds away from the position (up for a long's exit, down for a short's),
+    # the same way a ``trail_points`` level resolves. MEASURED on
+    # CAPITALCOM:EURUSD 30m, ``trail_price=avg*(1+-0.0007)``, offset 0: TV's
+    # activation fills land on the rounded-away tick on 623/623 long and
+    # 615/616 short trades (the last one sits on a bar TV served differently in
+    # two fetches); rounding toward the position missed 507 and 510.
     if _trail_price is not None:
-        _trail_price = _price_round(_trail_price, -direction)
+        _trail_price = _price_round(_trail_price, direction)
 
     # A na string is the empty string: either one leaves the text unset
     _comment = comment or None
