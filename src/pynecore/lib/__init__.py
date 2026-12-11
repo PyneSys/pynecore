@@ -2199,12 +2199,13 @@ _dg_day_starts: dict[int, dict[int, int]] = {}  # year -> {ordinal: bar-open ms}
 _dg_ord_by_day: dict[date, int] = {}  # date -> ordinal (current + previous year)
 _dg_week_first: dict[tuple[int, int], int] = {}  # (monday-year, week ordinal) -> ms
 _dg_month_first: dict[tuple[int, int], int] = {}  # (year, month) -> first bar ms
+_dg_origin_ms: int = 0  # open of the first bar the tracker saw (ms)
 
 
 def _dg_reset() -> None:
     """Reset the scheduled-grid tracker (new run / new script)."""
     global _dg_next_roll, _dg_mode, _dg_eff, _dg_template, _dg_day, \
-        _dg_counter, _dg_last_ts
+        _dg_counter, _dg_last_ts, _dg_origin_ms
     _dg_next_roll = 0.0
     _dg_mode = ''
     _dg_eff = 0
@@ -2212,6 +2213,7 @@ def _dg_reset() -> None:
     _dg_day = None
     _dg_counter = None
     _dg_last_ts = 0.0
+    _dg_origin_ms = 0
     _dg_day_starts.clear()
     _dg_ord_by_day.clear()
     _dg_week_first.clear()
@@ -2232,7 +2234,7 @@ def _dg_on_roll(ts: float) -> None:
     :param ts: Current bar open in epoch seconds
     """
     global _dg_next_roll, _dg_mode, _dg_eff, _dg_tz, _dg_overnight, \
-        _dg_template, _dg_day, _dg_counter
+        _dg_template, _dg_day, _dg_counter, _dg_origin_ms
 
     opening_hours = syminfo._opening_hours
     if opening_hours is not _dg_template:
@@ -2261,6 +2263,7 @@ def _dg_on_roll(ts: float) -> None:
         _dg_counter = _ObservedDayCounter(
             _dg_tz, opening_hours, fold=chart_mod in ('', 'S'))
         _dg_day = None
+        _dg_origin_ms = int(ts * 1000)
         _dg_day_starts.clear()
         _dg_ord_by_day.clear()
         _dg_week_first.clear()
@@ -2505,6 +2508,45 @@ def _dwm_bar_time(resampler: Resampler, modifier: str, multiplier: int,
     return resampler.get_bar_time(
         eff_ms, _dg_tz, syminfo._session_starts,
         syminfo._opening_hours, 'weekday')
+
+
+def _observed_period_open(bar_time: int, modifier: str, current_time_ms: int) -> int:
+    """
+    Single weekly or monthly bar open, moved past days the chart has no data for.
+
+    The scheduled grid opens a week (month) at its first scheduled trading day. An
+    'observed' (exchange-listed) symbol opens it at the first day that actually traded,
+    so a week whose Monday is a holiday opens on Tuesday. The holiday is read from the
+    data, not from a calendar: the chart has no bar on it, and the tracker records the
+    period's first bar (:func:`_dg_on_roll`). MEASURED (TradingView, 2026-12-10): on
+    AMEX:SPY 5m and NASDAQ:AAPL 60m (2015-2026) ``time("W")`` and ``time("M")`` equal the
+    open of the trading day of the period's first chart bar on every bar (MLK week 2026:
+    Tuesday 01-20; January 2026: Friday 01-02), while CAPITALCOM:AAPL (weekday grid)
+    keeps the scheduled Monday and the 1st on days without a bar.
+
+    The scheduled open stays when the tracker is inactive, has no record of the period,
+    or started inside it (the run's first, partial period).
+
+    :param bar_time: Scheduled bar open of the period, in milliseconds
+    :param modifier: 'W' or 'M'
+    :param current_time_ms: Chart bar open the period is resolved for, in milliseconds
+    :return: Bar opening time in milliseconds
+    """
+    if (_dg_mode != 'observed' or _dg_next_roll == _math.inf
+            or not _dg_origin_ms or _dg_origin_ms >= bar_time):
+        return bar_time
+    if current_time_ms == _time and _dg_day is not None:
+        td = _dg_day
+    else:
+        td = _trading_day((current_time_ms + _chart_span_off_ms()) // 1000,
+                          _dg_tz, _dg_overnight)
+    if modifier == 'W':
+        first_ms = _dg_week_first.get(_observed_week_key(td))
+    else:
+        first_ms = _dg_month_first.get((td.year, td.month))
+    if first_ms is None or first_ms <= bar_time:
+        return bar_time
+    return _d_bar_time(first_ms)
 
 
 # Single-day ("D"/"1D") bar open cache: TradingView daily bars open at the
@@ -2875,6 +2917,8 @@ def _requested_bar_time(resampler: Resampler, modifier: str, multiplier: int,
             # Saturday 01-31 17:00).
             bar_time = resampler.get_bar_time(
                 current_time_ms, *_session_grid_args(modifier in ('', 'S')))
+            if modifier in ('W', 'M'):
+                bar_time = _observed_period_open(bar_time, modifier, current_time_ms)
         if steps == 0:
             return bar_time
         if steps < 0:
@@ -2948,7 +2992,9 @@ def time(timeframe: str | None = None, session: str | int | None = None,
                      An empty string or ``na`` selects the chart's timeframe; an intraday
                      timeframe on a daily, weekly or monthly chart resolves as "D".
                      Weekly and monthly bars open at the session open of their first
-                     trading day. If None, returns current bar time.
+                     trading day: on an exchange-listed symbol the first day the chart
+                     has data for (a week whose Monday is a holiday opens on Tuesday),
+                     elsewhere the first scheduled day. If None, returns current bar time.
     :param session: Session specification string (e.g., "0930-1600", "0000-0000:23456").
                    Format: "HHMM-HHMM" or "HHMM-HHMM:days" where days are 1234567 (1=Sun, 7=Sat);
                    hours past 24 run into the next day ("0930-2500" ends at 01:00). An
