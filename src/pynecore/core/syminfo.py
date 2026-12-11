@@ -1,7 +1,8 @@
 from typing import Literal, NamedTuple, Self
 from pathlib import Path
 from dataclasses import dataclass, field
-from datetime import time, date, datetime
+from datetime import time, date, datetime, timedelta
+from bisect import bisect_right
 from decimal import Decimal
 from math import gcd
 
@@ -109,6 +110,94 @@ class SessionAnchors(list):
         super().__init__(iterable)
         #: The session opens of a grid aligned before them, else ``None``
         self.opens = opens
+
+
+_ONE_DAY = timedelta(days=1)
+
+
+def _rolls(iv: SymInfoInterval) -> bool:
+    """:func:`~pynecore.core.resampler.rolls_trading_day` of an interval: it crosses
+    midnight from an open that is not midnight itself (the resampler imports this module)."""
+    return iv.end <= iv.start and not (
+        iv.start.hour == 0 and iv.start.minute == 0 and iv.start.second == 0)
+
+
+class ScheduleCorrections(dict):
+    """
+    The :attr:`SymInfo.session_corrections` of a symbol with an effective-dated session
+    history (:attr:`SymInfo.session_schedules`).
+
+    The flat ``opening_hours`` mirror the NEWEST variant, so every date of an older era
+    trades on hours that differ from the weekly template -- exactly what a correction is.
+    The explicit single-day entries are the dict's own items; :meth:`get` answers every
+    other date of an older era with that era's hours, so each consumer that resolves a
+    date as ``corrections.get(day, opening_hours)`` measures the date against the
+    schedule in effect on it (NSE:NIFTY1! closed at 15:30 until 2026-08-03, at 15:40
+    until 2026-12-07 and at 15:45 since: a daily bar of 2025 closes at 15:30).
+
+    A session belongs to the variant of its TRADING day: one that crosses midnight from
+    an evening open (the rule of :func:`~pynecore.core.resampler.rolls_trading_day`)
+    takes the variant of the following date, like ``_dated_session_bar_closes`` does.
+    Iteration, ``len`` and saving see the explicit entries only.
+    """
+    __slots__ = ('_schedules', '_froms', '_hours', '_derived')
+
+    def __init__(self, explicit: 'dict[date, tuple[SymInfoInterval, ...]]',
+                 schedules: 'list[SymInfoScheduleVariant]'):
+        super().__init__(explicit)
+        self._schedules = schedules
+        self._froms = [v.effective_from for v in schedules]
+        self._hours = [tuple(v.opening_hours) for v in schedules]
+        #: Per-date hours derived from the history, computed on first use
+        self._derived: dict[date, 'tuple[SymInfoInterval, ...] | None'] = {}
+
+    def _era(self, day: date) -> int:
+        """Index of the variant in effect on trading day ``day`` (the oldest before it)."""
+        return max(0, bisect_right(self._froms, day) - 1)
+
+    def get(self, day: date, default=None):
+        """
+        The hours ``day`` trades on when they differ from the weekly template.
+
+        :param day: Exchange-local date a session opens on.
+        :param default: Returned when the template (the newest variant) applies.
+        :return: The explicit correction, the hours of the date's own era, or ``default``.
+        """
+        explicit = dict.get(self, day)
+        if explicit is not None:
+            return explicit
+        try:
+            hours = self._derived[day]
+        except KeyError:
+            hours = self._derived[day] = self._derive(day)
+        return default if hours is None else hours
+
+    def _derive(self, day: date) -> 'tuple[SymInfoInterval, ...] | None':
+        """``day``'s intervals under its own era, ``None`` when that is the newest one."""
+        newest = len(self._schedules) - 1
+        own = self._era(day)
+        rolled = self._era(day + _ONE_DAY)
+        if own == newest and rolled == newest:
+            return None
+        weekday = day.weekday()
+        return tuple(
+            [iv for iv in self._hours[own] if iv.day == weekday and not _rolls(iv)]
+            + [iv for iv in self._hours[rolled] if iv.day == weekday and _rolls(iv)])
+
+    def __bool__(self) -> bool:
+        return True
+
+    def __eq__(self, other: object) -> bool:
+        return (isinstance(other, ScheduleCorrections) and dict.__eq__(self, other)
+                and self._froms == other._froms and self._hours == other._hours)
+
+    def __ne__(self, other: object) -> bool:
+        return not self.__eq__(other)
+
+    __hash__ = None  # type: ignore[assignment]
+
+    def __reduce__(self):
+        return ScheduleCorrections, (dict(self), self._schedules)
 
 
 def default_mincontract(sym_type: str, basecurrency: str | None = None) -> float:
@@ -251,6 +340,17 @@ class SymInfo:
     target_price_median: float | None = None
     target_price_date: int | None = None  # UNIX timestamp
     target_price_estimates: int | None = None
+
+    def __post_init__(self):
+        # A dated history describes the regular hours: its older eras become corrections
+        # of the regular template, wherever that template lives
+        if len(self.session_schedules) > 1:
+            if self.regular_hours is None:
+                self.session_corrections = ScheduleCorrections(
+                    self.session_corrections, self.session_schedules)
+            else:
+                self.regular_session_corrections = ScheduleCorrections(
+                    self.regular_session_corrections or {}, self.session_schedules)
 
     @classmethod
     def load_toml(cls, path: Path) -> Self:

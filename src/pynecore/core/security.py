@@ -4498,12 +4498,19 @@ def dwm_period_end(open_ms: int, cal: BarCalendar, timeframe: str) -> int:
     nominal seconds — a month has no fixed length and a week ends where the
     schedule says.
 
+    The grid follows the weekly template, so a special session on a day the
+    template does not trade (NSE's Sunday budget and Muhurat sessions) is only
+    in the corrections. A daily period still ends where that session opens:
+    the session is a daily bar of its own (MEASURED, NSE:NIFTY1! 5m: the
+    Friday daily bar confirms on Friday's last bar, not on Sunday's).
+
     :param open_ms: The bar's open in epoch ms.
     :param cal: The security's calendar.
     :param timeframe: The context's D/W/M timeframe string.
     :return: The next period's open in epoch ms.
     """
     from .resampler import Resampler
+    from ..lib import timeframe as tf_module
     resampler = Resampler.get_resampler(timeframe)
     starts = list(cal.session_starts) or None
     hours = list(cal.opening_hours) or None
@@ -4512,8 +4519,41 @@ def dwm_period_end(open_ms: int, cal: BarCalendar, timeframe: str) -> int:
         probe += _DAY_MS
         nxt = resampler.get_bar_time(probe, cal.tz, starts, hours, cal.grid_mode)
         if nxt > open_ms:
+            # noinspection PyProtectedMember
+            if cal.corrections and tf_module._process_tf(timeframe) == ('D', 1):
+                special = _special_session_open(open_ms, nxt, cal)
+                if special is not None:
+                    return special
             return nxt
     return probe
+
+
+def _special_session_open(open_ms: int, end_ms: int, cal: BarCalendar) -> int | None:
+    """
+    Open of the first corrected session strictly inside ``(open_ms, end_ms)``.
+
+    Only the dates after the bar's own date are looked at, and only a session
+    that stays on its own date: one crossing midnight belongs to the next
+    trading day, which the period grid already places.
+
+    :param open_ms: The daily bar's open in epoch ms.
+    :param end_ms: The period end the weekly template gives, in epoch ms.
+    :param cal: The security's calendar, its corrections non-empty.
+    :return: The special session's open in epoch ms, or ``None``.
+    """
+    assert cal.corrections
+    day = datetime.fromtimestamp(open_ms / 1000, tz=cal.tz).date() + timedelta(days=1)
+    last = datetime.fromtimestamp((end_ms - 1) / 1000, tz=cal.tz).date()
+    while day <= last:
+        weekday = day.weekday()
+        opens = [iv.start for iv in cal.corrections.get(day, ())
+                 if iv.day == weekday and iv.start < iv.end]
+        if opens:
+            at = int(datetime.combine(day, min(opens), tzinfo=cal.tz).timestamp() * 1000)
+            if open_ms < at < end_ms:
+                return at
+        day += timedelta(days=1)
+    return None
 
 
 def actual_bar_close(open_ms: int, next_open_ms: int, cal: BarCalendar,

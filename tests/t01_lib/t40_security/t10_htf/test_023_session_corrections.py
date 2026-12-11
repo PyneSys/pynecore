@@ -133,3 +133,53 @@ def __test_session_corrections_toml_round_trip__(log):
         else:
             raise AssertionError("a date listed twice must be rejected")
     log.info("session corrections round-trip: grouped, reloaded, duplicates rejected")
+
+
+def __test_special_session_on_a_closed_weekday_is_its_own_daily_bar__(log):
+    """A Sunday special session ends the Friday daily bar on Friday, not on Sunday.
+
+    NSE trades a few Sunday sessions (budget day 2026-02-01, Muhurat) that only the
+    corrections know. The weekly template puts Friday, Saturday and Sunday into one
+    daily period, so Friday's bar took the Sunday session's end as its close.
+    MEASURED on NSE:NIFTY1! 5m: TradingView confirms the Friday bar on Friday's last bar.
+    """
+    import tempfile
+    from pathlib import Path
+    from pynecore.core.ohlcv import OHLCVWriter
+    from pynecore.core.resampler import Resampler
+    from pynecore.core.security import SecurityState, load_htf_bar_opens
+    from pynecore.core.syminfo import SymInfo, SymInfoInterval, SymInfoSession
+    from pynecore.types.ohlcv import OHLCV
+
+    ist = ZoneInfo("Asia/Kolkata")
+
+    def ms(d, h, mi):
+        return int(datetime(d.year, d.month, d.day, h, mi, tzinfo=ist).timestamp() * 1000)
+
+    sunday = date(2026, 2, 1)
+    si = SymInfo(
+        prefix="NSE", description="Index future", ticker="NIFTY1!", currency="INR",
+        period="1D", type="futures", mintick=0.1, pricescale=10, minmove=1,
+        pointvalue=65.0, mincontract=1.0, timezone="Asia/Kolkata", volumetype="base",
+        opening_hours=[SymInfoInterval(day=d, start=time(9, 15), end=time(15, 30))
+                       for d in range(5)],
+        session_starts=[SymInfoSession(day=d, time=time(9, 15)) for d in range(5)],
+        session_ends=[SymInfoSession(day=d, time=time(15, 30)) for d in range(5)],
+        session_corrections={sunday: (SymInfoInterval(day=6, start=time(9, 15),
+                                                      end=time(15, 30)),)})
+    days = [date(2026, 1, 29), date(2026, 1, 30), sunday, date(2026, 2, 2)]
+    with tempfile.TemporaryDirectory() as td:
+        path = Path(td) / "nifty_D.ohlcv"
+        with OHLCVWriter(path, "1D") as w:
+            for day in days:
+                w.write(OHLCV(timestamp=ms(day, 9, 15),
+                              open=1.0, high=1.0, low=1.0, close=1.0, volume=1.0))
+        si.save_toml(path.with_suffix(".toml"))
+        state = SecurityState(sec_id="d", timeframe="1D", gaps_on=False,
+                              same_timeframe=False, resampler=Resampler.get_resampler("1D"),
+                              tz=ist, is_ltf=False)
+        load_htf_bar_opens(state, str(path))
+
+    assert state.bar_closes == [ms(day, 15, 30) for day in days], \
+        f"bar_closes={state.bar_closes}"
+    log.info("Friday 2026-01-30 closes Friday 15:30, Sunday 2026-02-01 is a daily bar of its own")

@@ -358,3 +358,70 @@ def __test_load_htf_bar_opens_dated_vs_flat_history__(log):
     assert dated.bar_closes != flat.bar_closes, "history must correct the pre-change bars"
 
     log.info("load_htf_bar_opens: history TOML drives the dated path, no-history is the stale result")
+
+
+_IST = ZoneInfo("Asia/Kolkata")
+
+
+def _ist_ms(y, mo, d, h, mi):
+    """Epoch ms of an India wall-clock instant."""
+    return int(datetime(y, mo, d, h, mi, tzinfo=_IST).timestamp() * 1000)
+
+
+def _nse_variant(effective_from, close):
+    """An NSE futures day session, 09:15 -> ``close`` Monday to Friday."""
+    from pynecore.core.syminfo import SymInfoInterval, SymInfoSession, SymInfoScheduleVariant
+    return SymInfoScheduleVariant(
+        effective_from=effective_from,
+        opening_hours=[SymInfoInterval(day=d, start=time(9, 15), end=close) for d in range(5)],
+        session_starts=[SymInfoSession(day=d, time=time(9, 15)) for d in range(5)],
+        session_ends=[SymInfoSession(day=d, time=close) for d in range(5)],
+    )
+
+
+def __test_daily_bar_closes_at_its_own_eras_session_end__(log):
+    """A daily bar of an older era closes, and is seen, at that era's session end.
+
+    NSE:NIFTY1! closed at 15:30 until 2026-08-03, at 15:40 until 2026-12-07 and at
+    15:45 since; TradingView confirms each daily bar on its own last 5m bar. Read off
+    the flat (newest) template, a 2025 daily bar closed at 15:45 and the chart's
+    15:25 bar, whose close at 15:30 then sits inside the session, saw it a bar late.
+    """
+    import tempfile
+    from pathlib import Path
+    from pynecore.core.ohlcv import OHLCVWriter
+    from pynecore.core.resampler import Resampler
+    from pynecore.core.security import (
+        SecurityState, break_end_after, chart_bar_calendar, load_htf_bar_opens)
+    from pynecore.core.syminfo import SymInfo
+    from pynecore.types.ohlcv import OHLCV
+
+    variants = [_nse_variant(date.min, time(15, 30)),
+                _nse_variant(date(2026, 8, 3), time(15, 40)),
+                _nse_variant(date(2026, 12, 7), time(15, 45))]
+    newest = variants[-1]
+    si = SymInfo(
+        prefix="NSE", description="Index future", ticker="NIFTY1!", currency="INR",
+        period="1D", type="futures", mintick=0.1, pricescale=10, minmove=1,
+        pointvalue=65.0, mincontract=1.0, timezone="Asia/Kolkata", volumetype="base",
+        opening_hours=newest.opening_hours, session_starts=newest.session_starts,
+        session_ends=newest.session_ends, session_schedules=variants)
+    days = [(2025, 11, 18), (2026, 9, 1), (2026, 12, 8)]
+    with tempfile.TemporaryDirectory() as td:
+        path = Path(td) / "nifty_D.ohlcv"
+        with OHLCVWriter(path, "1D") as w:
+            for y, mo, d in days:
+                w.write(OHLCV(timestamp=_ist_ms(y, mo, d, 9, 15),
+                              open=1.0, high=1.0, low=1.0, close=1.0, volume=1.0))
+        si.save_toml(path.with_suffix(".toml"))
+        state = SecurityState(sec_id="d", timeframe="1D", gaps_on=False,
+                              same_timeframe=False, resampler=Resampler.get_resampler("1D"),
+                              tz=_IST, is_ltf=False)
+        load_htf_bar_opens(state, str(path))
+
+    assert state.bar_closes == [_ist_ms(2025, 11, 18, 15, 30), _ist_ms(2026, 9, 1, 15, 40),
+                                _ist_ms(2026, 12, 8, 15, 45)], f"bar_closes={state.bar_closes}"
+    chart = chart_bar_calendar(si, _IST)
+    assert break_end_after(_ist_ms(2025, 11, 18, 15, 30), chart) == _ist_ms(2025, 11, 19, 9, 15)
+    assert break_end_after(_ist_ms(2026, 12, 8, 15, 30), chart) == _ist_ms(2026, 12, 8, 15, 30)
+    log.info("daily closes 15:30 / 15:40 / 15:45 by era, the 2025 close is already in the break")
