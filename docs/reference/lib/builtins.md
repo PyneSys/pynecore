@@ -683,9 +683,13 @@ Horizontal line at a fixed price; its reference can be passed to `fill()`. See [
 
 ### alertcondition()
 
-Declares an alert condition. In PyneCore the call is accepted and does nothing; no alert is
-raised. It is still a plot-family call and must be unconditional. To raise alerts while a script
-runs, use [alert()](alert.md).
+Declares an alert condition. No alert is raised: the condition is recorded on every bar as a
+column of the plot data, as in TradingView's chart data export. A `bool` condition is written as
+`0` / `1`, a numeric one as its value. The column is named by the title (`Alert` without one)
+and shares the titles of the plots, so an alert titled like an earlier plot is numbered
+(`Buy`, `Buy 0`). It is a plot-family call and must be unconditional. The
+[visual output](../../programmatic/visual-output.md) lists it with the kind `alertcondition`,
+which renderers do not draw. To raise alerts while a script runs, use [alert()](alert.md).
 
 ```python
 alertcondition(condition, title=None, message=None) -> None
@@ -710,5 +714,6 @@ alertcondition(condition, title=None, message=None) -> None
   read it reproducible.
 - `max_bars_back()` resizes a `Series` buffer when called as a statement on a series variable;
   elsewhere it is a no-op. The history limit is 5000 bars.
-- `alertcondition()` is a no-op: PyneCore has no alert dialog to register conditions with.
+- `alertcondition()` registers no alert, since PyneCore has no alert dialog: it only records its
+  condition in the plot data.
 - Plot-family calls must be unconditional; see [plot](plot.md).

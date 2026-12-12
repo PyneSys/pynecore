@@ -291,6 +291,9 @@ def serialize_meta(meta: Any) -> dict:
         d["bordercolor"] = color_str(meta.bordercolor)
     elif k == 'bar':
         d["color"] = color_str(meta.color)
+    elif k == 'alertcondition':
+        if meta.text is not None:
+            d["message"] = meta.text
     elif k == 'hline':
         d["price"] = _float_field(meta.price)
         d["color"] = color_str(meta.color)

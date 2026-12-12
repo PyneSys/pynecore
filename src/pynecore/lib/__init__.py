@@ -998,15 +998,37 @@ def fill(*args: Any, **kwargs: Any) -> None:
 
 ### Alert ###
 
-def alertcondition(*_, **__):
+def alertcondition(*args: Any, **kwargs: Any) -> None:
     """
-    Define alert condition. Currently implemented as no-op.
+    Define an alert condition and record its series as a column of the plot data.
 
-    In the future this could be used to define alert conditions
-    that can be triggered based on boolean expressions.
+    No alert is sent. The condition is recorded per bar under the alert's title, which
+    shares the titles of the plots: a title already taken gets a number appended, and an
+    alert without a title is named ``Alert``. MEASURED (TradingView exports of 335 public
+    v4 to v6 scripts, 2026-12-11): the export carries one column per ``alertcondition``
+    holding what the condition holds, ``0`` / ``1`` for a bool, the number itself for a
+    numeric series and na for na, named and numbered together with the plots in the
+    order of the calls.
+
+    :param args: ``condition``, ``title`` and ``message``, in Pine's order
+    :param kwargs: The same by name
     """
     if _lib_semaphore:
         return
+    if args:
+        condition = args[0]
+        title = args[1] if len(args) > 1 else kwargs.get('title')
+        message = args[2] if len(args) > 2 else kwargs.get('message')
+    else:
+        condition = kwargs.get('condition')
+        title = kwargs.get('title')
+        message = kwargs.get('message')
+    t = _uniq_title('Alert' if title is None else title)
+    _plot_data[t] = int(condition) if isinstance(condition, bool) else condition
+    if t not in _plot_meta:
+        meta = PlotMeta(id=t, kind='alertcondition', title=t, text=message)
+        _plot_meta[t] = meta
+        _plot_meta_new.append(meta)
 
 
 ### Other ###

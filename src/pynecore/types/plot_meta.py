@@ -11,13 +11,16 @@ class PlotMeta:
     Static (registered-once) metadata for a plot-family output.
 
     Covers every plot family (``plot``, ``plotshape``, ``plotchar``, ``plotarrow``,
-    ``plotcandle``, ``plotbar``, ``bgcolor``, ``barcolor``, ``hline``, ``fill``); the
+    ``plotcandle``, ``plotbar``, ``bgcolor``, ``barcolor``, ``hline``, ``fill``) and
+    ``alertcondition``; the
     serializer drops ``None`` fields and applies kind-specific defaults. Per-bar values
     (the series data and dynamic color channels) live elsewhere; this object only holds
     what is fixed for the whole run.
     """
     id: str
-    kind: str  # 'plot'|'shape'|'char'|'arrow'|'candle'|'bar'|'bgcolor'|'barcolor'|'hline'|'fill'
+    # 'plot'|'shape'|'char'|'arrow'|'candle'|'bar'|'bgcolor'|'barcolor'|'hline'|'fill'
+    # |'alertcondition' (a data column only, never drawn; ``text`` holds its message)
+    kind: str
 
     title: str | None = None
     color: Color | None = None

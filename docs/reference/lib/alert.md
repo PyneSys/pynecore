@@ -69,7 +69,8 @@ alert("Price crossed above SMA!", freq=alert.freq_once_per_bar)
 - Calls in `request.security` workers are suppressed to avoid duplicate output when they replay the script.
 - The `freq` parameter is accepted for Pine Script compatibility but is **not enforced**.
   Outside the suppressed contexts, calls print on historical as well as realtime bars.
-- `alertcondition()` is accepted and does nothing, and TradingView's webhook delivery has no
+- `alertcondition()` sends no alert: it records its condition as a column of the plot data (see
+  [alertcondition()](builtins.md#alertcondition)). TradingView's webhook delivery has no
   counterpart: a script that needs to notify an external service calls it directly from Python.
   Guard such calls with `barstate.isrealtime` in live mode, since the script also runs on the
   historical bars.

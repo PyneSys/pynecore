@@ -111,7 +111,7 @@ repeated `id` as an update of the earlier record.
 |-----------|------|------------|------------------------------------------------------------------|
 | `t`       | str  | all        | `"meta"`                                                        |
 | `id`      | str  | all        | The plot id (see [Ordinal Ids](#ordinal-id-semantics))          |
-| `kind`    | str  | all        | `plot`/`shape`/`char`/`arrow`/`candle`/`bar`/`bgcolor`/`barcolor`/`hline`/`fill` |
+| `kind`    | str  | all        | `plot`/`shape`/`char`/`arrow`/`candle`/`bar`/`bgcolor`/`barcolor`/`hline`/`fill`/`alertcondition` |
 | `title`   | str  | all        | Present when the call had a title                               |
 | `display` | list | all        | Locations in bit order: `pane`/`data_window`/`price_scale`/`status_line`/`pine_screener`; `[]` = `display.none` |
 | `dynamic` | bool | all        | `true` when the call has a per-bar color channel                |
@@ -131,6 +131,7 @@ repeated `id` as an update of the earlier record.
 | `plot1`, `plot2` | str | fill | Ids of the two filled plots                             |
 | `hline1`, `hline2` | str | fill | Ids of the two filled hlines                          |
 | `fillgaps` | bool | fill      | Present when `true`                                            |
+| `message` | str  | alertcondition | The alert message, when the call had one. An `alertcondition` is a data column, not a drawing |
 
 ### `bar` — per-bar values
 
