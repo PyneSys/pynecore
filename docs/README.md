@@ -21,9 +21,9 @@ API key.
 
 The results are validated against TradingView on <!--wild:scripts_total-->1,453<!--/wild--> published TradingView scripts:
 all <!--wild:tv_verified-->1,961<!--/wild--> comparable outputs match, <!--wild:bars_exact_pct-->100.000<!--/wild-->% of
-<!--wild:bars_compared_millions-->196<!--/wild--> million plotted values are bit-identical, and
+<!--wild:bars_compared_millions-->245<!--/wild--> million plotted values are bit-identical, and
 <!--wild:strategy_trades-->607,476<!--/wild--> strategy trades match TradingView's timing (snapshot
-<!--wild:generated_at-->2026-12-11<!--/wild-->, [Pyne in the Wild](https://wild.pynesys.io/)). See
+<!--wild:generated_at-->2026-12-12<!--/wild-->, [Pyne in the Wild](https://wild.pynesys.io/)). See
 [Compatibility](./overview/compatibility.md) for the status of each feature.
 
 ## Documentation Sections
