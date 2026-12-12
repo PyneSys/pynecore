@@ -8,6 +8,7 @@ import ast
 import pytest
 
 from pynecore.transformers.security import SecurityTransformer
+from pynecore.transformers.security_reach import ReachWalker
 
 
 def _contexts_and_signals(source: str) -> tuple[list[dict[str, str]], list[list[str]]]:
@@ -163,6 +164,40 @@ def __test_static_marks_the_calls_registered_before_the_first_bar__(log, body, i
     assert len(contexts) == 1
     assert (contexts[0].get('static') == 'True') is is_static
     assert [signal[-1] for signal in signals] == ['42']
+
+
+@pytest.mark.parametrize('first,is_static', [
+    pytest.param('on and lib.timeframe.isintraday', False, id='simple_chain'),
+    pytest.param('on and lib.close > 0', True, id='series_chain'),
+])
+def __test_a_guard_built_on_a_chain_of_names_is_qualified_in_linear_work__(
+        log, monkeypatch, first, is_static):
+    """A guard reading a chain of names, each read twice by the next, is qualified once per name.
+
+    Found on a public strategy (NQ/MNQ Super Scalper, 2026-12-11) whose entry condition
+    is built from dozens of bindings that read each other: evaluated as a tree, a chain
+    of N such names costs 2^N evaluations and the transform never ends.
+    """
+    depth = 40
+    chain = ''.join(f'    s{i} = s{i - 1} and s{i - 1}\n' for i in range(1, depth + 1))
+    body = f'    s0 = {first}\n{chain}    x = 0.0\n    if s{depth}:\n        x = CALL\n'
+    call = 'lib.request.security(lib.syminfo.tickerid, lib.timeframe.period, lib.close, ' \
+           'calc_bars_count=42)'
+    source = ('@lib.script.indicator("t")\n'
+              'def main(on=lib.input.bool(True, "on")):\n' + body.replace('CALL', call))
+    evaluations = 0
+    qual = ReachWalker.qual
+
+    def counted(walker, node, frame):
+        nonlocal evaluations
+        evaluations += 1
+        assert evaluations < 100 * depth, "the chain is evaluated as a tree"
+        return qual(walker, node, frame)
+
+    monkeypatch.setattr(ReachWalker, 'qual', counted)
+    contexts, _signals = _contexts_and_signals(source)
+    assert len(contexts) == 1
+    assert (contexts[0].get('static') == 'True') is is_static
 
 
 def __test_has_calc_bars_marks_every_counted_htf_call__(log):

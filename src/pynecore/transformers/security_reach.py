@@ -54,7 +54,7 @@ method alone that only an array reaches, and an overload no call selects (TV
 probes p11, p12).
 """
 import ast
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import Final, TypeAlias
 
 from . import ast_walk
@@ -416,6 +416,8 @@ class ReachWalker:
         self._visited: set[tuple[tuple, int]] = set()
         self._pending: list[tuple[_Frame, list[_Scope], int]] = []
         self._visiting: set[tuple[tuple | None, str]] = set()
+        self._settled: dict[tuple[tuple | None, str], int | str | None] = {}
+        self._cycle_cuts = 0
 
     # --- Starts ---
 
@@ -790,6 +792,33 @@ class ReachWalker:
             return 'bound', None, bindings
         return 'free', None, None
 
+    def _guarded(self, key: tuple[tuple | None, str], cycle: int | None, node: ast.expr,
+                 frame: _Frame | None,
+                 evaluate: Callable[[ast.expr, '_Frame | None'], int | str | None]
+                 ) -> int | str | None:
+        """What ``evaluate`` answers for ``node`` in ``frame``, or ``cycle`` when ``key``
+        is under evaluation already.
+
+        A binding many others read is evaluated once: an answer no cycle was cut under
+        depends on nothing under evaluation, so it holds wherever the key is asked
+        again. Without it a chain of names each read twice by the next costs two to
+        the power of its length.
+        """
+        if key in self._settled:
+            return self._settled[key]
+        if key in self._visiting:
+            self._cycle_cuts += 1
+            return cycle
+        cuts = self._cycle_cuts
+        self._visiting.add(key)
+        try:
+            found = evaluate(node, frame)
+        finally:
+            self._visiting.discard(key)
+        if self._cycle_cuts == cuts:
+            self._settled[key] = found
+        return found
+
     def qual(self, node: ast.expr, frame: _Frame | None) -> int:
         """The Pine qualifier of an expression evaluated in ``frame``
         (``None``: at module level)."""
@@ -841,13 +870,9 @@ class ReachWalker:
         if binding is None:
             return SERIES
         key = (None if owner is None else owner.key, name)
-        if key in self._visiting:
-            return SERIES
-        self._visiting.add(key)
-        try:
-            return self.qual(binding[0], owner)
-        finally:
-            self._visiting.discard(key)
+        found = self._guarded(key, SERIES, binding[0], owner, self.qual)
+        assert isinstance(found, int)
+        return found
 
     def _call_qual(self, node: ast.Call, frame: _Frame | None) -> int:
         arguments = [self.qual(arg.value if isinstance(arg, ast.Starred) else arg, frame)
@@ -876,14 +901,9 @@ class ReachWalker:
             return SERIES
         params = self._params(callee, list(node.args), node.keywords, frame)
         inner = _Frame(callee, params, owner)
-        key = (inner.key, '')
-        if key in self._visiting:
-            return SERIES
-        self._visiting.add(key)
-        try:
-            return self.qual(returns[0].value, inner)
-        finally:
-            self._visiting.discard(key)
+        found = self._guarded((inner.key, ''), SERIES, returns[0].value, inner, self.qual)
+        assert isinstance(found, int)
+        return found
 
     def kind(self, node: ast.expr, frame: _Frame | None) -> str | None:
         """The kind of value an expression gives: a scalar kind of
@@ -964,10 +984,6 @@ class ReachWalker:
         if len(entries) != 1:
             return None
         key = (None if owner is None else owner.key, '#' + name)
-        if key in self._visiting:
-            return None
-        self._visiting.add(key)
-        try:
-            return self.kind(entries[0][0], owner)
-        finally:
-            self._visiting.discard(key)
+        found = self._guarded(key, None, entries[0][0], owner, self.kind)
+        assert found is None or isinstance(found, str)
+        return found

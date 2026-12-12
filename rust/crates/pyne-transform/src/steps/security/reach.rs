@@ -532,6 +532,45 @@ impl Frame {
     }
 }
 
+/// A settled answer of [`ReachWalker::guarded`]: a qualifier or a kind.
+#[derive(Clone, Copy)]
+enum Settled {
+    Qual(u8),
+    Kind(ValueKind),
+}
+
+/// What [`ReachWalker::guarded`] evaluates: a qualifier or a kind.
+trait Answer: Copy {
+    fn settle(self) -> Settled;
+    fn of(settled: Settled) -> Self;
+}
+
+impl Answer for u8 {
+    fn settle(self) -> Settled {
+        Settled::Qual(self)
+    }
+
+    fn of(settled: Settled) -> u8 {
+        let Settled::Qual(qual) = settled else {
+            unreachable!("a kind settled under a qualifier key")
+        };
+        qual
+    }
+}
+
+impl Answer for ValueKind {
+    fn settle(self) -> Settled {
+        Settled::Kind(self)
+    }
+
+    fn of(settled: Settled) -> ValueKind {
+        let Settled::Kind(kind) = settled else {
+            unreachable!("a qualifier settled under a kind key")
+        };
+        kind
+    }
+}
+
 /// The functions a body defines, and the frame the body belongs to (`None`: the
 /// module) (`_Scope`).
 struct Scope {
@@ -589,6 +628,10 @@ pub(crate) struct ReachWalker<'a> {
     /// The bindings and calls under evaluation, against a cycle: a name's qualifier
     /// (`name`), its kind (`#name`) and a call's qualifier (`""`)
     visiting: HashSet<(Option<Rc<FrameKey>>, String)>,
+    /// The answers of the keys evaluated with no cycle cut under them
+    settled: HashMap<(Option<Rc<FrameKey>>, String), Settled>,
+    /// How many evaluations a cycle has cut so far
+    cycle_cuts: usize,
 }
 
 impl<'a> ReachWalker<'a> {
@@ -608,6 +651,8 @@ impl<'a> ReachWalker<'a> {
             visited: HashSet::new(),
             pending: Vec::new(),
             visiting: HashSet::new(),
+            settled: HashMap::new(),
+            cycle_cuts: 0,
         }
     }
 
@@ -1232,18 +1277,31 @@ impl<'a> ReachWalker<'a> {
     }
 
     /// Run `evaluate` unless `key` is under evaluation already, which answers `cycle`.
-    fn guarded<T>(
+    ///
+    /// A binding many others read is evaluated once: an answer no cycle was cut under
+    /// depends on nothing under evaluation, so it holds wherever the key is asked
+    /// again. Without it a chain of names each read twice by the next costs two to
+    /// the power of its length.
+    fn guarded<T: Answer>(
         &mut self,
         key: (Option<Rc<FrameKey>>, String),
         cycle: T,
         evaluate: impl FnOnce(&mut Self) -> T,
     ) -> T {
+        if let Some(&settled) = self.settled.get(&key) {
+            return T::of(settled);
+        }
         if self.visiting.contains(&key) {
+            self.cycle_cuts += 1;
             return cycle;
         }
+        let cuts = self.cycle_cuts;
         self.visiting.insert(key.clone());
         let result = evaluate(self);
         self.visiting.remove(&key);
+        if self.cycle_cuts == cuts {
+            self.settled.insert(key, result.settle());
+        }
         result
     }
 

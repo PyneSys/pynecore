@@ -37,7 +37,7 @@
   },
   "ConstFold": {
     "module": "const_fold",
-    "digest": "1c67a2c73d4d21024ccadf47a1298c485bd31b57353b4f5505466ec1d2e29be2"
+    "digest": "163645b5933aae60fa95ef7923de0f366ced2bec27b9ac8c9189d60cf73f068b"
   },
   "DynamicDefault": {
     "module": "dynamic_default",
@@ -57,7 +57,7 @@
   },
   "Security": {
     "module": "security",
-    "digest": "e8ee0820da092c58442323f2a7edba97611cf0056c7caf33b7751a31f4ea5678"
+    "digest": "7704cc2e1f238ebf609887108311da1c66e582121904408d37fa11547c57915c"
   },
   "PersistentSeries": {
     "module": "persistent_series",
