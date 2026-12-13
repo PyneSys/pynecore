@@ -31,17 +31,17 @@ with PyneComp, run by PyneCore, and every comparable output is compared with Tra
 
 > **Validation status** — snapshot <!--wild:generated_at-->2026-12-13<!--/wild-->, [Pyne in the Wild](https://wild.pynesys.io/)
 >
-> - **<!--wild:scripts_total-->1,473<!--/wild-->** published open-source TradingView scripts (<!--wild:indicators-->735<!--/wild--> indicators,
->   <!--wild:strategies-->738<!--/wild--> strategies; Pine Script v1: <!--wild:pine_v1-->134<!--/wild-->,
->   v2: <!--wild:pine_v2-->88<!--/wild-->, v3: <!--wild:pine_v3-->82<!--/wild-->, v4: <!--wild:pine_v4-->380<!--/wild-->, v5: <!--wild:pine_v5-->440<!--/wild-->,
->   v6: <!--wild:pine_v6-->349<!--/wild-->), all converted and run
-> - **<!--wild:tv_verified-->1,990<!--/wild--> / <!--wild:tv_comparable-->1,990<!--/wild-->** outputs comparable with
->   TradingView verified (<!--wild:plot_outputs-->1,299<!--/wild--> plot outputs, <!--wild:trade_outputs-->691<!--/wild--> strategy trade
+> - **<!--wild:scripts_total-->1,483<!--/wild-->** published open-source TradingView scripts (<!--wild:indicators-->740<!--/wild--> indicators,
+>   <!--wild:strategies-->743<!--/wild--> strategies; Pine Script v1: <!--wild:pine_v1-->136<!--/wild-->,
+>   v2: <!--wild:pine_v2-->90<!--/wild-->, v3: <!--wild:pine_v3-->82<!--/wild-->, v4: <!--wild:pine_v4-->382<!--/wild-->, v5: <!--wild:pine_v5-->443<!--/wild-->,
+>   v6: <!--wild:pine_v6-->350<!--/wild-->), all converted and run
+> - **<!--wild:tv_verified-->2,003<!--/wild--> / <!--wild:tv_comparable-->2,003<!--/wild-->** outputs comparable with
+>   TradingView verified (<!--wild:plot_outputs-->1,307<!--/wild--> plot outputs, <!--wild:trade_outputs-->696<!--/wild--> strategy trade
 >   lists)
-> - **<!--wild:bars_exact_pct-->100.000<!--/wild-->%** of <!--wild:bars_compared-->247,485,259<!--/wild--> plotted values identical to
+> - **<!--wild:bars_exact_pct-->100.000<!--/wild-->%** of <!--wild:bars_compared-->249,042,756<!--/wild--> plotted values identical to
 >   TradingView to the bit; the largest relative gap anywhere is <!--wild:max_rel-->0<!--/wild--> (about
 >   <!--wild:max_rel_sig_figures-->17<!--/wild--> significant figures)
-> - **<!--wild:strategy_trades-->626,255<!--/wild-->** strategy trades in <!--wild:strategies_compared-->691<!--/wild--> strategies:
+> - **<!--wild:strategy_trades-->631,529<!--/wild-->** strategy trades in <!--wild:strategies_compared-->696<!--/wild--> strategies:
 >   entry and exit timing and trade counts match
 > - Chart: <!--wild:symbol-->BINANCE:BTCUSDT<!--/wild-->, <!--wild:timeframe_min-->30<!--/wild-->-minute bars; per-script results and methodology are
 >   public
@@ -313,11 +313,11 @@ the quirk needs a rule of its own for `time_close()` on that single bar.
 What "matches TradingView" means, measured on the validation corpus (snapshot
 <!--wild:generated_at-->2026-12-13<!--/wild-->):
 
-- **Plotted values**: <!--wild:bars_exact_pct-->100.000<!--/wild-->% of <!--wild:bars_compared-->247,485,259<!--/wild--> values are identical to
-  TradingView to the bit. In <!--wild:scripts_bit_exact-->1,296<!--/wild--> of the <!--wild:scripts_fidelity_compared-->1,296<!--/wild--> compared plot
+- **Plotted values**: <!--wild:bars_exact_pct-->100.000<!--/wild-->% of <!--wild:bars_compared-->249,042,756<!--/wild--> values are identical to
+  TradingView to the bit. In <!--wild:scripts_bit_exact-->1,304<!--/wild--> of the <!--wild:scripts_fidelity_compared-->1,304<!--/wild--> compared plot
   outputs every single value is bit-identical. The largest relative gap anywhere is
   <!--wild:max_rel-->0<!--/wild--> (about <!--wild:max_rel_sig_figures-->17<!--/wild--> significant figures).
-- **Strategy trades**: <!--wild:strategy_trades-->626,255<!--/wild--> trades in <!--wild:strategies_compared-->691<!--/wild--> strategies;
+- **Strategy trades**: <!--wild:strategy_trades-->631,529<!--/wild--> trades in <!--wild:strategies_compared-->696<!--/wild--> strategies;
   entry and exit timing and trade counts match TradingView in every one of them.
 - **OHLCV data**: the v2 `.ohlcv` format stores int64 millisecond timestamps, float64 open and
   volume, and high/low/close as float32 deltas from the open — promoted to float64 whenever a
