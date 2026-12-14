@@ -4154,6 +4154,14 @@ def _day_bucket_bounds(
     it once per date. A date listed in ``corrections`` opens its own sessions instead of
     its weekday's; an overnight interval ends on the following date.
 
+    A weekday grid origin that falls strictly inside a session of a corrected date (an
+    explicit correction, or a date of an older session era as ``corrections.get``
+    answers it) is no origin on that date: the origin restarts the grid after a pause of
+    the weekly schedule, and the corrected hours trade through that pause. TradingView's TVC:VIX 30
+    feed keeps the 02:15 CT grid through 08:30 (07:45, 08:15, 08:45) on its
+    02:15-10:30 holiday sessions, and restarts it at 08:30 on its early-close dates,
+    whose corrected hours keep the 08:26-08:30 pause.
+
     :param day: The exchange-local calendar date.
     :param tz: The security's exchange timezone.
     :param opening_hours: The security's ``SymInfo.opening_hours`` intervals.
@@ -4166,7 +4174,8 @@ def _day_bucket_bounds(
     origins = tuple(
         int(datetime.combine(day, anchor.time, tzinfo=tz).timestamp() * 1000)
         for anchor in anchors if anchor.day == weekday)
-    hours = corrections.get(day, opening_hours) if corrections else opening_hours
+    corrected = corrections.get(day) if corrections else None
+    hours = corrected if corrected is not None else opening_hours
     sessions = []
     for interval in hours:
         if interval.day != weekday:
@@ -4177,6 +4186,9 @@ def _day_bucket_bounds(
             _exclusive_session_end(
                 int(datetime.combine(end_day, interval.end, tzinfo=tz).timestamp() * 1000), tz),
         ))
+    if corrected is not None:
+        origins = tuple(origin for origin in origins
+                        if not any(start < origin < end for start, end in sessions))
     return origins, tuple(sessions)
 
 

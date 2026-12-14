@@ -10,7 +10,7 @@ the aggregator against a real TradingView 2-minute reference, and the TOML field
 """
 import csv
 import shutil
-from datetime import datetime, time
+from datetime import date, datetime, time
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -705,3 +705,39 @@ def __test_magnifier_counts_multi_day_sub_bar_as_its_days__(tmp_path):
 
     assert [len(w.sub_bars) for w in windows] == [2, 2]
     assert [(w.aggregated.timestamp, w.aggregated.volume) for w in windows] == expected
+
+
+def __test_corrected_session_drops_the_grid_origin_inside_it__():
+    """
+    A corrected date's continuous session drops the weekday grid origin inside it.
+
+    TVC:VIX 30 trades 02:15-08:26 and 08:30-15:16 CT with a grid from both opens; its
+    02:15-10:30 holiday sessions keep the 02:15 grid through 08:30 (TradingView bars
+    07:45, 08:15, 08:45 on all seven 2025 holidays), so the 08:15 bar closes at 08:45.
+    An early-close date keeps the 08:26-08:30 pause and the 08:30 origin.
+    """
+    from pynecore.core.security import BarCalendar, actual_bar_close
+    ct = ZoneInfo('America/Chicago')
+    hours = []
+    for d in range(5):
+        hours += [SymInfoInterval(d, time(2, 15), time(8, 26)),
+                  SymInfoInterval(d, time(8, 30), time(15, 16))]
+    opens = [SymInfoSession(d, t) for d in range(5) for t in (time(2, 15), time(8, 30))]
+    corrections = {
+        date(2025, 1, 20): (SymInfoInterval(0, time(2, 15), time(10, 30)),),
+        date(2025, 11, 28): (SymInfoInterval(4, time(2, 15), time(8, 26)),
+                             SymInfoInterval(4, time(8, 30), time(12, 16))),
+    }
+    cal = BarCalendar(tz=ct, opening_hours=tuple(hours), session_starts=tuple(opens),
+                      corrections=corrections, session_grid=tuple(opens))
+
+    def close(on: date, h: int, mi: int, nh: int, nmi: int) -> int:
+        return actual_bar_close(__test_helper_ms(ct, on.year, on.month, on.day, h, mi),
+                                __test_helper_ms(ct, on.year, on.month, on.day, nh, nmi),
+                                cal, '30')
+
+    holiday, regular, early = date(2025, 1, 20), date(2025, 1, 21), date(2025, 11, 28)
+    assert close(holiday, 8, 15, 8, 45) == __test_helper_ms(ct, 2025, 1, 20, 8, 45)
+    assert close(holiday, 7, 45, 8, 15) == __test_helper_ms(ct, 2025, 1, 20, 8, 15)
+    assert close(regular, 8, 15, 8, 30) == __test_helper_ms(ct, 2025, 1, 21, 8, 26)
+    assert close(early, 8, 15, 8, 30) == __test_helper_ms(ct, 2025, 11, 28, 8, 26)
