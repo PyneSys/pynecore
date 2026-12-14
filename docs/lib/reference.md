@@ -109,7 +109,7 @@ The PyneCore library implements the Pine Script API while leveraging Python's st
 TradingView on <!--wild:scripts_total-->1,512<!--/wild--> published TradingView scripts (Pine Script v1–v6, converted to
 Pyne code with [PyneComp](https://pynesys.io/compiler)): all <!--wild:tv_verified-->2,040<!--/wild--> comparable outputs
 match, <!--wild:bars_exact_pct-->100.000<!--/wild-->% of <!--wild:bars_compared_millions-->254<!--/wild--> million
-plotted values are bit-identical, and <!--wild:strategy_trades-->639,376<!--/wild--> strategy trades match
+plotted values are bit-identical, and <!--wild:strategy_trades-->639,382<!--/wild--> strategy trades match
 TradingView's timing (snapshot <!--wild:generated_at-->2026-12-14<!--/wild-->, [Pyne in the
 Wild](https://wild.pynesys.io/)). See [Compatibility](/docs/overview/compatibility/) for details.
 

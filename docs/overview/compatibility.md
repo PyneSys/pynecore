@@ -38,10 +38,10 @@ with PyneComp, run by PyneCore, and every comparable output is compared with Tra
 > - **<!--wild:tv_verified-->2,040<!--/wild--> / <!--wild:tv_comparable-->2,040<!--/wild-->** outputs comparable with
 >   TradingView verified (<!--wild:plot_outputs-->1,331<!--/wild--> plot outputs, <!--wild:trade_outputs-->709<!--/wild--> strategy trade
 >   lists)
-> - **<!--wild:bars_exact_pct-->100.000<!--/wild-->%** of <!--wild:bars_compared-->253,625,024<!--/wild--> plotted values identical to
+> - **<!--wild:bars_exact_pct-->100.000<!--/wild-->%** of <!--wild:bars_compared-->253,624,158<!--/wild--> plotted values identical to
 >   TradingView to the bit; the largest relative gap anywhere is <!--wild:max_rel-->0<!--/wild--> (about
 >   <!--wild:max_rel_sig_figures-->17<!--/wild--> significant figures)
-> - **<!--wild:strategy_trades-->639,376<!--/wild-->** strategy trades in <!--wild:strategies_compared-->709<!--/wild--> strategies:
+> - **<!--wild:strategy_trades-->639,382<!--/wild-->** strategy trades in <!--wild:strategies_compared-->709<!--/wild--> strategies:
 >   entry and exit timing and trade counts match
 > - Chart: <!--wild:symbol-->BINANCE:BTCUSDT<!--/wild-->, <!--wild:timeframe_min-->30<!--/wild-->-minute bars; per-script results and methodology are
 >   public
@@ -313,11 +313,11 @@ the quirk needs a rule of its own for `time_close()` on that single bar.
 What "matches TradingView" means, measured on the validation corpus (snapshot
 <!--wild:generated_at-->2026-12-14<!--/wild-->):
 
-- **Plotted values**: <!--wild:bars_exact_pct-->100.000<!--/wild-->% of <!--wild:bars_compared-->253,625,024<!--/wild--> values are identical to
+- **Plotted values**: <!--wild:bars_exact_pct-->100.000<!--/wild-->% of <!--wild:bars_compared-->253,624,158<!--/wild--> values are identical to
   TradingView to the bit. In <!--wild:scripts_bit_exact-->1,328<!--/wild--> of the <!--wild:scripts_fidelity_compared-->1,328<!--/wild--> compared plot
   outputs every single value is bit-identical. The largest relative gap anywhere is
   <!--wild:max_rel-->0<!--/wild--> (about <!--wild:max_rel_sig_figures-->17<!--/wild--> significant figures).
-- **Strategy trades**: <!--wild:strategy_trades-->639,376<!--/wild--> trades in <!--wild:strategies_compared-->709<!--/wild--> strategies;
+- **Strategy trades**: <!--wild:strategy_trades-->639,382<!--/wild--> trades in <!--wild:strategies_compared-->709<!--/wild--> strategies;
   entry and exit timing and trade counts match TradingView in every one of them.
 - **OHLCV data**: the v2 `.ohlcv` format stores int64 millisecond timestamps, float64 open and
   volume, and high/low/close as float32 deltas from the open — promoted to float64 whenever a
