@@ -92,7 +92,7 @@ class ScriptTimeframe:
     __slots__ = ('timeframe', 'gaps', 'last_bar_index', 'last_bar_time',
                  '_aggregator', '_resampler', '_tz', '_session_starts',
                  '_chart_timeframe', '_chart_span_ms', '_calendar',
-                 '_opening_hours', '_grid_mode', '_feed_end_known',
+                 '_opening_hours', '_corrections', '_grid_mode', '_feed_end_known',
                  '_last_period', '_closes', '_values', '_na_values', '_is_last')
 
     def __init__(self, timeframe: str, gaps: bool, chart_timeframe: str,
@@ -143,8 +143,8 @@ class ScriptTimeframe:
         self._tz = tz
         # Session anchoring (HTF bars align to the session open), decided exactly
         # as a ``request.security()`` HTF context decides it.
-        self._session_starts, _, self._opening_hours = resolve_session_anchor(
-            syminfo, timeframe, tz)
+        self._session_starts, _, self._opening_hours, self._corrections = (
+            resolve_session_anchor(syminfo, timeframe, tz))
         # The scheduled-trading-day calendar of the multi-period (nD/nW/nM) grid.
         # Passed explicitly: without it the resampler infers it from the session
         # template, which a 24/7 market that needs no anchoring does not supply,
@@ -163,7 +163,8 @@ class ScriptTimeframe:
         self._chart_span_ms = chart_sec * 1000 if chart_mod in ('', 'S') else 0
         self._aggregator = HTFAggregator(
             timeframe, tz, session_starts=self._session_starts,
-            opening_hours=self._opening_hours, grid_mode=self._grid_mode)
+            opening_hours=self._opening_hours, grid_mode=self._grid_mode,
+            corrections=self._corrections)
 
         #: Index / open time of the last HTF bar completing inside the feed.
         #: ``None`` until :meth:`prepare` ran (or when the feed end is unknown,
@@ -192,7 +193,8 @@ class ScriptTimeframe:
         :return: The HTF period's open time in milliseconds.
         """
         return self._resampler.get_bar_time(time_ms, self._tz, self._session_starts,
-                                            self._opening_hours, self._grid_mode)
+                                            self._opening_hours, self._grid_mode,
+                                            corrections=self._corrections)
 
     def _period_close(self, period_start: int) -> int:
         """

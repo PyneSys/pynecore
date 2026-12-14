@@ -2184,9 +2184,13 @@ def _session_grid_args(intraday: bool) -> tuple:
     session's first bar is stamped at the open; a week or month opens at its first
     trading day's anchor.
 
+    On a date of the symbol's ``session_corrections`` an intraday grid keeps only the
+    origins :func:`~pynecore.core.resampler.grid_origins_on` leaves standing.
+
     :param intraday: The arguments of an intraday timeframe, else of a weekly or monthly
-    :return: ``(tz, session_starts, opening_hours, mode, session_opens)`` with a session
-             template, ``(tz,)`` without one, ``()`` when the timezone is unknown too.
+    :return: ``(tz, session_starts, opening_hours, mode, session_opens, corrections)`` with
+             a session template, ``(tz,)`` without one, ``()`` when the timezone is unknown
+             too.
     """
     tz_name = getattr(syminfo, 'timezone', None)
     tz = _parse_timezone(tz_name) if tz_name else None
@@ -2195,8 +2199,9 @@ def _session_grid_args(intraday: bool) -> tuple:
         return (tz,) if tz is not None else ()
     oh = getattr(syminfo, '_opening_hours', None) or None
     if intraday:
-        return tz, grid, oh, None, (opens if opens != grid else None)
-    return tz, opens, oh, None, None
+        corrections = getattr(syminfo, 'session_corrections', None) or None
+        return tz, grid, oh, None, (opens if opens != grid else None), corrections
+    return tz, opens, oh, None, None, None
 
 
 # Multi-period (nD/nW/nM) scheduled-grid tracker. TradingView counts scheduled
@@ -2367,16 +2372,19 @@ def _intraday_nominal_close_ms(bar_start_ms: int, timeframe: str, next_open_ms: 
     """
     tf_ms = timeframe_module._in_seconds(timeframe) * 1000
     args = _session_grid_args(True)
-    if len(args) == 5 and args[4]:
+    if len(args) == 6 and args[4]:
         resampler = Resampler.get_resampler(timeframe)
         # The grid slot holding the stamp, without moving its start to the open
-        slot = resampler.get_bar_time(bar_start_ms, *args[:4], session_opens=())
+        slot = resampler.get_bar_time(bar_start_ms, *args[:4], session_opens=(),
+                                      corrections=args[5])
         # Only the open stamp of its slot is clipped; a provider's off-grid stamp is not
         if slot < bar_start_ms and resampler.get_bar_time(
-                bar_start_ms, *args[:4], session_opens=args[4]) == bar_start_ms:
+                bar_start_ms, *args[:4], session_opens=args[4],
+                corrections=args[5]) == bar_start_ms:
             slot_end = slot + tf_ms
             if next_open_ms > slot_end and resampler.get_bar_time(
-                    next_open_ms, *args[:4], session_opens=args[4]) != next_open_ms:
+                    next_open_ms, *args[:4], session_opens=args[4],
+                    corrections=args[5]) != next_open_ms:
                 return bar_start_ms + tf_ms
             return slot_end
     return bar_start_ms + tf_ms

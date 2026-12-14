@@ -273,7 +273,7 @@ def __test_security_aligned_grid_stamps_first_bar_at_open__():
                  session_ends=[],
                  session_anchors=[SymInfoAnchor(d, time(9, 30), time(9)) for d in range(5)],
                  timezone='Asia/Hong_Kong')
-    starts, tz, oh = resolve_session_anchor(si, '60', hk)
+    starts, tz, oh, _corrections = resolve_session_anchor(si, '60', hk)
     assert starts == [SymInfoSession(d, time(9)) for d in range(5)]
     assert tz is not None and oh == hours
     r = Resampler.get_resampler('60')
@@ -289,7 +289,7 @@ def __test_security_aligned_grid_stamps_first_bar_at_open__():
     _, dev, _ = agg.update(__test_helper_ms(hk, 2026, 11, 26, 9, 30), 1, 1, 1, 1, 1)
     assert dev is not None and dev.period_start == __test_helper_ms(hk, 2026, 11, 26, 9, 30)
     # A 30-minute context needs no anchoring: the 09:30 open lies on its clock grid
-    assert resolve_session_anchor(si, '30', hk) == (None, None, None)
+    assert resolve_session_anchor(si, '30', hk) == (None, None, None, None)
 
 
 def __test_helper_hkex_syminfo() -> SymInfo:
@@ -707,17 +707,14 @@ def __test_magnifier_counts_multi_day_sub_bar_as_its_days__(tmp_path):
     assert [(w.aggregated.timestamp, w.aggregated.volume) for w in windows] == expected
 
 
-def __test_corrected_session_drops_the_grid_origin_inside_it__():
+def __test_helper_vix_template() -> tuple:
     """
-    A corrected date's continuous session drops the weekday grid origin inside it.
+    TVC:VIX's schedule: 02:15-08:26 and 08:30-15:16 CT with a grid origin at both opens,
+    the 2025-01-20 holiday trading 02:15-10:30 through the pause, and the 2025-11-28 early
+    close keeping it.
 
-    TVC:VIX 30 trades 02:15-08:26 and 08:30-15:16 CT with a grid from both opens; its
-    02:15-10:30 holiday sessions keep the 02:15 grid through 08:30 (TradingView bars
-    07:45, 08:15, 08:45 on all seven 2025 holidays), so the 08:15 bar closes at 08:45.
-    An early-close date keeps the 08:26-08:30 pause and the 08:30 origin.
+    :return: ``(tz, opening_hours, session_starts, session_corrections)``
     """
-    from pynecore.core.security import BarCalendar, actual_bar_close
-    ct = ZoneInfo('America/Chicago')
     hours = []
     for d in range(5):
         hours += [SymInfoInterval(d, time(2, 15), time(8, 26)),
@@ -728,6 +725,20 @@ def __test_corrected_session_drops_the_grid_origin_inside_it__():
         date(2025, 11, 28): (SymInfoInterval(4, time(2, 15), time(8, 26)),
                              SymInfoInterval(4, time(8, 30), time(12, 16))),
     }
+    return ZoneInfo('America/Chicago'), hours, opens, corrections
+
+
+def __test_corrected_session_drops_the_grid_origin_inside_it__():
+    """
+    A corrected date's continuous session drops the weekday grid origin inside it.
+
+    TVC:VIX 30 trades 02:15-08:26 and 08:30-15:16 CT with a grid from both opens; its
+    02:15-10:30 holiday sessions keep the 02:15 grid through 08:30 (TradingView bars
+    07:45, 08:15, 08:45 on all seven 2025 holidays), so the 08:15 bar closes at 08:45.
+    An early-close date keeps the 08:26-08:30 pause and the 08:30 origin.
+    """
+    from pynecore.core.security import BarCalendar, actual_bar_close
+    ct, hours, opens, corrections = __test_helper_vix_template()
     cal = BarCalendar(tz=ct, opening_hours=tuple(hours), session_starts=tuple(opens),
                       corrections=corrections, session_grid=tuple(opens))
 
@@ -741,3 +752,45 @@ def __test_corrected_session_drops_the_grid_origin_inside_it__():
     assert close(holiday, 7, 45, 8, 15) == __test_helper_ms(ct, 2025, 1, 20, 8, 15)
     assert close(regular, 8, 15, 8, 30) == __test_helper_ms(ct, 2025, 1, 21, 8, 26)
     assert close(early, 8, 15, 8, 30) == __test_helper_ms(ct, 2025, 11, 28, 8, 26)
+
+
+def __test_corrected_session_stamps_keep_the_grid__(tmp_path):
+    """
+    Every intraday bar stamper drops a weekday grid origin inside a corrected session.
+
+    The holiday's 08:30 and 08:40 5-minute bars belong to the 08:15 30-minute bar, the
+    early-close date's to the 08:30 one (TradingView TVC:VIX, see
+    ``t40_security/t10_htf/test_109_corrected_session_grid``): in the resampler, the file
+    aggregation and the bar magnifier, each handed the symbol's corrections.
+    """
+    ct, hours, opens, corrections = __test_helper_vix_template()
+    holiday, early = date(2025, 1, 20), date(2025, 11, 28)
+
+    def ms(on: date, h: int, mi: int) -> int:
+        return __test_helper_ms(ct, on.year, on.month, on.day, h, mi)
+
+    resampler = Resampler.get_resampler('30')
+    stamps = {(on, h, mi): resampler.get_bar_time(ms(on, h, mi), ct, opens, hours,
+                                                  corrections=corrections)
+              for on in (holiday, early) for h, mi in ((8, 30), (8, 40), (8, 45))}
+    assert stamps == {(holiday, 8, 30): ms(holiday, 8, 15), (holiday, 8, 40): ms(holiday, 8, 15),
+                      (holiday, 8, 45): ms(holiday, 8, 45), (early, 8, 30): ms(early, 8, 30),
+                      (early, 8, 40): ms(early, 8, 30), (early, 8, 45): ms(early, 8, 30)}
+
+    subs = [OHLCV(timestamp=ms(on, h, mi), open=1.0, high=1.0, low=1.0, close=1.0, volume=1.0)
+            for on in (holiday, early) for h, mi in ((8, 15), (8, 20), (8, 30), (8, 40), (8, 45))]
+    expected = [(ms(holiday, 8, 15), 4.0), (ms(holiday, 8, 45), 1.0),
+                (ms(early, 8, 15), 2.0), (ms(early, 8, 30), 3.0)]
+
+    source, target = tmp_path / 'vix5.ohlcv', tmp_path / 'vix30.ohlcv'
+    with OHLCVWriter(source, '5') as w:
+        for bar in subs:
+            w.write(bar)
+    aggregate_ohlcv(source, target, '30', tz=ct, session_starts=opens, opening_hours=hours,
+                    sym_type='index', source_tf='5', corrections=corrections)
+    with OHLCVReader(target) as r:
+        assert [(c.timestamp, c.volume) for c in r.read_from(r.start_timestamp)] == expected
+
+    windows = BarMagnifier(subs, '30', tz=ct, session_starts=opens, opening_hours=hours,
+                           sym_type='index', source_tf='5', corrections=corrections)
+    assert [(w.aggregated.timestamp, w.aggregated.volume) for w in windows] == expected

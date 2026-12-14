@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone as dt_timezone, date, time as dt_time
+from collections.abc import Iterable, Mapping, Sequence
 from typing import ClassVar, TYPE_CHECKING
 from functools import lru_cache
 from zoneinfo import ZoneInfo
@@ -77,10 +78,99 @@ def _candidate_opens_sec(
     return tuple(opens)
 
 
+def grid_origins_on(
+        day: date,
+        origins: 'Iterable[SymInfoSession]',
+        corrections: 'Mapping[date, Sequence[SymInfoInterval]] | None',
+) -> tuple[dt_time, ...]:
+    """
+    The times of day the weekly grid origins ``origins`` stand at on the date ``day``.
+
+    An origin restarts the grid after a pause of the weekly schedule. On a corrected date
+    (an explicit correction, or a date of an older session era as ``corrections.get``
+    answers it) whose hours trade through that pause, the origin is no origin: one strictly
+    inside a session opening on that date is dropped. MEASURED (TradingView, TVC:VIX
+    15/30/60, 2025): on the 02:15-10:30 CT holiday sessions the 30 and 60 grids run on from
+    02:15 through 08:30 (30: 07:45, 08:15, 08:45), while the early-close dates, whose
+    corrected hours keep the 08:26-08:30 pause, restart them at 08:30.
+
+    The one rule of every consumer of the grid: the bar stamps
+    (:meth:`Resampler.get_bar_time`) and the context bar closes
+    (:func:`~pynecore.core.security._day_bucket_bounds`) must agree on it.
+
+    :param day: The exchange-local calendar date.
+    :param origins: Weekly grid origins (``SymInfoSession``), any weekday.
+    :param corrections: ``SymInfo.session_corrections``, or ``None``.
+    :return: The origins of ``day``'s weekday that stand on ``day``, as times of day.
+    """
+    weekday = day.weekday()
+    times = tuple(origin.time for origin in origins if origin.day == weekday)
+    if not times or not corrections:
+        return times
+    corrected = corrections.get(day)
+    if corrected is None:
+        return times
+    spans = []
+    for interval in corrected:
+        if interval.day != weekday:
+            continue
+        start = interval.start.hour * 3600 + interval.start.minute * 60 + interval.start.second
+        end = interval.end.hour * 3600 + interval.end.minute * 60 + interval.end.second
+        if crosses_midnight(interval.start, interval.end):
+            end += 86400
+        spans.append((start, end))
+    return tuple(t for t in times
+                 if not any(start < t.hour * 3600 + t.minute * 60 + t.second < end
+                            for start, end in spans))
+
+
+# Candidate opens of corrected templates per (ordinal, tz, session_starts, corrections
+# id), matched by identity: the corrections object is held, so an id is never reused
+_CORRECTED_OPENS_MEMO: dict[tuple, tuple[object, tuple[int, ...]]] = {}
+_CORRECTED_OPENS_MEMO_MAX = 4096
+
+
+def _corrected_candidate_opens_sec(
+        ordinal: int,
+        tz: ZoneInfo | dt_timezone | None,
+        session_starts: 'tuple[SymInfoSession, ...]',
+        corrections: 'Mapping[date, Sequence[SymInfoInterval]]',
+) -> tuple[int, ...]:
+    """
+    :func:`_candidate_opens_sec` of a symbol with session corrections: each of the two
+    dates keeps only the opens :func:`grid_origins_on` leaves standing on it.
+
+    :param ordinal: Proleptic Gregorian ordinal of the bar's local date.
+    :param tz: Exchange timezone the opens are stamped in. ``None`` uses local time.
+    :param session_starts: Per-trading-day primary opens (``SymInfoSession``).
+    :param corrections: ``SymInfo.session_corrections``.
+    :return: Opening instants in epoch seconds, sorted newest first.
+    """
+    key = (ordinal, tz, session_starts, id(corrections))
+    hit = _CORRECTED_OPENS_MEMO.get(key)
+    if hit is not None and hit[0] is corrections:
+        return hit[1]
+    local_date = date.fromordinal(ordinal)
+    opens: list[int] = []
+    for delta in (0, 1):
+        d = local_date - timedelta(days=delta)
+        for t in grid_origins_on(d, session_starts, corrections):
+            opens.append(int(datetime(
+                d.year, d.month, d.day, t.hour, t.minute, t.second, tzinfo=tz,
+            ).timestamp()))
+    opens.sort(reverse=True)
+    result = tuple(opens)
+    if len(_CORRECTED_OPENS_MEMO) >= _CORRECTED_OPENS_MEMO_MAX:
+        _CORRECTED_OPENS_MEMO.clear()
+    _CORRECTED_OPENS_MEMO[key] = (corrections, result)
+    return result
+
+
 def _session_anchor_sec(
         t_sec: int,
         tz: ZoneInfo | dt_timezone | None,
         session_starts: 'list[SymInfoSession]',
+        corrections: 'Mapping[date, Sequence[SymInfoInterval]] | None' = None,
 ) -> int:
     """
     Epoch seconds of the session open anchoring ``t_sec``'s trading session.
@@ -97,6 +187,8 @@ def _session_anchor_sec(
     :param t_sec: Bar timestamp in epoch seconds.
     :param tz: Exchange timezone for locating session opens. ``None`` uses local time.
     :param session_starts: Per-trading-day primary opens (``SymInfoSession``).
+    :param corrections: ``SymInfo.session_corrections``: a corrected date keeps only the
+                        opens :func:`grid_origins_on` leaves standing on it.
     :return: Anchor (session-open) time in epoch seconds, or 0 if none applies.
     """
     if tz is not None:
@@ -104,7 +196,12 @@ def _session_anchor_sec(
     else:
         local_date = datetime.fromtimestamp(t_sec).date()
 
-    for open_sec in _candidate_opens_sec(local_date.toordinal(), tz, tuple(session_starts)):
+    if corrections:
+        opens = _corrected_candidate_opens_sec(
+            local_date.toordinal(), tz, tuple(session_starts), corrections)
+    else:
+        opens = _candidate_opens_sec(local_date.toordinal(), tz, tuple(session_starts))
+    for open_sec in opens:
         if open_sec <= t_sec:
             return open_sec
     return 0
@@ -790,7 +887,9 @@ class Resampler:
                      session_starts: 'list[SymInfoSession] | None' = None,
                      opening_hours: 'list[SymInfoInterval] | None' = None,
                      mode: str | None = None,
-                     session_opens: 'list[SymInfoSession] | None' = None) -> int:
+                     session_opens: 'list[SymInfoSession] | None' = None,
+                     corrections: 'Mapping[date, Sequence[SymInfoInterval]] | None' = None
+                     ) -> int:
         """
         Calculate the bar opening time for the current timeframe.
 
@@ -851,6 +950,9 @@ class Resampler:
                    Defaults to the :attr:`~pynecore.core.syminfo.SessionAnchors.opens`
                    of a resolved grid passed as ``session_starts``; an empty sequence
                    gives the plain grid slot.
+        :param corrections: ``SymInfo.session_corrections`` of an intraday grid: on a
+                   corrected date an origin inside the date's corrected sessions is no
+                   origin (:func:`grid_origins_on`). Intraday only.
         :return: Bar opening time in milliseconds
         """
         if self._windowed:
@@ -890,7 +992,7 @@ class Resampler:
             else:
                 # Session-anchored grid. Anchor and step in absolute epoch
                 # seconds so the boundaries stay correct across DST transitions.
-                anchor_sec = _session_anchor_sec(current_time_sec, tz, starts)
+                anchor_sec = _session_anchor_sec(current_time_sec, tz, starts, corrections)
                 bar_start_sec = anchor_sec + (
                     (current_time_sec - anchor_sec) // tf_seconds) * tf_seconds
                 if session_opens is None and isinstance(starts, SessionAnchors):
@@ -899,7 +1001,8 @@ class Resampler:
                     # A grid aligned before the open stamps the session's first bar at
                     # the open. MEASURED (TradingView, HKEX:700, 2026-11-27): 60-minute
                     # bars 09:30, 10:00, 11:00 on a grid from 09:00
-                    open_sec = _session_anchor_sec(current_time_sec, tz, session_opens)
+                    open_sec = _session_anchor_sec(
+                        current_time_sec, tz, session_opens, corrections)
                     if bar_start_sec < open_sec and anchor_sec <= open_sec:
                         bar_start_sec = open_sec
 

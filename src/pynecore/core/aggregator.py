@@ -216,6 +216,7 @@ def aggregate_ohlcv(
         prefix: str | None = None,
         volume_error: tuple[str, str] = VOLUME_ERROR_AGGREGATE,
         session_anchors: list[SymInfoAnchor] | None = None,
+        corrections: dict | None = None,
 ) -> tuple[int, int]:
     """
     Aggregate OHLCV data from a lower timeframe file to a higher timeframe file.
@@ -253,6 +254,9 @@ def aggregate_ohlcv(
                that holds both +inf and -inf (see :func:`_merge_candles`)
     :param session_anchors: ``SymInfo.session_anchors``: TradingView's session starts,
                which replace the ones derived from ``session_starts``
+    :param corrections: ``SymInfo.session_corrections``: a corrected date's intraday grid
+               keeps only the origins
+               :func:`~pynecore.core.resampler.grid_origins_on` leaves standing
     :return: Tuple of (source_candles_read, target_candles_written)
     :raises ValueError: If ``target_path`` is the source file (also via a symlink
                or hard link) — truncating it would destroy the input before it is read
@@ -314,7 +318,8 @@ def aggregate_ohlcv(
                     candle.timestamp if bar_end is None else bar_end.last_ms(candle.timestamp),
                     tz=tz,
                     session_starts=grid_starts,
-                    opening_hours=opening_hours, mode=mode, session_opens=grid_opens)
+                    opening_hours=opening_hours, mode=mode, session_opens=grid_opens,
+                    corrections=corrections)
 
                 if current_bar_time is not None and bar_time != current_bar_time:
                     # New bar boundary — flush the window

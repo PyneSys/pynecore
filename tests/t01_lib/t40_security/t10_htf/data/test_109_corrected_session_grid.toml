@@ -1,0 +1,286 @@
+[symbol]
+prefix = "TVC"
+description = "VOLATILITY S&P 500"
+ticker = "VIX"
+currency = "USD"
+#basecurrency =
+period = "15"
+type = "index"
+mintick = 0.01000000
+pricescale = 100
+minmove = 1
+pointvalue = 1.00000000
+mincontract = 0.10000000
+timezone = "America/Chicago"
+session = "regular"
+volumetype = "n/a"
+#avg_spread =
+#taker_fee =
+#maker_fee =
+country = "US"
+#sector =
+#industry =
+#isin =
+#expiration_date =
+#current_contract =
+#employees =
+#shareholders =
+#shares_outstanding_total =
+#shares_outstanding_float =
+#recommendations_buy =
+#recommendations_buy_strong =
+#recommendations_date =
+#recommendations_hold =
+#recommendations_sell =
+#recommendations_sell_strong =
+#recommendations_total =
+#target_price_average =
+#target_price_high =
+#target_price_low =
+#target_price_median =
+#target_price_date =
+#target_price_estimates =
+
+# Opening hours
+[[opening_hours]]
+day = 0
+start = "02:15:00"
+end = "08:26:00"
+
+[[opening_hours]]
+day = 0
+start = "08:30:00"
+end = "15:16:00"
+
+[[opening_hours]]
+day = 1
+start = "02:15:00"
+end = "08:26:00"
+
+[[opening_hours]]
+day = 1
+start = "08:30:00"
+end = "15:16:00"
+
+[[opening_hours]]
+day = 2
+start = "02:15:00"
+end = "08:26:00"
+
+[[opening_hours]]
+day = 2
+start = "08:30:00"
+end = "15:16:00"
+
+[[opening_hours]]
+day = 3
+start = "02:15:00"
+end = "08:26:00"
+
+[[opening_hours]]
+day = 3
+start = "08:30:00"
+end = "15:16:00"
+
+[[opening_hours]]
+day = 4
+start = "02:15:00"
+end = "08:26:00"
+
+[[opening_hours]]
+day = 4
+start = "08:30:00"
+end = "15:16:00"
+
+# Session starts
+[[session_starts]]
+day = 0
+time = "02:15:00"
+
+[[session_starts]]
+day = 0
+time = "08:30:00"
+
+[[session_starts]]
+day = 1
+time = "02:15:00"
+
+[[session_starts]]
+day = 1
+time = "08:30:00"
+
+[[session_starts]]
+day = 2
+time = "02:15:00"
+
+[[session_starts]]
+day = 2
+time = "08:30:00"
+
+[[session_starts]]
+day = 3
+time = "02:15:00"
+
+[[session_starts]]
+day = 3
+time = "08:30:00"
+
+[[session_starts]]
+day = 4
+time = "02:15:00"
+
+[[session_starts]]
+day = 4
+time = "08:30:00"
+
+# Session ends
+[[session_ends]]
+day = 0
+time = "08:26:00"
+
+[[session_ends]]
+day = 0
+time = "15:16:00"
+
+[[session_ends]]
+day = 1
+time = "08:26:00"
+
+[[session_ends]]
+day = 1
+time = "15:16:00"
+
+[[session_ends]]
+day = 2
+time = "08:26:00"
+
+[[session_ends]]
+day = 2
+time = "15:16:00"
+
+[[session_ends]]
+day = 3
+time = "08:26:00"
+
+[[session_ends]]
+day = 3
+time = "15:16:00"
+
+[[session_ends]]
+day = 4
+time = "08:26:00"
+
+[[session_ends]]
+day = 4
+time = "15:16:00"
+
+# TradingView session starts: the intraday bar grid starts here (or
+# at `align`) and daily bars are stamped here
+[[session_anchors]]
+day = 0
+time = "02:15:00"
+
+[[session_anchors]]
+day = 0
+time = "08:30:00"
+
+[[session_anchors]]
+day = 1
+time = "02:15:00"
+
+[[session_anchors]]
+day = 1
+time = "08:30:00"
+
+[[session_anchors]]
+day = 2
+time = "02:15:00"
+
+[[session_anchors]]
+day = 2
+time = "08:30:00"
+
+[[session_anchors]]
+day = 3
+time = "02:15:00"
+
+[[session_anchors]]
+day = 3
+time = "08:30:00"
+
+[[session_anchors]]
+day = 4
+time = "02:15:00"
+
+[[session_anchors]]
+day = 4
+time = "08:30:00"
+
+# Effective-dated session history (optional).
+#
+# Markets occasionally change their trading hours. A single static schedule then
+# mis-confirms the part of a backtest that falls on the other side of the change.
+# Add [[session_schedules]] blocks below -- oldest first, each self-contained --
+# to describe that history. `effective_from` MUST be the first line of its block
+# (an exchange-local trading-day date). A bar whose trading day is on or after a
+# block's date uses that block; a date before the earliest block uses the
+# earliest block. The flat opening_hours / session_starts / session_ends above
+# are regenerated from the NEWEST variant on save, so edit the variants here, not
+# the flat blocks.
+#
+# Example -- a market whose night session END moved 23:30 -> 23:00 on 2026-01-12:
+#
+# [[session_schedules]]
+# effective_from = 2025-06-01
+# [[session_schedules.opening_hours]]
+# day = 0
+# start = "10:00:00"
+# end = "18:00:00"
+# [[session_schedules.opening_hours]]
+# day = 0
+# start = "21:00:00"
+# end = "23:30:00"
+# [[session_schedules.session_starts]]
+# day = 0
+# time = "10:00:00"
+# [[session_schedules.session_ends]]
+# day = 0
+# time = "23:30:00"
+#
+# [[session_schedules]]
+# effective_from = 2026-01-12
+# [[session_schedules.opening_hours]]
+# day = 0
+# start = "10:00:00"
+# end = "18:00:00"
+# [[session_schedules.opening_hours]]
+# day = 0
+# start = "21:00:00"
+# end = "23:00:00"
+# [[session_schedules.session_starts]]
+# day = 0
+# time = "10:00:00"
+# [[session_schedules.session_ends]]
+# day = 0
+# time = "23:00:00"
+
+# Single-day calendar exceptions: dates whose trading hours
+# differ from the weekly schedule. Empty opening_hours = closed.
+[[session_corrections]]
+opening_hours = [{ start = "02:15:00", end = "08:26:00" }, { start = "08:30:00", end = "15:16:00" }]
+dates = [2022-05-30]
+
+[[session_corrections]]
+opening_hours = [{ start = "02:15:00", end = "10:30:00" }]
+dates = [2023-01-16, 2023-02-20, 2023-05-29, 2023-06-19, 2023-07-04, 2023-09-04, 2023-11-23, 2024-01-15, 2024-02-19, 2024-05-27, 2024-06-19, 2024-07-04, 2024-11-28, 2025-01-20, 2025-02-17, 2025-05-26, 2025-06-19, 2025-07-04, 2025-09-01, 2025-11-27]
+
+[[session_corrections]]
+opening_hours = [{ start = "02:15:00", end = "08:26:00" }, { start = "08:30:00", end = "12:16:00" }]
+dates = [2023-07-03, 2023-11-24, 2024-07-03, 2024-11-29, 2024-12-24, 2025-07-03, 2025-11-28, 2025-12-24, 2026-11-27, 2026-12-24]
+
+[[session_corrections]]
+opening_hours = [{ start = "02:15:00", end = "08:26:00" }]
+dates = [2025-01-09]
+
+[download]
+provider = "tradingview:TVC:VIX@15"

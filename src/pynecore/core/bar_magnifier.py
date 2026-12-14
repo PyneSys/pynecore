@@ -61,6 +61,7 @@ class BarMagnifier:
             source_tf: str | None = None,
             prefix: str | None = None,
             session_anchors: list[SymInfoAnchor] | None = None,
+            corrections: dict | None = None,
     ):
         """
         :param ohlcv_iter: Iterator of sub-timeframe OHLCV candles
@@ -86,11 +87,15 @@ class BarMagnifier:
             TradingView's session starts and grid origins, which replace the ones derived
             from ``session_starts`` (the same grid as
             :func:`~pynecore.core.aggregator.aggregate_ohlcv`).
+        :param corrections: ``SymInfo.session_corrections``: a corrected date's intraday
+            grid keeps only the origins :func:`~pynecore.core.resampler.grid_origins_on`
+            leaves standing.
         """
         self._ohlcv_iter = ohlcv_iter
         self._resampler = Resampler.get_resampler(chart_tf)
         self._tz = tz
         self._opening_hours = opening_hours
+        self._corrections = corrections
 
         modifier, multiplier = _process_tf(chart_tf)
         self._modifier = modifier
@@ -145,7 +150,7 @@ class BarMagnifier:
             last_ms, tz=self._tz,
             session_starts=self._grid_starts,
             opening_hours=self._opening_hours, mode=self._mode,
-            session_opens=self._grid_opens)
+            session_opens=self._grid_opens, corrections=self._corrections)
         return bar_time, bar_time
 
     def __iter__(self) -> Iterator[MagnifiedWindow]:

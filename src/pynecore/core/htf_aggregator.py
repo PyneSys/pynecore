@@ -92,13 +92,14 @@ class HTFAggregator:
 
     __slots__ = ('_timeframe', '_tz', '_resampler', '_state', '_session_starts',
                  '_chart_span_ms', '_opening_hours', '_grid_mode', '_period_ms',
-                 'also_closed')
+                 '_corrections', 'also_closed')
 
     def __init__(self, timeframe: str, tz: 'ZoneInfo',
                  session_starts: 'list | None' = None,
                  chart_span_ms: int = 0,
                  opening_hours: 'list | None' = None,
-                 grid_mode: str | None = None):
+                 grid_mode: str | None = None,
+                 corrections: 'dict | None' = None):
         self._timeframe = timeframe
         self._tz = tz
         self._resampler = Resampler.get_resampler(timeframe)
@@ -106,6 +107,9 @@ class HTFAggregator:
         # Intraday session anchoring (TradingView aligns HTF bars to the session
         # open). ``None`` keeps the pure clock-floor — see ``Resampler.get_bar_time``.
         self._session_starts = session_starts
+        # The symbol's ``session_corrections``: a corrected date's intraday grid keeps
+        # only the origins ``resampler.grid_origins_on`` leaves standing.
+        self._corrections = corrections
         # Trading-day roll and scheduled-day calendar of the multi-period
         # (nD/nW/nM) grid. ``None`` lets the resampler infer both.
         self._opening_hours = opening_hours
@@ -152,7 +156,8 @@ class HTFAggregator:
         """
         return self._resampler.get_bar_time(
             chart_time_ms, self._tz, self._session_starts,
-            self._opening_hours, self._grid_mode)
+            self._opening_hours, self._grid_mode,
+            corrections=self._corrections)
 
     def update(
         self,
@@ -200,7 +205,8 @@ class HTFAggregator:
         """
         period_start = self._resampler.get_bar_time(
             chart_time_ms, self._tz, self._session_starts,
-            self._opening_hours, self._grid_mode)
+            self._opening_hours, self._grid_mode,
+            corrections=self._corrections)
 
         closed: DevelopingBar | None = None
         self.also_closed = None
@@ -247,7 +253,7 @@ class HTFAggregator:
             period_complete = bool(self._chart_span_ms) and self._resampler.get_bar_time(
                 chart_time_ms + self._chart_span_ms, self._tz,
                 self._session_starts, self._opening_hours,
-                self._grid_mode) != period_start
+                self._grid_mode, corrections=self._corrections) != period_start
             # A bar that completes the period may also run PAST its end: its last
             # millisecond lies in a later period (a 3-minute bar opening at 02:03
             # under a 5-minute period ends at 02:06). Only a bar that reaches the
@@ -255,7 +261,7 @@ class HTFAggregator:
             if period_complete and self._resampler.get_bar_time(
                     chart_time_ms + self._chart_span_ms - 1, self._tz,
                     self._session_starts, self._opening_hours,
-                    self._grid_mode) != period_start:
+                    self._grid_mode, corrections=self._corrections) != period_start:
                 state.exact = False
         if chart_confirmed and period_complete:
             if closed is None:

@@ -764,7 +764,8 @@ def aggregate(
                 session_starts=syminfo.session_starts,
                 opening_hours=syminfo.opening_hours,
                 sym_type=syminfo.type, source_tf=source_tf, prefix=syminfo.prefix,
-                session_anchors=syminfo.session_anchors if syminfo.session == 'regular' else None)
+                session_anchors=syminfo.session_anchors if syminfo.session == 'regular' else None,
+                corrections=syminfo.session_corrections or None)
         except Exception as e:
             secho(f"Error during aggregation: {e}", err=True, fg=colors.RED)
             raise Exit(1)

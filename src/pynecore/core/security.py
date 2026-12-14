@@ -465,6 +465,9 @@ class SecurityState:
     # of being inferred from opens alone — the last trading day of an overnight
     # market's week ends without a new open (see ``overnight_opens``).
     session_opening_hours: 'list[SymInfoInterval] | None' = None
+    # The security's own ``session_corrections``: a corrected date's grid keeps only the
+    # origins :func:`~pynecore.core.resampler.grid_origins_on` leaves standing.
+    session_corrections: 'dict[date, tuple[SymInfoInterval, ...]] | None' = None
 
     # Daily/weekly/monthly HTF confirmation (chart-side). The child's data file
     # realizes the actual trading calendar, so confirmation rides the child's
@@ -795,7 +798,8 @@ def _get_confirmed_time(state: SecurityState, chart_time: int,
             assert resampler is not None
             return resampler.get_bar_time(
                 chart_time, state.session_tz, state.session_starts,
-                state.session_opening_hours, aggregator.grid_mode)
+                state.session_opening_hours, aggregator.grid_mode,
+                corrections=state.session_corrections)
         return aggregator.period_start(chart_time)
 
     if (ALLOW_LOOKAHEAD and state.lookahead is Lookahead.ON
@@ -841,10 +845,10 @@ def _get_confirmed_time(state: SecurityState, chart_time: int,
         # open, using the security's own exchange timezone.
         period = resampler.get_bar_time(
             asof, state.session_tz, state.session_starts,
-            state.session_opening_hours)
+            state.session_opening_hours, corrections=state.session_corrections)
         return resampler.get_bar_time(
             period - 1, state.session_tz, state.session_starts,
-            state.session_opening_hours)
+            state.session_opening_hours, corrections=state.session_corrections)
     period = resampler.get_bar_time(asof, state.tz)
     return resampler.get_bar_time(period - 1, state.tz)
 
@@ -992,6 +996,8 @@ class DevBatchSpec:
         re-ticks (``dev_skip``), so only the period's FIRST chart bar gets a
         developing record.
     :param grid_mode: The aggregator's multi-period grid mode, or ``None``.
+    :param corrections: The context's ``session_corrections`` for its intraday
+        anchoring, or ``None``.
     """
 
     window: 'ChartBarWindow'
@@ -1004,6 +1010,7 @@ class DevBatchSpec:
     chart_calendar: 'BarCalendar | None'
     first_dev_only: bool = False
     grid_mode: str | None = None
+    corrections: 'dict[date, tuple[SymInfoInterval, ...]] | None' = None
 
 
 def next_open_after(opens: list[int], after: int) -> int | None:
@@ -1143,7 +1150,8 @@ def iter_dev_batch_records(spec: DevBatchSpec,
     # not see this walk.
     aggregator = HTFAggregator(
         spec.timeframe, spec.tz, session_starts=spec.session_starts,
-        chart_span_ms=spec.chart_span_ms, grid_mode=spec.grid_mode)
+        chart_span_ms=spec.chart_span_ms, grid_mode=spec.grid_mode,
+        corrections=spec.corrections)
     chart_off = spec.chart_off
     chart_timeframe = spec.chart_timeframe
     last_confirmed = 0
@@ -3870,12 +3878,13 @@ def resolve_session_anchor(
     si: 'SymInfo | None',
     timeframe: str,
     fallback_tz: ZoneInfo,
-) -> 'tuple[list[SymInfoSession] | None, ZoneInfo | None, list[SymInfoInterval] | None]':
+) -> tuple['list[SymInfoSession] | None', ZoneInfo | None, 'list[SymInfoInterval] | None',
+           'dict[date, tuple[SymInfoInterval, ...]] | None']:
     """
     Decide HTF session anchoring for one security context.
 
-    Returns ``(session_starts, session_tz, opening_hours)`` to store on the
-    ``SecurityState`` so ``_get_confirmed_time`` anchors HTF bars to the session
+    Returns ``(session_starts, session_tz, opening_hours, session_corrections)`` to store
+    on the ``SecurityState`` so ``_get_confirmed_time`` anchors HTF bars to the session
     open, or all-``None`` when the market opens on the ``timeframe`` grid (the
     clock-floor fast path). The session starts returned are TradingView's session
     anchors (:meth:`~pynecore.core.syminfo.SymInfo.resolved_session_anchors`). ``session_tz`` is the security's own exchange
@@ -3886,13 +3895,13 @@ def resolve_session_anchor(
     :param fallback_tz: Timezone used if the syminfo timezone is missing/invalid.
     """
     if si is None:
-        return None, None, None
+        return None, None, None, None
     # TradingView's session anchors, not the provider's reopenings (17:00 for a 17:05
     # reopening): the intraday grid origins, the opens of a daily or longer bar. Explicit
     # anchors anchor even a symbol without ``session_starts``.
     opens, grid = si.resolved_session_anchors()
     if not opens:
-        return None, None, None
+        return None, None, None, None
     if si.timezone:
         try:
             # parse_timezone resolves both IANA names and UTC/GMT±HHMM offset
@@ -3913,8 +3922,9 @@ def resolve_session_anchor(
     stamps = getattr(anchors, 'opens', None)
     if (_needs_session_anchor(anchors, si_tz, timeframe)
             or (stamps and _needs_session_anchor(stamps, si_tz, timeframe))):
-        return anchors, si_tz, getattr(si, 'opening_hours', None) or None
-    return None, None, None
+        return (anchors, si_tz, getattr(si, 'opening_hours', None) or None,
+                getattr(si, 'session_corrections', None) or None)
+    return None, None, None, None
 
 
 def _session_bar_closes(
@@ -4154,13 +4164,9 @@ def _day_bucket_bounds(
     it once per date. A date listed in ``corrections`` opens its own sessions instead of
     its weekday's; an overnight interval ends on the following date.
 
-    A weekday grid origin that falls strictly inside a session of a corrected date (an
-    explicit correction, or a date of an older session era as ``corrections.get``
-    answers it) is no origin on that date: the origin restarts the grid after a pause of
-    the weekly schedule, and the corrected hours trade through that pause. TradingView's TVC:VIX 30
-    feed keeps the 02:15 CT grid through 08:30 (07:45, 08:15, 08:45) on its
-    02:15-10:30 holiday sessions, and restarts it at 08:30 on its early-close dates,
-    whose corrected hours keep the 08:26-08:30 pause.
+    The origins are the ones :func:`~pynecore.core.resampler.grid_origins_on` leaves
+    standing on the date: a weekday origin strictly inside a session of a corrected date
+    is none, the same rule the bar stamps follow.
 
     :param day: The exchange-local calendar date.
     :param tz: The security's exchange timezone.
@@ -4169,13 +4175,12 @@ def _day_bucket_bounds(
     :param anchors: The intraday grid origins.
     :return: ``(anchor instants, ((session open, exclusive session end), ...))`` in ms.
     """
-    from .resampler import crosses_midnight
+    from .resampler import crosses_midnight, grid_origins_on
     weekday = day.weekday()
     origins = tuple(
-        int(datetime.combine(day, anchor.time, tzinfo=tz).timestamp() * 1000)
-        for anchor in anchors if anchor.day == weekday)
-    corrected = corrections.get(day) if corrections else None
-    hours = corrected if corrected is not None else opening_hours
+        int(datetime.combine(day, origin, tzinfo=tz).timestamp() * 1000)
+        for origin in grid_origins_on(day, anchors, corrections))
+    hours = corrections.get(day, opening_hours) if corrections else opening_hours
     sessions = []
     for interval in hours:
         if interval.day != weekday:
@@ -4186,9 +4191,6 @@ def _day_bucket_bounds(
             _exclusive_session_end(
                 int(datetime.combine(end_day, interval.end, tzinfo=tz).timestamp() * 1000), tz),
         ))
-    if corrected is not None:
-        origins = tuple(origin for origin in origins
-                        if not any(start < origin < end for start, end in sessions))
     return origins, tuple(sessions)
 
 
@@ -4679,12 +4681,15 @@ def _aligned_slot_end(open_ms: int, cal: BarCalendar, timeframe: str, span_ms: i
     grid = SessionAnchors(cal.session_grid)
     hours = list(cal.opening_hours) or None
     opens = list(cal.session_opens)
-    slot = resampler.get_bar_time(open_ms, cal.tz, grid, hours, session_opens=())
+    slot = resampler.get_bar_time(open_ms, cal.tz, grid, hours, session_opens=(),
+                                  corrections=cal.corrections)
     if slot < open_ms and resampler.get_bar_time(
-            open_ms, cal.tz, grid, hours, session_opens=opens) == open_ms:
+            open_ms, cal.tz, grid, hours, session_opens=opens,
+            corrections=cal.corrections) == open_ms:
         slot_end = slot + span_ms
         if next_open_ms > slot_end and resampler.get_bar_time(
-                next_open_ms, cal.tz, grid, hours, session_opens=opens) != next_open_ms:
+                next_open_ms, cal.tz, grid, hours, session_opens=opens,
+                corrections=cal.corrections) != next_open_ms:
             return open_ms + span_ms
         return slot_end
     return open_ms + span_ms
@@ -5059,6 +5064,7 @@ def setup_security_states(
         anchor_starts: 'list[SymInfoSession] | None' = None
         anchor_tz: ZoneInfo | None = None
         anchor_oh: 'list[SymInfoInterval] | None' = None
+        anchor_corr: 'dict[date, tuple[SymInfoInterval, ...]] | None' = None
         plain_ltf = False
         if is_ltf:
             is_gaps_on = False
@@ -5118,7 +5124,7 @@ def setup_security_states(
                 # cross-symbol HTF in a different exchange session.
                 si = (sec_syminfos.get(sec_id)
                       if sec_syminfos is not None else None) or chart_syminfo
-                anchor_starts, anchor_tz, anchor_oh = resolve_session_anchor(
+                anchor_starts, anchor_tz, anchor_oh, anchor_corr = resolve_session_anchor(
                     si, timeframe, tz)
 
                 if is_same_symbol:
@@ -5129,7 +5135,8 @@ def setup_security_states(
                         timeframe, tz, session_starts=anchor_starts,
                         chart_span_ms=chart_off + 1 if chart_off else 0,
                         grid_mode=(grid_mode(si.type, si.opening_hours, si.prefix)
-                                   if si is not None else None))
+                                   if si is not None else None),
+                        corrections=anchor_corr)
                 elif lookahead_mode is Lookahead.ON:
                     # Cross-symbol HTF + lookahead_on: developing bar cannot
                     # be aggregated from chart OHLCV (wrong instrument). The
@@ -5160,6 +5167,7 @@ def setup_security_states(
             session_starts=anchor_starts,
             session_tz=anchor_tz,
             session_opening_hours=anchor_oh,
+            session_corrections=anchor_corr,
             chart_off=chart_off,
             chart_calendar=chart_calendar,
             chart_timeframe=chart_timeframe,

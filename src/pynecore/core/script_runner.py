@@ -791,6 +791,7 @@ def _resample_finer_security_feed(data_path: str, target_tf: str,
         sym_type=si.type, source_tf=si.period, prefix=si.prefix,
         volume_error=VOLUME_ERROR_SECURITY,
         session_anchors=si.regular_session_anchors,
+        corrections=si.session_corrections or None,
     )
     if target_count == 0:
         # An empty source (no bars) resamples to an empty file; swapping the child
@@ -2679,6 +2680,7 @@ class ScriptRunner:
             first_dev_only=sec_state.dev_skip,
             grid_mode=(sec_state.htf_aggregator.grid_mode
                        if sec_state.htf_aggregator is not None else None),
+            corrections=sec_state.session_corrections,
         )
 
     def run_iter(self, on_progress: Callable[[datetime], None] | None = None,
@@ -2777,7 +2779,8 @@ class ScriptRunner:
                             sym_type=self.syminfo.type,
                             source_tf=self._magnifier_source_tf,
                             prefix=self.syminfo.prefix,
-                            session_anchors=self.syminfo.regular_session_anchors)
+                            session_anchors=self.syminfo.regular_session_anchors,
+                            corrections=self.syminfo.session_corrections or None)
 
     def _magnified_chart_extent(self) -> tuple[int | None, int | None]:
         """The index and the open time of the last chart bar ``--timeframe`` aggregates.
@@ -4249,11 +4252,13 @@ class ScriptRunner:
                         sec_state.session_starts = None
                         sec_state.session_tz = None
                         sec_state.session_opening_hours = None
+                        sec_state.session_corrections = None
                     else:
                         from .security import resolve_session_anchor
                         si = self._sec_syminfos.get(sid) or self.syminfo
                         (sec_state.session_starts, sec_state.session_tz,
-                         sec_state.session_opening_hours) = (
+                         sec_state.session_opening_hours,
+                         sec_state.session_corrections) = (
                             resolve_session_anchor(si, resolved_tf, self.tz))
                     if plain_ltf and sec_state.chart_resampler is None:
                         # Single-period civil D/W/M chart: the LTF target needs
@@ -4286,7 +4291,8 @@ class ScriptRunner:
                             session_starts=sec_state.session_starts,
                             chart_span_ms=(sec_state.chart_off + 1
                                            if sec_state.chart_off else 0),
-                            grid_mode=self._sec_grid_mode(sid))
+                            grid_mode=self._sec_grid_mode(sid),
+                            corrections=sec_state.session_corrections)
                     elif not needs_aggregator and sec_state.htf_aggregator is not None:
                         sec_state.htf_aggregator = None
                     elif (needs_aggregator
@@ -4300,7 +4306,8 @@ class ScriptRunner:
                             session_starts=sec_state.session_starts,
                             chart_span_ms=(sec_state.chart_off + 1
                                            if sec_state.chart_off else 0),
-                            grid_mode=self._sec_grid_mode(sid))
+                            grid_mode=self._sec_grid_mode(sid),
+                            corrections=sec_state.session_corrections)
                     # Cross-symbol HTF + lookahead_on: developing bar cannot be
                     # aggregated from chart OHLCV (wrong instrument). Chart-side
                     # read returns ``na`` for every chart bar inside an open HTF
