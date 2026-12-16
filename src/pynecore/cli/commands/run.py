@@ -560,29 +560,31 @@ def _restart_in_place() -> None:
     os.execv(sys.executable, sys.orig_argv)
 
 
-def _pin_timenow(last_bar_time: int | None) -> None:
-    """Pin ``timenow`` to the final bar of a bounded historical replay.
+def _pin_timenow(instant: int | None) -> None:
+    """Pin ``timenow`` to a fixed instant for a bounded historical replay.
 
     A backtest that reads the real clock is not reproducible: a script gating
     its entries on ``time >= timenow - N days`` measures a different bar set on
     every run, so its result changes from one day to the next and can never be
-    matched against a stored reference again. Anchoring the clock to the last
-    bar of the replayed window makes the run deterministic — the instant that
-    run's world ends. Live runs never call this and keep the system clock.
+    matched against a stored reference again. Pinning the clock makes the run
+    deterministic. ``pyne run`` pins it to the open of the window's last bar,
+    the instant that run's world ends, unless ``--timenow`` names another
+    instant (the moment a reference run computed the script, for example).
+    Live runs never call this and keep the system clock.
 
     Both channels are needed: the environment variable reaches the
     ``request.security`` subprocesses, which import ``pynecore.lib`` fresh under
     the ``spawn`` start method, while the attribute covers this process, which
     imported it long before the data window was known.
 
-    :param last_bar_time: UNIX time (ms) of the window's last bar; ``None``
+    :param instant: UNIX time (ms) ``timenow`` reads for the whole run; ``None``
         (an empty window) leaves the clock alone.
     """
-    if last_bar_time is None:
+    if instant is None:
         return
     from pynecore import lib as _lib
-    os.environ['PYNE_TIMENOW_MS'] = str(last_bar_time)
-    _lib._timenow_ms = last_bar_time
+    os.environ['PYNE_TIMENOW_MS'] = str(instant)
+    _lib._timenow_ms = instant
 
 
 def _print_data_requirements(requirements: DataRequirements, script_name: str) -> None:
