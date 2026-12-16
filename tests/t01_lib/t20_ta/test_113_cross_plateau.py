@@ -10,7 +10,7 @@ from pynecore.lib import script, bar_index, ta
 @script.indicator(title="Cross Plateau", shorttitle="cross_plateau", overlay=False)
 def main():
     # ``ta.cross`` is NOT ``crossover or crossunder``: it remembers the last
-    # tolerantly-unequal relation and stays UNARMED until one exists, so a
+    # strict relation and stays UNARMED until one exists, so a
     # from-the-start equality plateau never fires either way, while an equality
     # run keeps the direction a prior strict relation armed. Expected values
     # measured on TradingView (BINANCE:BTCUSDT 30m, 2026-08): the crossover /

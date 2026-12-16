@@ -463,14 +463,16 @@ def cross(source1: float, source2: float) -> PyneBool:
     :return: True if the source series crossed over the given series
     """
     # Measured: ``ta.cross`` is NOT ``crossover or crossunder``. It remembers the
-    # last TOLERANTLY-unequal relation in a three-state armed flag and fires only on
-    # a STRICT jump out of it. Unlike crossover/crossunder, whose armed state starts
-    # engaged (they fire on the first jump out of a from-the-start equality plateau),
-    # cross starts UNARMED: with no prior strict relation there is no direction to
-    # cross, so a from-the-start equality plateau never fires either way. An equality
-    # run (|diff| <= EPSILON) preserves the armed direction, so a strict relation
-    # before the plateau still arms the jump after it. Probes U/D/E/F/G/H/I on
-    # BINANCE:BTCUSDT 30m, 2026-08.
+    # last STRICT relation in a three-state armed flag and fires on a strict jump
+    # out of it. Unlike crossover/crossunder, whose armed state starts engaged (they
+    # fire on the first jump out of a from-the-start equality plateau), cross starts
+    # UNARMED: with no prior strict relation there is no direction to cross, so a
+    # from-the-start equality plateau never fires either way. Only exact equality
+    # preserves the armed direction, so a strict relation before an equality plateau
+    # still arms the jump after it. There is no tolerance: a step of 1e-12 or 5e-11
+    # (below ``pine_compare.EPSILON``) both fires and re-arms, so above -> 1 ULP
+    # below -> clearly below fires once (probes U/D/F/G/B/W on BINANCE:BTCUSDT 30m,
+    # 2026-08; sub-epsilon probes A/E/F/G/P on CAPITALCOM:EURUSD 30m, 2026-12-16).
     armed: Persistent[int] = 0  # 0 unarmed, -1 last strictly below, +1 last strictly above
     # A bar with an na source is a bool na (false under the two-state bool) and
     # leaves the state alone: TV compares against the last bar where both sources
@@ -478,10 +480,9 @@ def cross(source1: float, source2: float) -> PyneBool:
     if not (source1 == source1 and source2 == source2):
         return NA(bool)
     res = (armed < 0 and source1 > source2) or (armed > 0 and source1 < source2)
-    diff = source1 - source2
-    if diff < -_EPSILON:
+    if source1 < source2:
         armed = -1
-    elif diff > _EPSILON:
+    elif source1 > source2:
         armed = 1
     return res
 
