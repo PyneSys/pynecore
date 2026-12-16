@@ -1105,6 +1105,11 @@ def run(
                                             help='Security data: "TIMEFRAME=data_name" or '
                                                  '"SYMBOL:TIMEFRAME=data_name"',
                                             rich_help_panel="Security Options"),
+        timenow: int | None = Option(None, "--timenow", metavar="MS", min=1,
+                                     help="The instant `timenow` reads on a historical run, in "
+                                          "UNIX milliseconds (default: the time of the last bar). "
+                                          "Set it to the moment a reference run was computed to "
+                                          "reproduce a script that measures time back from now."),
         list_data: bool = Option(False, "--list-data",
                                  help="List the OHLCV data this script needs (from "
                                       "request.security calls) and exit without running.",
@@ -1170,6 +1175,8 @@ def run(
         option_error = history_trades_option_error()
     elif profile and (live or broker):
         option_error = profile_option_error()
+    elif timenow is not None and (live or broker):
+        option_error = InvalidOptionError(option='--timenow', why="a live run reads the clock")
     if option_error is not None:
         secho(f"Error: {option_error.report()}", err=True, fg=colors.RED)
         raise Exit(1)
@@ -1466,7 +1473,7 @@ def run(
                 lib_path_added = True
 
             if not live:
-                _pin_timenow(last_bar_time)
+                _pin_timenow(last_bar_time if timenow is None else timenow)
 
             # Show loading spinner while importing
             with Progress(

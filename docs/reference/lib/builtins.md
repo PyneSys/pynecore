@@ -213,9 +213,9 @@ Current time, UNIX milliseconds. Read it bare.
 
 During a historical run started with `pyne run`, `timenow` is pinned to the open time of the data's
 last bar, so a script that filters on `time >= timenow - ...` gives the same result on every run.
-A live run reads the system clock. When you run a script through
-[`ScriptRunner`](../../programmatic/script-runner.md) yourself, nothing pins it, and it reads the
-system clock.
+`pyne run --timenow MS` pins it to another instant. A live run reads the system clock. When you
+run a script through [`ScriptRunner`](../../programmatic/script-runner.md) yourself, nothing pins
+it, and it reads the system clock.
 
 ### updatetime
 

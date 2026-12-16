@@ -193,6 +193,7 @@ The `run` command supports several options to customize the execution:
 
 - `--from`, `-f`: Start date (UTC) in 'YYYY-MM-DD' or 'YYYY-MM-DD HH:MM:SS' format, or a positive number of days back from now (e.g. `-f 30`). If not specified, it will use the first date in the data. In provider mode, also accepts a negative integer for relative bar count (e.g. `-f -500`); defaults to `-500` bars if omitted.
 - `--to`, `-t`: End date (UTC) in 'YYYY-MM-DD' or 'YYYY-MM-DD HH:MM:SS' format, or a positive number of days back from now (e.g. `-t 7`). If not specified, it will use the last date in the data.
+- `--timenow MS`: The instant `timenow` reads during the run, in UNIX milliseconds. A historical run pins `timenow` to the open time of the last bar by default; set this to reproduce a run computed at a known moment, for example a TradingView reference of a script that measures time back from `timenow`. Not available with `--live`.
 
 Example:
 ```bash
