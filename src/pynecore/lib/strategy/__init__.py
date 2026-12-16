@@ -3079,7 +3079,13 @@ class SimPosition(PositionBase):
             if o.cancelled or o.limit is None or (o.size > 0) != falling:
                 continue
             trigger = self._limit_trigger(o)
-            if (end < trigger <= start) if falling else (start <= trigger < end):
+            # A verified limit reached right at the open is reached on the way
+            # back, at its level: the walk from the open would take it for a gap.
+            if self._limit_pass(o):
+                reached = (end <= trigger <= start) if falling else (start <= trigger <= end)
+            else:
+                reached = (end < trigger <= start) if falling else (start <= trigger < end)
+            if reached:
                 hits.append((trigger, o))
         self._triggered_stop_limits.clear()
         # Chronological: the level nearest the extreme the stretch starts at.
@@ -3088,7 +3094,7 @@ class SimPosition(PositionBase):
             if order.cancelled:
                 continue
             order.filled_by_type = 'profit'
-            self.fill_order(order, trigger)
+            self.fill_order(order, self._limit_level(order))
             activated: list[Order] = []
             self._resolve_filled_entry_exits()
             self._activate_brackets_on_fill(order.order_id, activated)
@@ -3447,7 +3453,13 @@ class SimPosition(PositionBase):
             if hit is None:
                 continue
             level, leg = hit
-            if (end < level <= start) if falling else (start <= level < end):
+            # A verified limit reached right at the open is reached on the way
+            # back, at its level: the walk from the open would take it for a gap.
+            if leg == 'profit' and self._limit_pass(order):
+                reached = (end <= level <= start) if falling else (start <= level <= end)
+            else:
+                reached = (end < level <= start) if falling else (start <= level < end)
+            if reached:
                 hits.append((level, order, leg))
         if not hits:
             return
@@ -3458,7 +3470,7 @@ class SimPosition(PositionBase):
                 continue
             if not self._has_bound(order.order_id):
                 continue
-            p = level
+            p = level if leg == 'loss' else self._limit_level(order)
             if slippage > 0:
                 p += syminfo.mintick * slippage * order.sign
             order.filled_by_type = leg
@@ -3480,24 +3492,34 @@ class SimPosition(PositionBase):
         :return: ``(trigger price, orders)`` pairs in the order the leg reaches them
         """
         book = self.orderbook
-        if self._spread_nodes is None:
+        verify_ticks = lib._script.backtest_fill_limits_assumption
+        # One tick of slack: the range bounds are float sums, the triggers below
+        # are checked exactly
+        verify = syminfo.mintick * (verify_ticks + 1) if verify_ticks else 0.0
+        if self._spread_nodes is None and not verify:
             if rising:
                 return book.iter_levels(min_price=start, max_price=end)
             return book.iter_levels(max_price=start, min_price=end, desc=True)
         low, high = (start, end) if rising else (end, start)
         grouped: dict[float, list[tuple[float, Order]]] = {}
         # A shift only lowers a trigger, by at most the bar's widest spread, so the
-        # levels that far above the range can still trigger inside it.
-        for price, orders in book.iter_levels(min_price=low,
-                                              max_price=high + max(self._spread_nodes)):
+        # levels that far above the range can still trigger inside it. A verified
+        # limit triggers past its level (see :meth:`_limit_pass`), so the levels
+        # up to that far outside the range can trigger inside it too.
+        widest = max(self._spread_nodes) if self._spread_nodes is not None else 0.0
+        for price, orders in book.iter_levels(min_price=low - verify,
+                                              max_price=high + widest + verify):
             for order in orders:
-                shift = self._trigger_shift(order, price == order.stop)
+                is_stop = price == order.stop
+                shift = self._trigger_shift(order, is_stop)
                 trigger = price - shift
                 if shift > 0.0:
                     # The shift is the spread of the node the leg runs to. When the
                     # spread changes along the leg, a level the ask crosses can shift
                     # behind the leg start: it is reached right there.
                     trigger = max(trigger, low) if rising else min(trigger, high)
+                if not is_stop:
+                    trigger = self._verified(order, trigger)
                 if low <= trigger <= high:
                     grouped.setdefault(trigger, []).append((price, order))
         return self._iter_grouped_levels(grouped, rising)
@@ -3666,7 +3688,7 @@ class SimPosition(PositionBase):
                 return False
             # Short limit order (size < 0) triggers when price rises to limit level
             if order.size < 0 and (trigger := self._limit_trigger(order)) <= self.h:
-                p = max(trigger, self._leg_start)
+                p = self._limit_fill_from(order, self._leg_start, trigger)
                 order.filled_by_type = 'profit'
                 self.fill_order(order, p)
                 return True
@@ -3677,16 +3699,17 @@ class SimPosition(PositionBase):
 
         Only an order that became active mid-bar can still be pending here — an
         exit whose entry filled on an earlier leg. The segment starts at the
-        bar's low, so fills land exactly at the trigger price (no open-gap
+        bar's low, so fills land exactly at the level (no open-gap
         clamp like :meth:`_check_high` applies).
         """
         if self._exit_awaits_entry(order):
             return False
         # Short limit (sell back) triggers when price rises to the limit level
         if (order.limit is not None and order.size < 0
-                and (trigger := self._close_leg_trigger(order, False, True)) <= self.c):
+                and self._verified(order, level := self._close_leg_trigger(order, False, True))
+                <= self.c):
             order.filled_by_type = 'profit'
-            self.fill_order(order, trigger)
+            self.fill_order(order, level)
             return True
         # Buy stop triggers when price rises to the stop level
         if (order.stop is not None and order.size > 0
@@ -3786,6 +3809,8 @@ class SimPosition(PositionBase):
         # spread above it: its prices below are on that side, and ``shift`` takes
         # one back to the bid the walk fills at, per node.
         shift, limit_shift = self._trail_shifts(order)
+        # The take-profit leg is reached where it is verified (see _limit_pass)
+        limit_at = self._verified(order, order.limit) if order.limit is not None else 0.0
         # The bar open is the open node; a mid-bar activation stands where the walk does
         node = 0 if start is None else (self._walk_node if 0 <= self._walk_node <= 3 else 0)
         if start is None:
@@ -3865,7 +3890,7 @@ class SimPosition(PositionBase):
                 self._walk_node = nxt_node
                 if nxt > prev:
                     if order.limit is not None and nxt >= (
-                            order.limit + shift[nxt_node] - limit_shift[nxt_node]) and not (
+                            limit_at + shift[nxt_node] - limit_shift[nxt_node]) and not (
                             not armed and offset_price <= 0
                             and order.trail_price <= order.limit
                             and nxt >= order.trail_price):
@@ -3897,7 +3922,7 @@ class SimPosition(PositionBase):
                             stop = new_stop
                 else:
                     if order.limit is not None and prev >= (
-                            order.limit + shift[prev_node] - limit_shift[prev_node]):
+                            limit_at + shift[prev_node] - limit_shift[prev_node]):
                         # The take-profit limit became marketable earlier on
                         # the path (at the open tick or on a prior rising
                         # segment): defer to the price walk so the limit wins.
@@ -3992,7 +4017,7 @@ class SimPosition(PositionBase):
                 self._walk_node = nxt_node
                 if nxt < prev:
                     if order.limit is not None and nxt <= (
-                            order.limit + shift[nxt_node] - limit_shift[nxt_node]) and not (
+                            limit_at + shift[nxt_node] - limit_shift[nxt_node]) and not (
                             not armed and offset_price <= 0
                             and order.trail_price >= order.limit
                             and nxt <= order.trail_price):
@@ -4024,7 +4049,7 @@ class SimPosition(PositionBase):
                             stop = new_stop
                 else:
                     if order.limit is not None and prev <= (
-                            order.limit + shift[prev_node] - limit_shift[prev_node]):
+                            limit_at + shift[prev_node] - limit_shift[prev_node]):
                         # The take-profit limit became marketable earlier on
                         # the path (at the open tick or on a prior falling
                         # segment): defer to the price walk so the limit wins.
@@ -4982,7 +5007,7 @@ class SimPosition(PositionBase):
                 return False
             # Long limit order (size > 0) triggers when price falls to limit level
             if order.size > 0 and (trigger := self._limit_trigger(order)) >= self.l:
-                p = min(self._leg_start, trigger)
+                p = self._limit_fill_from(order, self._leg_start, trigger)
                 order.filled_by_type = 'profit'
                 self.fill_order(order, p)
                 return True
@@ -4993,16 +5018,17 @@ class SimPosition(PositionBase):
 
         Only an order that became active mid-bar can still be pending here — an
         exit whose entry filled on an earlier leg. The segment starts at the
-        bar's high, so fills land exactly at the trigger price (no open-gap
+        bar's high, so fills land exactly at the level (no open-gap
         clamp like :meth:`_check_low` applies).
         """
         if self._exit_awaits_entry(order):
             return False
         # Long limit (buy back) triggers when price falls to the limit level
         if (order.limit is not None and order.size > 0
-                and (trigger := self._close_leg_trigger(order, False, False)) >= self.c):
+                and self._verified(order, level := self._close_leg_trigger(order, False, False))
+                >= self.c):
             order.filled_by_type = 'profit'
-            self.fill_order(order, trigger)
+            self.fill_order(order, level)
             return True
         # Sell stop triggers when price falls to the stop level
         if (order.stop is not None and order.size < 0
@@ -5093,11 +5119,78 @@ class SimPosition(PositionBase):
         assert stop is not None
         return stop - self._trigger_shift(order, True)
 
-    def _limit_trigger(self, order: Order) -> float:
-        """Bid-side price at which the limit level of ``order`` triggers."""
+    @staticmethod
+    def _limit_pass(order: Order) -> float:
+        """How far the price must trade past a limit level before the limit fills.
+
+        ``backtest_fill_limits_assumption = N`` makes a limit fill only once the
+        market moved N ticks past its level in the favourable direction.
+        MEASURED on TradingView (CAPITALCOM:EURUSD 30m, 2026-12-16, N = 0..3,
+        8122 one-bar limit orders each, entries and ``strategy.exit`` take-profits,
+        no exception): with T the level moved N ticks in the favourable direction,
+        an open at or past T fills at the open, a path reaching T (T included)
+        fills at the limit level, and a price past the level by fewer than N
+        ticks fills nothing -- an open 1..N-1 ticks past the level is no gap
+        fill, the path must still reach T.
+
+        :param order: A limit order (or an order with a limit leg).
+        :return: The signed offset from the level to T: negative for a buy limit,
+            positive for a sell limit, zero when the assumption is off.
+        """
+        ticks = lib._script.backtest_fill_limits_assumption
+        if not ticks:
+            return 0.0
+        offset = syminfo.mintick * ticks
+        return -offset if order.size > 0.0 else offset
+
+    def _verified(self, order: Order, price: float) -> float:
+        """The price at which a limit whose level sits at ``price`` is verified.
+
+        The level moved by :meth:`_limit_pass`, back on the tick grid when it
+        lands within 1e-4 tick of it (the bar prices are grid prices, so a level
+        exactly N ticks from the low is reached, as TradingView reaches it in
+        every measured case; see :func:`_price_round` for the 1e-4 width).
+
+        :param order: The limit order.
+        :param price: Its bid-side level (or a price in the same space).
+        :return: The verification threshold, ``price`` itself when the
+            assumption is off.
+        """
+        offset = self._limit_pass(order)
+        if not offset:
+            return price
+        return _snap_to_tick(price + offset)
+
+    def _limit_level(self, order: Order) -> float:
+        """Bid-side price a limit fills at when the path reaches its trigger."""
         limit = order.limit
         assert limit is not None
         return limit - self._trigger_shift(order, False)
+
+    def _limit_trigger(self, order: Order) -> float:
+        """Bid-side price at which the limit level of ``order`` triggers.
+
+        It is the level itself unless ``backtest_fill_limits_assumption`` asks
+        for verification (see :meth:`_limit_pass`); the fill price stays the
+        level (:meth:`_limit_level`) or a gapping open (:meth:`_limit_fill_from`).
+        """
+        return self._verified(order, self._limit_level(order))
+
+    def _limit_fill_from(self, order: Order, start: float, trigger: float) -> float:
+        """Fill price of a limit the leg starting at ``start`` reached at ``trigger``.
+
+        A leg that starts at or past the trigger (the bar or sub-bar open gapped
+        through it) fills at its start; otherwise the limit fills at its level.
+        Without verification this is the start clamped to the level.
+
+        :param order: The limit order that triggered.
+        :param start: Price the leg started at.
+        :param trigger: The order's :meth:`_limit_trigger`.
+        :return: The bid-side fill price.
+        """
+        if (start <= trigger) if order.size > 0.0 else (start >= trigger):
+            return start
+        return self._limit_level(order)
 
     def _close_leg_trigger(self, order: Order, stop: bool, rising: bool) -> float:
         """Bid-side trigger price of an order on the closing leg of the walk.
@@ -5514,7 +5607,7 @@ class SimPosition(PositionBase):
             # notion, so that branch keeps reading the open itself.
             fill_price = self._market_fill_price
             if gap_trigger == 'limit' and order.limit is not None:
-                limit = self._limit_trigger(order)
+                limit = self._limit_level(order)
                 fill_price = (max(limit, self._market_fill_price) if order.size < 0
                               else min(limit, self._market_fill_price))
             elif script.slippage > 0:
@@ -7190,6 +7283,25 @@ def _qty_percent_round(qty: float, cap: float) -> float:
 
 
 # noinspection PyShadowingNames
+def _snap_to_tick(price: float) -> float:
+    """Put a price that lies within 1e-4 tick of the tick grid exactly on it.
+
+    The grid price is built as ``ticks * minmove / pricescale``, the form the bar
+    prices are rounded to, so the two compare equal; a price farther off the grid
+    is returned unchanged.
+
+    :param price: The price to snap.
+    :return: The grid price, or ``price`` itself.
+    """
+    pricescale = syminfo.pricescale
+    minmove = syminfo.minmove
+    tick_count = price * pricescale / minmove
+    ticks = round(tick_count)
+    if abs(tick_count - ticks) < 1e-4:
+        return ticks * minmove / pricescale
+    return price
+
+
 def _price_round(price: PyneFloat, direction: int | float) -> PyneFloat:
     """
     Round price to the nearest tick (floor if direction < 0, ceil otherwise)
