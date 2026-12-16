@@ -25,10 +25,10 @@ a Pine Script-compatible calculation and strategy library.
 
 PyneCore is validated against TradingView on <!--wild:scripts_total-->1,512<!--/wild--> published
 TradingView scripts (Pine Script v1–v6, converted to Pyne code with [PyneComp](https://pynesys.io/compiler)):
-all <!--wild:tv_verified-->2,195<!--/wild--> comparable outputs match,
+all <!--wild:tv_verified-->2,210<!--/wild--> comparable outputs match,
 <!--wild:bars_exact_pct-->100.000<!--/wild-->% of
 <!--wild:bars_compared_millions-->269<!--/wild--> million plotted values are bit-identical, and
-<!--wild:strategy_trades-->683,154<!--/wild--> strategy trades match TradingView's timing
+<!--wild:strategy_trades-->688,102<!--/wild--> strategy trades match TradingView's timing
 (snapshot <!--wild:generated_at-->2026-12-16<!--/wild-->, [Pyne in the
 Wild](https://wild.pynesys.io/)). See [Compatibility](./compatibility.md) for details.
 
@@ -150,7 +150,7 @@ Learn more about the NA system in the [Core Concepts](./core-concepts.md#5-na-no
 - **Extensible**: Leverage Python's vast ecosystem alongside PyneCore's capabilities
 - **Open Source**: Core functionality is open source and free to use (Apache 2.0 license)
 - **Modern**: Type hints, error handling, and comprehensive documentation (always improving)
-- **Precise**: All <!--wild:tv_verified-->2,195<!--/wild--> comparable outputs of <!--wild:scripts_total-->1,512<!--/wild--> published TradingView scripts
+- **Precise**: All <!--wild:tv_verified-->2,210<!--/wild--> comparable outputs of <!--wild:scripts_total-->1,512<!--/wild--> published TradingView scripts
   match TradingView; <!--wild:bars_exact_pct-->100.000<!--/wild-->% of <!--wild:bars_compared_millions-->269<!--/wild--> million plotted values are
   bit-identical, and the largest relative gap anywhere is <!--wild:max_rel-->0<!--/wild-->
 
