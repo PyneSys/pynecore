@@ -35,7 +35,7 @@ with PyneComp, run by PyneCore, and every comparable output is compared with Tra
 >   <!--wild:strategies-->757<!--/wild--> strategies; Pine Script v1: <!--wild:pine_v1-->138<!--/wild-->,
 >   v2: <!--wild:pine_v2-->91<!--/wild-->, v3: <!--wild:pine_v3-->85<!--/wild-->, v4: <!--wild:pine_v4-->393<!--/wild-->, v5: <!--wild:pine_v5-->451<!--/wild-->,
 >   v6: <!--wild:pine_v6-->354<!--/wild-->), all converted and run
-> - **<!--wild:tv_verified-->2,166<!--/wild--> / <!--wild:tv_comparable-->2,167<!--/wild-->** outputs comparable with
+> - **<!--wild:tv_verified-->2,167<!--/wild--> / <!--wild:tv_comparable-->2,167<!--/wild-->** outputs comparable with
 >   TradingView verified (<!--wild:plot_outputs-->1,413<!--/wild--> plot outputs, <!--wild:trade_outputs-->754<!--/wild--> strategy trade
 >   lists)
 > - **<!--wild:bars_exact_pct-->100.000<!--/wild-->%** of <!--wild:bars_compared-->265,081,843<!--/wild--> plotted values identical to
