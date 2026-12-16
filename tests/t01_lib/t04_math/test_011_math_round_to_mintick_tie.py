@@ -59,8 +59,10 @@ def __test_negatives_are_symmetric__():
 def __test_off_grid_values_and_zero__():
     """Nothing near a tie takes the exact path, and zero stays zero"""
     assert math.round_to_mintick(0.0) == 0.0
-    assert math.round_to_mintick(1.56789918) == 1.57
-    assert math.round_to_mintick(-1.56789918) == -1.57
+    # TV answers 1 + 0.57, one ulp under the double nearest to 1.57 (probe rtm4,
+    # test_026_math_round_to_mintick_fraction.py)
+    assert math.round_to_mintick(1.56789918) == 1.5699999999999998
+    assert math.round_to_mintick(-1.56789918) == -1.5699999999999998
     assert math.round_to_mintick(94130.46) == 94130.46
 
 

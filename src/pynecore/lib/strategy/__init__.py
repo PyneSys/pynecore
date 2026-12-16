@@ -3800,7 +3800,7 @@ class SimPosition(PositionBase):
             return _trail_deferred
         if self._exit_awaits_entry(order):
             return _trail_deferred
-        round_to_mintick = lib.math.round_to_mintick
+        round_to_tick = lib.math._round_to_tick_grid
         offset_price = syminfo.mintick * order.trail_offset
         slippage = lib._script.slippage
         # The walk's first tick: the bar open, or the fill price that activated
@@ -3839,7 +3839,7 @@ class SimPosition(PositionBase):
                     return _trail_filled
                 # The first tick advances the water mark; with trail_offset == 0
                 # the stop lands on that tick itself and fills there.
-                new_stop = round_to_mintick(start_tick - offset_price)
+                new_stop = round_to_tick(start_tick - offset_price)
                 if new_stop > stop:
                     stop = new_stop
                     if start_tick <= stop:
@@ -3853,7 +3853,7 @@ class SimPosition(PositionBase):
                 # The walk starts beyond the activation level: the trail arms on
                 # its first tick with that tick as its water mark.
                 armed = True
-                stop = round_to_mintick(start_tick - offset_price)
+                stop = round_to_tick(start_tick - offset_price)
                 if start_tick <= stop:
                     p = stop
                     if slippage > 0:
@@ -3906,7 +3906,7 @@ class SimPosition(PositionBase):
                         return _trail_deferred
                     if not armed and nxt >= order.trail_price:
                         armed = True
-                        stop = round_to_mintick(order.trail_price - offset_price)
+                        stop = round_to_tick(order.trail_price - offset_price)
                         if order.trail_price <= stop:
                             # trail_offset == 0: the stop sits on the activation
                             # level and the arming tick itself fills it.
@@ -3917,7 +3917,7 @@ class SimPosition(PositionBase):
                             self.fill_order(order, p - shift[nxt_node])
                             return _trail_filled
                     if armed:
-                        new_stop = round_to_mintick(nxt - offset_price)
+                        new_stop = round_to_tick(nxt - offset_price)
                         if stop is None or new_stop > stop:
                             stop = new_stop
                 else:
@@ -3972,7 +3972,7 @@ class SimPosition(PositionBase):
                     return _trail_filled
                 # The first tick advances the water mark; with trail_offset == 0
                 # the stop lands on that tick itself and fills there.
-                new_stop = round_to_mintick(start_tick + offset_price)
+                new_stop = round_to_tick(start_tick + offset_price)
                 if new_stop < stop:
                     stop = new_stop
                     if start_tick >= stop:
@@ -3986,7 +3986,7 @@ class SimPosition(PositionBase):
                 # The walk starts beyond the activation level: the trail arms on
                 # its first tick with that tick as its water mark.
                 armed = True
-                stop = round_to_mintick(start_tick + offset_price)
+                stop = round_to_tick(start_tick + offset_price)
                 if start_tick >= stop:
                     p = stop
                     if slippage > 0:
@@ -4033,7 +4033,7 @@ class SimPosition(PositionBase):
                         return _trail_deferred
                     if not armed and nxt <= order.trail_price:
                         armed = True
-                        stop = round_to_mintick(order.trail_price + offset_price)
+                        stop = round_to_tick(order.trail_price + offset_price)
                         if order.trail_price >= stop:
                             # trail_offset == 0: the stop sits on the activation
                             # level and the arming tick itself fills it.
@@ -4044,7 +4044,7 @@ class SimPosition(PositionBase):
                             self.fill_order(order, p - shift[nxt_node])
                             return _trail_filled
                     if armed:
-                        new_stop = round_to_mintick(nxt + offset_price)
+                        new_stop = round_to_tick(nxt + offset_price)
                         if stop is None or new_stop < stop:
                             stop = new_stop
                 else:
@@ -4155,7 +4155,7 @@ class SimPosition(PositionBase):
         if trail_price is None:
             return
 
-        round_to_mintick = lib.math.round_to_mintick
+        round_to_tick = lib.math._round_to_tick_grid
         offset_price = syminfo.mintick * order.trail_offset
         # The water mark is on the side that triggers the stop (see _trail_shifts)
         shift = self._trail_shifts(order)[0]
@@ -4186,8 +4186,8 @@ class SimPosition(PositionBase):
                 if close < trail_price:
                     return
                 order.trail_triggered = True
-                order.trail_stop = round_to_mintick(trail_price - offset_price)
-            new_stop = round_to_mintick((high if fold_extreme else close) - offset_price)
+                order.trail_stop = round_to_tick(trail_price - offset_price)
+            new_stop = round_to_tick((high if fold_extreme else close) - offset_price)
             if order.trail_stop is None or new_stop > order.trail_stop:
                 order.trail_stop = new_stop
         elif order.sign > 0:
@@ -4196,8 +4196,8 @@ class SimPosition(PositionBase):
                 if close > trail_price:
                     return
                 order.trail_triggered = True
-                order.trail_stop = round_to_mintick(trail_price + offset_price)
-            new_stop = round_to_mintick((low if fold_extreme else close) + offset_price)
+                order.trail_stop = round_to_tick(trail_price + offset_price)
+            new_stop = round_to_tick((low if fold_extreme else close) + offset_price)
             if order.trail_stop is None or new_stop < order.trail_stop:
                 order.trail_stop = new_stop
 
@@ -5289,8 +5289,8 @@ class SimPosition(PositionBase):
             so the next pass stands where TradingView's re-execution does.
         """
         # We need to round to the nearest tick to get the same results as in TradingView.
-        # ``lib.math.round_to_mintick`` is inlined here (this preamble runs every bar):
-        # OHLC are always plain floats at this point, so its NA branch is dead code.
+        # ``lib.math._round_to_tick_grid`` is inlined here (this preamble runs every bar):
+        # OHLC are always plain floats at this point.
         # The expression shape must stay ``int(x / mintick + 0.5) * minmove / pricescale``
         # (left to right) — see the bit-parity note in ``lib/math.py``.
         mintick = syminfo.mintick
@@ -6638,7 +6638,7 @@ class SimPosition(PositionBase):
             that index — the same bookkeeping the assumed path uses for its own
             nodes, over sub-bar indexes here.
         """
-        # ``lib.math.round_to_mintick`` inlined — sub-bar OHLC are plain floats, and
+        # ``lib.math._round_to_tick_grid`` inlined — sub-bar OHLC are plain floats, and
         # this runs per sub-bar. Expression shape must stay left-to-right (see the
         # bit-parity note in ``lib/math.py``).
         mintick = syminfo.mintick
@@ -7077,7 +7077,7 @@ def _tick_snap(price: float) -> float:
     # and 2840 of 2840 closedtrades.exit_price values reproduce with
     # `round(price / mintick) * mintick`, and closedtrades.profit is exactly
     # `size * (exit - entry)` on those snapped prices. The algebraically equal
-    # `ticks * minmove / pricescale` form (what round_to_mintick uses) misses
+    # `ticks * minmove / pricescale` form (what `lib.math._round_to_tick_grid` uses) misses
     # 438 of the 3408.
     if not (price == price):  # is_na_arg
         return price
@@ -7306,7 +7306,7 @@ def _price_round(price: PyneFloat, direction: int | float) -> PyneFloat:
     """
     Round price to the nearest tick (floor if direction < 0, ceil otherwise)
 
-    Uses `minmove / pricescale` (matches `lib.math.round_to_mintick`), so symbols
+    Uses `minmove / pricescale` (matches `lib.math._round_to_tick_grid`), so symbols
     with `minmove != 1` (e.g. QM1!: pricescale=1000, minmove=25, tick=0.025) snap
     to the actual tick grid instead of `1 / pricescale`.
 

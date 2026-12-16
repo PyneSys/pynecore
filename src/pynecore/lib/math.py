@@ -417,6 +417,39 @@ def round(number: TFI | NA[TFI], precision: PyneInt = na_int) -> PyneFloat | Pyn
     return 0.0 - value if negative else value
 
 
+def _round_fraction(magnitude: float, scale: float) -> float:
+    """
+    Round the fractional part of a non-negative finite number to the grid ``1 / scale``,
+    keeping its integer part: ``i + round(f * scale) / scale``, ties going up.
+
+    :func:`round_to_mintick` below a mintick of 1 (``scale`` is the reciprocal of the
+    mintick). It is :func:`round`'s precision branch, which keeps its own inlined copy
+    because ``math.round`` runs on the per-bar path (a call costs it about 7%): change the
+    two together.
+
+    :param magnitude: A non-negative finite number.
+    :param scale: The reciprocal of the grid step.
+    :return: The rounded number.
+    """
+    fraction = math.fmod(magnitude, 1.0)
+    scaled = fraction * scale
+    units = math.floor(scaled)
+    offset = scaled - units - 0.5
+    # The exact tie decision of `round()`, see there.
+    slack = 1e-9 + scaled * 1.8e-15
+    if -slack < offset < slack:
+        numerator, denominator = fraction.as_integer_ratio()
+        scale_numerator, scale_denominator = scale.as_integer_ratio()
+        numerator *= scale_numerator
+        denominator *= scale_denominator
+        remainder = numerator - units * denominator
+        if remainder * _ROUND_TIE_SCALE >= _ROUND_TIE_HALF * denominator:
+            units += 1
+    elif offset > 0.0:
+        units += 1
+    return magnitude - fraction + units / scale
+
+
 @overload
 def round_to_mintick(number: float | int) -> float: ...
 # The Pyne-typed face for PyCharm, whose indexable Pyne classes the builtin overload
@@ -431,16 +464,45 @@ def round_to_mintick(number: PyneFloat | PyneInt) -> PyneFloat:
     """
     if not (number == number):  # is_na_arg
         return na_float
-    # `mintick = minmove / pricescale` (Pine syminfo), so the position on the tick
-    # grid is `number * pricescale / minmove` -- reconstructed from the int pair, not
-    # divided by the double mintick, which `minmove != 1` symbols (QM1!: mintick=0.025,
-    # pricescale=1000, minmove=25) need anyway and which the tie rule below requires.
-    # TV decides a tie on the EXACT value of that product with the same 1e-10 tolerance
-    # `round()` carries. MEASURED on BINANCE:BTCUSDT 30m: 19999.585, whose product falls
-    # 8.7e-11 short of the tie, rounds UP, while 16384.245 at 1.0e-10 short rounds DOWN
-    # -- yet both products are the very same exactly representable `.5` as a double, so
-    # no double-precision model can separate them. Negatives are symmetric (-1.075 ->
-    # -1.08, -94130.045 -> -94130.04).
+    minmove = syminfo.minmove
+    pricescale = syminfo.pricescale
+    if minmove < pricescale:
+        # Below 1 the mintick rounds like `round()` with a precision: the integer part
+        # is kept and only the fraction goes to the grid, on the scale `1 / mintick`,
+        # whose quotient is the last operation. MEASURED (probes rtm1..rtm4, 2026-12-16,
+        # every column 100%): CAPITALCOM:EURUSD 30m (mintick 1e-5, 438804 values; the
+        # scale is 99999.99999999999, so 1.1532213 -> 1.1532200000000001, not the
+        # nearest double), NSE:NIFTY 30m (0.05, minmove 5), NSE:NIFTY1! 30m (0.1) and
+        # BINANCE:BTCUSDT 30m (0.01: 1.56789918 -> 1.5699999999999998).
+        negative = number < 0.0
+        value = _round_fraction(-number if negative else number, 1.0 / (minmove / pricescale))
+        return 0.0 - value if negative else value
+    # From a mintick of 1 up the whole number goes to the grid: CME:BTC1! 30m (mintick
+    # 5, probe rtm5: 12.3 -> 10, 17.6 -> 20, 95152.5 -> 95155).
+    return _round_to_tick_grid(number)
+
+
+def _round_to_tick_grid(number: float) -> float:
+    """
+    Round a number to the symbol's tick grid as a whole, ties going away from zero:
+    ``units * minmove / pricescale``.
+
+    :func:`round_to_mintick` from a mintick of 1 up, and the strategy engine's trailing
+    stop at every mintick: TradingView rounds a trailing stop this way even where the Pine
+    builtin keeps the integer part apart (CAPITALCOM:EURUSD 30m: four trailing strategies
+    lose their exact quantities and net profit with the builtin's rule).
+
+    :param number: A number, not na.
+    :return: The number on the tick grid.
+    """
+    # `mintick = minmove / pricescale` (Pine syminfo), so the position on the grid is
+    # `number * pricescale / minmove`, reconstructed from the int pair, not divided by the
+    # double mintick. TV decides a tie on the EXACT value of that product with the same
+    # 1e-10 tolerance `round()` carries. MEASURED on BINANCE:BTCUSDT 30m: 19999.585, whose
+    # product falls 8.7e-11 short of the tie, rounds UP, while 16384.245 at 1.0e-10 short
+    # rounds DOWN -- yet both products are the very same exactly representable `.5` as a
+    # double, so no double-precision model can separate them. Negatives are symmetric
+    # (-1.075 -> -1.08, -94130.045 -> -94130.04).
     minmove = syminfo.minmove
     pricescale = syminfo.pricescale
     negative = number < 0.0

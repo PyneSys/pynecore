@@ -300,10 +300,10 @@ class NativeStopState:
     # Empirical mintick for the symbol — needed by the trail step gate.
     mintick: float = 0.0
     # ``minmove`` / ``pricescale`` reconstruct the mintick grid with the same
-    # integer math as Pine ``math.round_to_mintick`` (mintick == minmove /
-    # pricescale), so engine-computed worst-SL floats are snapped to the exact
-    # tick grid the broker stores its stop on before they are compared in
-    # :meth:`on_native_bracket_observed`. ``minmove`` is not always integral
+    # integer math as the engine's tick grid (``lib.math._round_to_tick_grid``,
+    # mintick == minmove / pricescale), so engine-computed worst-SL floats are
+    # snapped to the exact tick grid the broker stores its stop on before they are
+    # compared in :meth:`on_native_bracket_observed`. ``minmove`` is not always integral
     # (e.g. mintick 0.025 yields minmove 2.5, pricescale 100). Both default to
     # the "grid unknown" sentinel (``0``); :meth:`_round_to_tick` is a no-op
     # until the engine passes real symbol values via :meth:`register_parent`.
@@ -1620,9 +1620,10 @@ class NativeFailsafeManager:
     ) -> float | None:
         """Round a price level to the symbol's mintick grid.
 
-        Mirrors :func:`pynecore.lib.math.round_to_mintick` exactly — ties round
-        up, and the grid is reconstructed as ``int(level / mintick + 0.5) *
-        minmove / pricescale`` so awkward ticks (e.g. ``0.025`` →
+        Follows the engine's whole-number tick grid
+        (:func:`~pynecore.lib.math._round_to_tick_grid`) — ties round up, and the
+        grid is reconstructed as ``int(level / mintick + 0.5) * minmove /
+        pricescale`` so awkward ticks (e.g. ``0.025`` →
         ``minmove=2.5``, ``pricescale=100``) do not accumulate float drift. The
         manager is symbol-agnostic — one instance serves many parents across
         symbols — so it cannot read the process-global ``syminfo``; the grid
