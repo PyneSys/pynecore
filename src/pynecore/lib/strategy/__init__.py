@@ -1509,18 +1509,32 @@ class SimPosition(PositionBase):
         return sum(1 for left in bound.values() if _size_round(left) > 0.0)
 
     def _close_group_spent(self, order: Order) -> bool:
-        """True if a ``strategy.close()`` sized from two or more entries lost them all.
+        """True if a ``strategy.close()`` sized from two or more entries dies with them.
 
-        Such a close dies once every entry it was sized from is spent before it
-        fills; a close sized from a single entry closes whatever is open under its
-        id. MEASURED on CAPITALCOM:BTCUSD 30m (pyramiding=5, 1000 cycles per probe):
-        with the id's entries closed by a reversal or by a ``strategy.order`` and
-        the id re-entered ahead of the close in the same body, the close sheds the
-        new entry when it was sized from ONE entry (one qty=2 entry included), and
-        leaves it open when it was sized from TWO (a binding whose trade row an
+        Such a close, once every entry it was sized from is spent before it fills,
+        dies unless the position it meets holds at least as many entries as it was
+        sized from; a close sized from a single entry closes whatever is open under
+        its id. MEASURED on CAPITALCOM:BTCUSD 30m (pyramiding=5, 1000 cycles per
+        probe): with the id's entries closed by a reversal or by a ``strategy.order``
+        and the id re-entered ahead of the close in the same body, the close sheds
+        the new entry when it was sized from ONE entry (one qty=2 entry included),
+        and leaves it open when it was sized from TWO (a binding whose trade row an
         earlier FIFO close consumed counts as one); with only one of two spent, it
-        sheds its full quantity, the new entry included. The wild `20 years old
-        Turtles strategy` reference (BINANCE:BTCUSDT 30m) hits it on two bars.
+        sheds its full quantity, the new entry included.
+
+        A spent close that meets at least as many open entries as it was sized from
+        lives on like a close that outlived its position (see
+        :meth:`_close_outlives_position`): it closes its sized quantity of whatever is
+        open, oldest first, at most the position. MEASURED on CAPITALCOM:EURUSD 60
+        (2026-12-16): ``slowS`` entered 2, 3 or 4 times, then one body of long
+        ``fastL`` 1 (the reversal spends them all), 0-3 short entries under other ids
+        and short ``slowS`` 30, then ``close("slowS")``: sized from 2 it closes against
+        2 and against 3 open entries, sized from 3 against 3, from 4 against 4, and
+        dies against fewer; an earlier FIFO close eating the bound rows and the pyramiding
+        limit change nothing. The wild `20 years old Turtles strategy` reference
+        (CAPITALCOM:EURUSD 30m) closes on 2026-05-20 14:30 (2 entries, 2 open) and
+        not on 2026-01-09 14:00 (3 entries, 2 open), and BINANCE:BTCUSDT 30m hits
+        the dying case on two bars.
         """
         group = order.close_group
         if group is None:
@@ -1528,6 +1542,9 @@ class SimPosition(PositionBase):
         for seq in group:
             if self._binding(seq) is not None:
                 return False
+        if len(self._entry_book) >= len(group):
+            order.outlived_position = True
+            return False
         return True
 
     def _close_outlives_position(self, order: Order) -> bool:
@@ -1549,14 +1566,15 @@ class SimPosition(PositionBase):
         The wild `PPO Bull/Bear Divergence to High/Low Strategy` reference
         (BINANCE:BTCUSDT 30m, 2026-09-17 15:00) hits it.
 
-        A close sized from two or more entries is not kept: it dies with them
-        (see :meth:`_close_group_spent`).
+        A close sized from two or more entries is kept the same way, but at its turn
+        it still dies when the position it meets holds fewer entries than it was
+        sized from (see :meth:`_close_group_spent`).
 
         :return: True if ``order`` is such a close; it is then marked
             :attr:`~Order.outlived_position` and must not be cancelled.
         """
         if (id(order) not in self._batch_waiting or order.order_type is not _order_type_close
-                or not order.is_market_order or order.book_seq is None or order.close_group is not None
+                or not order.is_market_order or order.book_seq is None
                 or order.consumed or order.cancelled):
             return False
         order.outlived_position = True
