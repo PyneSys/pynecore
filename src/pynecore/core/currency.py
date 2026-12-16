@@ -228,26 +228,35 @@ class CurrencyRateProvider:
 
         :param ohlcv_path: OHLCV file backing this pair.
         :param timestamp: Bar time in UNIX seconds, as :func:`get_rate` receives it.
-        :return: Close of the last rate bar that had already closed, or NaN.
+        :return: Close of the rate bar before the one holding the chart time, or NaN.
         """
         if ohlcv_path not in self._file_rate_cache:
             self._load_ohlcv(ohlcv_path)
         timestamps, closes, period_ms = self._file_rate_cache[ohlcv_path]
-        # Without a bar length no bar can be proven closed, and taking it as 0 would hand
-        # out a bar's close at its own open.
-        if not timestamps or period_ms <= 0:
-            return float('nan')
-        # Only an already-CLOSED rate bar may be read. The bar covering the chart bar has
-        # not finished there, so its close is not knowable yet; reading it would be
-        # lookahead. It is also what TradingView does: measured on BINANCE:BTCUSDT, the
-        # account rate on chart day D is COINBASE:USDTUSD's daily close of day D-1, on
-        # 1919/1919 daily bars. A bar stamped ``t`` closes at ``t + period``, so it counts
-        # from chart time ``c`` when ``t <= c - period``.
         # The cache holds OHLCV timestamps, which are milliseconds.
-        idx = bisect.bisect_right(timestamps, timestamp * 1000 - period_ms) - 1
+        time_ms = timestamp * 1000
+        # Only an already-CLOSED rate bar may be read: the bar holding the chart time has
+        # not finished there, so reading it would be lookahead. TradingView answers with
+        # the close of the bar BEFORE the one holding the chart time, i.e.
+        # ``request.security(rate, "D", close[1], lookahead_on)``: a rate bar counts as
+        # closed once the NEXT one has opened, not once its own period has passed.
+        # Measured on CAPITALCOM:EURUSD 30 (sessions open at 17:00 New York) with
+        # FX_IDC:USDGBP (days open at 22:00 UTC): equal on 24374/24374 chart bars,
+        # including the summer Sunday 21:00-22:00 UTC bars, which still read Thursday's
+        # close because Friday's bar stays the latest one until Sunday 22:00. On a
+        # gap-free series this is the day D-1 close (BINANCE:BTCUSDT with
+        # COINBASE:USDTUSD: 1919/1919 daily bars).
+        idx = bisect.bisect_right(timestamps, time_ms) - 1
         if idx < 0:
             return float('nan')
-        return closes[idx]
+        # The file's last bar has no successor to close it. Past its own period it is
+        # taken as closed; without a bar length it never is, since a length of 0 would
+        # hand out its close at its own open.
+        if idx == len(timestamps) - 1 and 0 < period_ms <= time_ms - timestamps[idx]:
+            return closes[idx]
+        if idx == 0:
+            return float('nan')
+        return closes[idx - 1]
 
     @staticmethod
     def _period_ms(declared: str | None, timestamps: list[int]) -> int:

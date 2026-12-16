@@ -168,6 +168,35 @@ def __test_intraday_time_reads_previous_daily_bar__(log):
         assert abs(rate - 1.20) < 1e-9, f"Expected 1.20 (previous day), got {rate}"
 
 
+def __test_rate_bar_closes_when_the_next_one_opens__(log):
+    """Across a weekend gap the latest rate bar stays unread until the next one opens
+
+    Measured on TradingView (CAPITALCOM:EURUSD 30 with FX_IDC:USDGBP, whose days open at
+    22:00 UTC): in summer the chart opens on Sunday at 21:00 UTC, and until the rate
+    feed's Sunday bar opens at 22:00 the engine still answers with Thursday's close, not
+    with the Friday bar whose own period ended on Friday at 22:00.
+    """
+    day = 86400
+    wed = 1751493600  # 2025-07-02 22:00 UTC, the Thursday bar
+    thu = wed + day  # the Friday bar
+    sun = wed + 4 * day  # 2025-07-06 22:00 UTC, the Monday bar
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmpdir = Path(tmpdir)
+        bars = [(wed - day, 0.70), (wed, 0.71), (thu, 0.72), (sun, 0.73), (sun + day, 0.74)]
+        path = _create_test_ohlcv(tmpdir, "USDGBP", bars, currency="GBP", basecurrency="USD")
+
+        provider = CurrencyRateProvider({"FX": path})
+
+        # Friday 12:00: the Friday bar holds the time, so Thursday's bar is the latest closed
+        assert provider.get_rate("USD", "GBP", thu + 14 * 3600) == 0.71
+        # Sunday 21:00 and 21:30: Friday's period has passed, but no later bar has opened
+        assert provider.get_rate("USD", "GBP", sun - 3600) == 0.71
+        assert provider.get_rate("USD", "GBP", sun - 1800) == 0.71
+        # Sunday 22:00: the Monday bar opens and closes Friday's
+        assert provider.get_rate("USD", "GBP", sun) == 0.72
+        assert provider.get_rate("USD", "GBP", sun + day) == 0.73
+
+
 def __test_no_data_returns_nan__(log):
     """Unknown currency pair returns nan"""
     provider = CurrencyRateProvider({})
