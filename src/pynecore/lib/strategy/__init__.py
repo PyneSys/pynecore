@@ -6902,6 +6902,8 @@ def _book_commission(booking: list, qty: float, price: float,
         # ``price * fx * pct / 100`` misses four.
         # Without conversion the rate is the double of the exact decimal
         # price*pct product and takes no rounding of its own (CommProbe1/3/4).
+        # The price in that product is the fill's TICK COUNT in decimal (see
+        # _commission_price), not the materialized double's repr.
         # The caller sampled pv on this bar, but a non-converting run takes the
         # identity latch in _account_point_value and never refreshes _conv_safe --
         # in a process running several scripts that global can still hold the rate
@@ -6912,7 +6914,8 @@ def _book_commission(booking: list, qty: float, price: float,
             rate = price * fx * (commission_value / 100.0)
         else:
             try:
-                rate = float(Decimal(repr(price)) * Decimal(repr(commission_value)) * _DEC_CENT)
+                rate = float(_commission_price(price) * Decimal(repr(commission_value))
+                             * _DEC_CENT)
             except _InvalidOperation:
                 raise _decimal_error('_book_commission', _WHY_INFINITY_TIMES_ZERO) from None
         pointvalue = syminfo.pointvalue
@@ -6924,6 +6927,36 @@ def _book_commission(booking: list, qty: float, price: float,
     else:
         total = _round_cash(commission_value * qty_total)
     return _apply_booking(booking, total, qty_total)
+
+
+def _commission_price(price: float) -> Decimal:
+    """
+    The decimal value of a fill price that a percent commission rate is taken of.
+
+    :param price: The fill price
+    :return: The price's tick count times the mintick, in decimal, when the price is a
+             snapped tick price; otherwise the double's shortest repr
+    """
+    # TV books a fill as a tick count (see _tick_snap) and prices its percent
+    # commission on that count's decimal value. A snapped double can sit an ULP
+    # off its shortest decimal: CAPITALCOM:EURUSD 1.0509 plus one tick of
+    # slippage is 105093 * 0.00001 = 1.0509300000000001, whose repr carries the
+    # dirt into the rate (0.0007881975000000001). Measured on the wild "Acrypto
+    # - Weighted Strategy" (CAPITALCOM:EURUSD 30m, percent commission 0.075,
+    # one tick of slippage): its 2025-02-26 08:30 reversal of 1881 contracts at
+    # that price books 0.0007881975 * 1881 = 1.4825994974999999 -> 1.482599497
+    # on TV, while the dirty rate lands on the tie 1.4825994975 and rounds up
+    # to 1.482599498. With the tick decimal and the double split of
+    # _apply_booking, TV's plotted netprofit, grossprofit and grossloss reproduce
+    # on 24381 of 24381 bars (1893, 3041 and 1893 with the repr; the split alone
+    # does not move them). A price read straight from the bars is already its
+    # shortest decimal, and an off-grid price keeps its repr.
+    mintick = syminfo.mintick
+    if mintick > 0.0 and math.isfinite(price):
+        ticks = math.floor(price / mintick + 0.5)
+        if ticks * mintick == price:
+            return Decimal(ticks) * Decimal(repr(mintick))
+    return Decimal(repr(price))
 
 
 def _book_flat_commission(booking: list, qty: float, commission_value: float) -> float:
@@ -6993,24 +7026,28 @@ def _apply_booking(booking: list, total: float, qty_total: float) -> float:
     if len(booking[2]) == 1 and booking[2][0] == qty_total:
         target = total
     else:
-        # The split is decimal division rounded straight to the cash grid, over
-        # the legs' exact lot counts (see _split_lots): a double quotient falls a
-        # hair short of a split-half tie and misrounds it down (Acrypto -
-        # Weighted Strategy 2026-06-30, a perfect half-half reversal; no probe
-        # order distinguishes the two).
-        total_dec = Decimal(repr(total))
+        # A leg's share is the DOUBLE ``total * (leg_lots / total_lots)`` over the
+        # legs' exact lot counts (see _split_lots), rounded to the cash grid; the
+        # shares add up in decimal. The lot ratio comes first, so a half-half
+        # reversal scales by exactly 0.5 and keeps a split-half tie a tie (Acrypto
+        # - Weighted Strategy on BINANCE:BTCUSDT 30m, 2026-06-30). Measured on the
+        # same script on CAPITALCOM:EURUSD 30m: the 2025-03-20 09:30 reversal of
+        # 8753 + 8831 lots splits 1.429671516 into the exact decimal ties
+        # 0.71166485325 and 0.71800666275, and TV books 0.7116648533 and
+        # 0.7180066627, which is what the doubles 0.7116648532500001 and
+        # 0.7180066627499999 round to. A decimal split rounds both up and leaves
+        # grossloss 1e-10 high for the rest of the run; ``total * leg / total``
+        # misses the BTC half-half tie and breaks from 2025-01-29.
         legs_dec, qty_dec = _split_lots(booking[2], qty_total)
+        if qty_dec.is_zero():
+            raise _decimal_error('_apply_booking', _WHY_DIVISION_BY_ZERO)
+        total_lots = float(qty_dec)
         target_dec = Decimal(0)
         for leg_dec in legs_dec:
-            try:
-                share = _SPLIT_CTX.multiply(total_dec, leg_dec)
-            except _InvalidOperation:
-                raise _decimal_error('_apply_booking', _WHY_INFINITY_TIMES_ZERO) from None
-            try:
-                target_dec += _CASH_CTX.divide(share, qty_dec)
-            except (_DivisionByZero, _InvalidOperation):
-                raise _decimal_error('_apply_booking', _WHY_DIVISION_BY_ZERO if qty_dec.is_zero()
-                                     else _WHY_SPECIAL) from None
+            share = total * (float(leg_dec) / total_lots)
+            if share != share and total == total:
+                raise _decimal_error('_apply_booking', _WHY_INFINITY_TIMES_ZERO)
+            target_dec += Decimal(repr(_round_cash(share)))
         target = float(target_dec)
     # The increment is a decimal difference: a double one leaves dirt past the
     # cash grid (0.7487854999000001) that the next share rounding trips over.
