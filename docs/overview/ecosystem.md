@@ -63,10 +63,10 @@ subset, so tooling can rely on it. See [The `edge` Variant](/docs/reference/scri
 
 [Pyne in the Wild](https://wild.pynesys.io/) is a public, reproducible comparison with TradingView. It converts
 <!--wild:scripts_total-->1,512<!--/wild--> published TradingView scripts with PyneComp, runs them with PyneCore and
-compares every comparable output with TradingView's: all <!--wild:tv_verified-->2,248<!--/wild--> comparable outputs
-match, <!--wild:bars_exact_pct-->100.000<!--/wild-->% of <!--wild:bars_compared_millions-->274<!--/wild--> million plotted
-values are bit-identical, and <!--wild:strategy_trades-->695,559<!--/wild--> strategy trades match TradingView's timing
-(snapshot <!--wild:generated_at-->2026-12-16<!--/wild-->). Each script's source is pinned by a SHA-256 hash, and its
+compares every comparable output with TradingView's: all <!--wild:tv_verified-->2,274<!--/wild--> comparable outputs
+match, <!--wild:bars_exact_pct-->100.000<!--/wild-->% of <!--wild:bars_compared_millions-->277<!--/wild--> million plotted
+values are bit-identical, and <!--wild:strategy_trades-->703,902<!--/wild--> strategy trades match TradingView's timing
+(snapshot <!--wild:generated_at-->2026-12-17<!--/wild-->). Each script's source is pinned by a SHA-256 hash, and its
 result is published individually. See [Compatibility](/docs/overview/compatibility/) for the feature status.
 
 ## What Comes Next
