@@ -3057,11 +3057,22 @@ def wma(source: Series[float], length: int) -> PyneFloat:
     # to per-element ``ff[i]`` reads (the two accumulators are independent, so
     # hoisting the weight sum does not change either sequence), but several
     # times cheaper -- the ``__getitem__`` call dominates, not the arithmetic.
+    #
+    # Measured law (CAPITALCOM:EURUSD 30, 2026-12-17): every partial sum that cancels
+    # to within ``1e-10 * max(1, |sum| + |term|)`` of zero, boundary included, is set
+    # to exactly 0.0 before the walk goes on. A window of price changes (``change(open)``
+    # on a 5-digit quote) hits it on ~1% of the bars, so a residue of a few 2^-52
+    # steps is dropped mid-sum; a constant source below 1e-10 averages to 0.0.
     summ = 0.0
     weight = 0.0
     for y in ff[0:length].oldest:
         weight = weight + 1.0
-        summ = summ + y * weight
+        term = y * weight
+        total = summ + term
+        scale = (summ if summ >= 0.0 else -summ) + (term if term >= 0.0 else -term)
+        if scale < 1.0:
+            scale = 1.0
+        summ = 0.0 if -_EPSILON * scale <= total <= _EPSILON * scale else total
 
     return summ / norm
 
