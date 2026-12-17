@@ -66,7 +66,7 @@ Pine Script, you can instead follow the
 ### How does PyneCore relate to TradingView?
 
 PyneCore is not affiliated with or endorsed by TradingView. It is an independent project that
-implements Pine Script's functionality and execution model in Python. PyneCore is validated against TradingView on <!--wild:scripts_total-->1,512<!--/wild--> published TradingView scripts (Pine Script v1–v6, converted to Pyne code with [PyneComp](https://pynesys.io/compiler)): all <!--wild:tv_verified-->2,301<!--/wild--> comparable outputs match, <!--wild:bars_exact_pct-->100.000<!--/wild-->% of <!--wild:bars_compared_millions-->278<!--/wild--> million plotted values are bit-identical, and <!--wild:strategy_trades-->713,372<!--/wild--> strategy trades match TradingView's timing (snapshot <!--wild:generated_at-->2026-12-17<!--/wild-->, [Pyne in the Wild](https://wild.pynesys.io/)). See [Compatibility](./overview/compatibility.md) for details.
+implements Pine Script's functionality and execution model in Python. PyneCore is validated against TradingView on <!--wild:scripts_total-->1,512<!--/wild--> published TradingView scripts (Pine Script v1–v6, converted to Pyne code with [PyneComp](https://pynesys.io/compiler)): all <!--wild:tv_verified-->2,328<!--/wild--> comparable outputs match, <!--wild:bars_exact_pct-->100.000<!--/wild-->% of <!--wild:bars_compared_millions-->281<!--/wild--> million plotted values are bit-identical, and <!--wild:strategy_trades-->718,931<!--/wild--> strategy trades match TradingView's timing (snapshot <!--wild:generated_at-->2026-12-17<!--/wild-->, [Pyne in the Wild](https://wild.pynesys.io/)). See [Compatibility](./overview/compatibility.md) for details.
 
 ### Is PyneCore free to use?
 
@@ -229,12 +229,12 @@ v3 (<!--wild:pine_v3-->85<!--/wild-->), v4 (<!--wild:pine_v4-->393<!--/wild-->),
 <!--wild:symbol-->BINANCE:BTCUSDT<!--/wild--> <!--wild:timeframe_min-->30<!--/wild-->-minute bars:
 
 - All <!--wild:scripts_total-->1,512<!--/wild--> scripts run.
-- All <!--wild:tv_verified-->2,301<!--/wild--> outputs that can be compared with TradingView are verified
-  (<!--wild:plot_outputs-->1,499<!--/wild--> plot outputs and <!--wild:trade_outputs-->802<!--/wild--> strategy trade lists).
-- Of <!--wild:bars_compared-->278,120,384<!--/wild--> plotted values, <!--wild:bars_exact_pct-->100.000<!--/wild-->% are identical to
+- All <!--wild:tv_verified-->2,328<!--/wild--> outputs that can be compared with TradingView are verified
+  (<!--wild:plot_outputs-->1,517<!--/wild--> plot outputs and <!--wild:trade_outputs-->811<!--/wild--> strategy trade lists).
+- Of <!--wild:bars_compared-->280,616,650<!--/wild--> plotted values, <!--wild:bars_exact_pct-->100.000<!--/wild-->% are identical to
   TradingView to the bit; the rest are within the published band. The largest relative gap
   anywhere is <!--wild:max_rel-->0<!--/wild--> (about <!--wild:max_rel_sig_figures-->17<!--/wild--> significant figures).
-- In all <!--wild:strategies_compared-->709<!--/wild--> strategies with trades, the <!--wild:strategy_trades-->713,372<!--/wild--> trades
+- In all <!--wild:strategies_compared-->709<!--/wild--> strategies with trades, the <!--wild:strategy_trades-->718,931<!--/wild--> trades
   match TradingView's entry and exit timing, and the trade counts are identical.
 
 See [Compatibility](./overview/compatibility.md) for details.
