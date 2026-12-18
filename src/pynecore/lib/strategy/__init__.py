@@ -4359,7 +4359,7 @@ class SimPosition(PositionBase):
         margin = mvs * margin_ratio
         available_funds = equity - margin
 
-        # From 1e7 account-currency units of equity upward the margin-call
+        # From 1e9 equity ticks upward (see _in_tick_regime) the margin-call
         # trigger is an integer-tick comparison on the STRICT side: it fires
         # once the truncated equity tick-count no longer covers the required
         # margin rounded half-up to a tick, even while the float difference
@@ -4372,9 +4372,13 @@ class SimPosition(PositionBase):
         # available funds +0.0132 USD at the bar low, yet TV liquidated one
         # whole contract — the margin rounded up to the next multiple of 10
         # ticks while the equity truncated 4 ticks below it; the open and
-        # high of the same bar stayed on grid and passed).
+        # high of the same bar stayed on grid and passed). The cover is sized
+        # from the same tick shadow on CAPITALCOM:EURUSD 30m, where 1e5 USD is
+        # already 1e10 ticks: Trailing Take Profit Trailing Stop Loss
+        # 2025-12-22 08:00 UTC liquidated 13 x 4 lots (1.64204 USD tick shortfall
+        # / 1.17289), where the float shortfall gives 14.00025 lots.
         mintick = syminfo.mintick
-        big_equity = equity >= 1e7 and mintick and mintick > 0
+        big_equity = _in_tick_regime(equity, mintick)
         big_margin = False
         equity_ticks = 0.0
         margin_ticks = 0.0
@@ -4851,16 +4855,20 @@ class SimPosition(PositionBase):
 
         equity = self.equity if base_equity is None else base_equity
         margin_needed = new_qty * fill_price * pv * margin_ratio
-        # From 1e7 account-currency units of equity upward TV decides the fill
-        # with an integer-tick comparison on the PERMISSIVE side: the entry
-        # fills while the equity rounded half-up to a tick still covers the
-        # truncated tick-count of the required margin — a sub-tick shortfall
-        # fills and the bar-open margin-call path then trims the position (a
-        # sub-lot shortfall liquidates one whole contract). Measured on
-        # BINANCE:BTCUSDT 30m: Hybrid 2025-06-12 22:30 (shortfall 0.0076 USD,
-        # 0.76 tick) FILLED + 1-contract MC at the open, while one-shot
-        # initial_capital replicas 1.00 and 1.81 ticks short both REJECTED.
-        # Below the 1e7 gate TV rejects on a strict "margin exceeds equity":
+        # In the tick regime (see _in_tick_regime) TV decides the fill on the
+        # 10-significant-digit money grid, on the PERMISSIVE side (see
+        # _fill_margin_refused): a shortfall inside the grid fills and the
+        # margin-call path then trims the position (a sub-lot shortfall
+        # liquidates one whole contract). Measured on BINANCE:BTCUSDT 30m, where
+        # the grid unit is one tick from 1e7 USD: Hybrid 2025-06-12 22:30
+        # (shortfall 0.0076 USD, 0.76 tick) FILLED + 1-contract MC at the open,
+        # while one-shot initial_capital replicas 1.00 and 1.81 ticks short both
+        # REJECTED. Measured on BYBIT:WIFUSDT.P 30m (mintick 1e-4, equity 1e6
+        # USD = 1e10 ticks, grid unit 10 ticks): all ten entries the
+        # creation-time gate admitted with the equity 0.1 to 1.9 ticks under the
+        # cost filled at an open equal to the close; a one-tick comparison
+        # refuses the 1.9-tick one, the float comparison all ten.
+        # Below the tick regime TV rejects on a strict "margin exceeds equity":
         # a percent_of_equity entry sized at the signal close fills at the next
         # open, so a positive shortfall means the fill price rose above the
         # sizing price and the position no longer fits — TV rejects it (there is
@@ -4873,8 +4881,8 @@ class SimPosition(PositionBase):
         # error over a full run stays ~1e-13 relative, so 1e-11 separates real
         # overages from noise.
         mintick = syminfo.mintick
-        if equity >= 1e7 and mintick and mintick > 0:
-            return math.floor(equity / mintick + 0.5) < math.floor(margin_needed / mintick)
+        if _in_tick_regime(equity, mintick):
+            return _fill_margin_refused(equity, margin_needed)
         return margin_needed - equity > abs(equity) * 1e-11
 
     def _cancel_same_bar_reversal_closes(self, entry_order: Order) -> None:
@@ -6047,7 +6055,7 @@ class SimPosition(PositionBase):
                 # The checkpoint at the position's FAVORABLE extreme runs
                 # before this leg's fills. Under the float trigger it is a
                 # no-op (available funds only improve toward the favorable
-                # side at margin <= 100%), but the >=1e7 integer-tick trigger
+                # side at margin <= 100%), but the tick-regime integer trigger
                 # can trip there: TV liquidated one contract of a LONG at
                 # H=120300 (Hybrid 2025-10-02 16:00) before the exit limit at
                 # 120290.7 — lower on the same leg — filled the rest.
@@ -7943,6 +7951,38 @@ def _price_f32_offset_k(price: float) -> int:
     return 0
 
 
+def _in_tick_regime(money: float, mintick: float) -> bool:
+    """Tell whether TV judges an account-currency amount on the integer tick grid.
+
+    TV's big-money checks switch from float comparisons to integer tick counts
+    at an equity of 1e9 ticks or 1e7 account units; on BINANCE:BTCUSDT 30m
+    (mintick 0.01), where the switch was bracketed in (9.0e8, 1.01e9] ticks, the
+    two readings coincide. CAPITALCOM:EURUSD 30m (mintick 1e-5, 1e5 USD is
+    already 1e10 ticks) separates them for two checks, both of which switch on
+    TICKS:
+
+    - the creation-time margin check: UT Bot v2 - ATR Trailing Stop,
+      2026-02-19 15:00 UTC, refused a reversal's opening leg whose float cost
+      stayed 3.7e-5 USD inside the equity (cost 10909734336 ticks, rounded to
+      10909734340 on the 10-tick grid, equity 10909734339.7 ticks; see
+      :func:`_tick_gate_admits`);
+    - the margin-call trigger and cover: Trailing Take Profit Trailing Stop
+      Loss, 2025-12-22 08:00 UTC, liquidated 13 x 4 lots from the tick
+      shortfall where the float shortfall gives 14.
+
+    The money-sized entry gate (:func:`_judge_money_entry`) stays on its money
+    threshold: switched to ticks it lifts a 20% percent_of_equity entry of
+    Nadaraya-Watson Envelope Strategy (Non-Repainting) Log Scale (2025-11-27
+    19:30 UTC) to 173560.0 contracts where TV sizes 173559.9. The fill-time
+    check has no EURUSD witness either way and stays as measured on BTC.
+
+    :param money: The amount in account currency
+    :param mintick: The instrument's tick size
+    :return: True when the amount reaches 1e9 ticks
+    """
+    return mintick > 0.0 and money / mintick >= 1e9
+
+
 def _gate_entry_lots(equity_ticks: float, lots: int, rfactor: float,
                      unit_cost: float, mintick: float, price: float) -> int | None:
     """Judge an entry of ``lots`` lots against TV's big-money margin gate.
@@ -7975,6 +8015,16 @@ def _gate_entry_lots(equity_ticks: float, lots: int, rfactor: float,
     k=5 close 69,826..69,980 and k=7 close 97,849..97,912; per-contract
     inflation windows intersect in (4.9975e-6, 5.0555e-6]).
 
+    The sub-1e5 constant is applied only at mintick 0.01, where it was
+    measured and where a USD and a tick constant coincide: on
+    CAPITALCOM:EURUSD 30m (mintick 1e-5) 5e-6 USD per contract is 0.5 tick,
+    which would reject the 2025-01-03 first entry of UT Bot v2 - ATR Trailing
+    Stop that TV fills.
+
+    This is the gate of the money-sized entry (:func:`_judge_money_entry`).
+    The creation-time check of an order runs :func:`_tick_gate_admits`, whose
+    probes this law reproduces only in part.
+
     :param equity_ticks: Raw equity tick count (equity / mintick)
     :param lots: Entry size in lot units
     :param rfactor: Lots per contract (``syminfo._size_round_factor``)
@@ -7995,8 +8045,10 @@ def _gate_entry_lots(equity_ticks: float, lots: int, rfactor: float,
     # 8 * k < 75 * frac, where price = frac * 2^exp (frac in [0.5, 1)).
     # Magnitude: 2^-31 relative for closes >= 1e5; below 1e5 an absolute
     # 5e-6 account currency per contract instead, and the down-step loses
-    # its delta guard (probe census 2026-07-30/31, 378/378 reproduced).
-    if k_off and 8.0 * k_off < 75.0 * math.frexp(price)[0]:
+    # its delta guard (probe census 2026-07-30/31, 378/378 reproduced). The
+    # sub-1e5 constant is only applied at the mintick it was measured on.
+    if (k_off and 8.0 * k_off < 75.0 * math.frexp(price)[0]
+            and (price >= 1e5 or mintick == 0.01)):
         if price >= 1e5:
             inflated = cost * (1.0 + 2.0 ** -31)
             delta = _GATE_DOWN_STEP_DELTA
@@ -8017,7 +8069,118 @@ def _gate_entry_lots(equity_ticks: float, lots: int, rfactor: float,
     return lots - 1
 
 
-# noinspection PyProtectedMember
+# noinspection PyShadowingNames
+def _tick_gate_admits(equity: float, lots: int, rfactor: float, point_value: float,
+                      margin_ratio: float, mintick: float, close: float,
+                      exec_price: float) -> bool:
+    """Judge an entry against TV's creation-time margin gate of the tick regime.
+
+    TV works on 10 significant decimal digits (the grid of
+    :func:`_sig10_money`) and admits the entry when the raw equity reaches the
+    larger of two thresholds, both inclusive:
+
+    - the required margin at the CLOSE, rounded half-up to its grid unit;
+    - the position value at the EXECUTION price (the close plus the slippage
+      of a market order), moved by half of that price's own
+      10-significant-digit unit per contract, floored to its grid, plus half a
+      grid unit, and only then multiplied by the margin ratio.
+
+    The move is upward when the execution price is not the double of its own
+    tick product (``round(price / mintick) * mintick != price``) and downward
+    when it is. So without slippage, on a tick-product close an entry fills
+    with an equity below its cost whenever the cost's grid residue is under
+    half a unit and under the move, and needs half a unit more when the
+    residue lies between the move and half a unit. With slippage a long is
+    judged by the second threshold alone, and a short by the first, which the
+    equity of a short sized for its own execution price never reaches.
+
+    Measured on TradingView with market entries of an explicit qty, 4697 of
+    4697 attempts over fourteen probes:
+
+    - CAPITALCOM:EURUSD 30m (mintick 1e-5, prices 1.02 to 1.18), 100% margin:
+      2530 attempts over value decades 1e9, 1e10 and 1e11 ticks, the last 375
+      predicted before they ran;
+    - the same chart at 50% margin, longs and shorts (329), and with a
+      slippage of 3 ticks (336: the execution price is the correctly rounded
+      decimal of close plus slippage, not their float sum);
+    - BINANCE:DOGEUSDT 30m (mintick 1e-5, prices 0.05 to 0.25, two price
+      decades, 0.001 lots): 288;
+    - BINANCE:BTCUSDT 30m (mintick 0.01): 284 below 1e5 and 313 above it;
+    - predicted before they ran: BYBIT:WIFUSDT.P 30m (mintick 1e-4, prices
+      0.1 to 0.27) 212, BINANCE:LTCUSDT 30m (prices 31 to 75) 191 and
+      BINANCE:ETHUSDT 30m (prices 1280 to 2800) 214.
+
+    The float32 membership and the 2^-31 inflation the money-sized gate
+    (:func:`_gate_entry_lots`) was fitted with score 222 of 284 and 266 of 313
+    on the two BTC probes. Not measured: a point value other than 1 (taken as
+    part of the value), margin ratios other than 1 and 0.5, and resting
+    orders.
+
+    :param equity: The raw equity in account currency
+    :param lots: Entry size in lot units
+    :param rfactor: Lots per contract (``syminfo._size_round_factor``)
+    :param point_value: Account-currency value of one contract per unit of price
+    :param margin_ratio: Required margin as a fraction of the position value
+    :param mintick: Tick size
+    :param close: The bar close the order is placed on
+    :param exec_price: The price the order would execute at now
+    :return: True when the entry may open
+    """
+    qty = lots / rfactor
+    exec_tick = round(exec_price / mintick) * mintick
+    margin = qty * (round(close / mintick) * mintick * (point_value * margin_ratio))
+    value = qty * (exec_tick * point_value)
+    if not (0.0 < margin < math.inf and 0.0 < value < math.inf):
+        return equity >= margin
+    cost = Decimal(repr(margin))
+    rounded = cost.quantize(Decimal(1).scaleb(cost.adjusted() - 9), rounding=ROUND_HALF_UP)
+    worth = Decimal(repr(value))
+    grid_exp = worth.adjusted() - 9
+    move = (Decimal(repr(qty)) * Decimal(repr(point_value))
+            * Decimal(5).scaleb(Decimal(repr(exec_tick)).adjusted() - 10))
+    moved = worth + move if exec_tick != exec_price else worth - move
+    raised = ((moved.quantize(Decimal(1).scaleb(grid_exp), rounding=ROUND_FLOOR)
+               + Decimal(5).scaleb(grid_exp - 1)) * Decimal(repr(margin_ratio)))
+    return equity >= max(float(rounded), float(raised))
+
+
+# noinspection PyShadowingNames
+def _gate_exec_price(close: float, slippage_ticks: float, mintick: float) -> float:
+    """Price a market order would execute at now, for :func:`_tick_gate_admits`.
+
+    It is the DECIMAL sum of the close and the slippage. Their float sum can
+    sit one ulp off the double TV holds, which flips the gate's tick-product
+    test: on CAPITALCOM:EURUSD 30m with a slippage of 3 ticks the float sum
+    misjudges 9 of 168 long attempts the decimal sum gets right.
+
+    :param close: The bar close
+    :param slippage_ticks: Signed slippage in ticks (positive for a long)
+    :param mintick: Tick size
+    :return: The correctly rounded double of the decimal sum
+    """
+    return float(Decimal(repr(close)) + Decimal(repr(slippage_ticks)) * Decimal(repr(mintick)))
+
+
+# noinspection PyShadowingNames
+def _fill_margin_refused(equity: float, margin: float) -> bool:
+    """Whether TradingView refuses a fill whose position needs ``margin``, in the tick regime.
+
+    Both sides go to the grid of the margin's 10th significant digit, the equity
+    rounded half up and the margin floored: the fill is refused only when the
+    equity is a whole grid unit short.
+
+    :param equity: The equity the fill is margined against
+    :param margin: The margin the position needs after the fill
+    :return: True when the fill is refused
+    """
+    if not (0.0 < equity < margin < math.inf):
+        return margin > equity
+    need = Decimal(repr(margin))
+    unit = Decimal(1).scaleb(need.adjusted() - 9)
+    return (Decimal(repr(equity)).quantize(unit, rounding=ROUND_HALF_UP)
+            < need.quantize(unit, rounding=ROUND_FLOOR))
+
+
 def _judge_money_entry(size: float, price: float, market: bool = False,
                        money: float | None = None) -> float:
     """Apply TV's big-money sizing and margin gate to a money-sized entry.
@@ -8053,8 +8216,9 @@ def _judge_money_entry(size: float, price: float, market: bool = False,
     entry cancels at placement even when the fill open would fit (measured:
     the Gaussian Channel razor cancel and the 2025-01-02 19:30 flat100 probe
     cancel, where the open HAD gapped down far enough) — which is how the
-    Gaussian Channel corpus divergence resolves. Above 1e7 that check is the
-    big-money gate itself, and a reversal it rejects keeps its closing leg
+    Gaussian Channel corpus divergence resolves. In the tick regime
+    (:func:`_in_tick_regime`) that check is the big-money gate itself, and a
+    reversal it rejects keeps its closing leg
     (see :func:`_suppress_opening_leg`).
 
     :param size: Signed floor-sized quantity in contracts
@@ -8333,14 +8497,15 @@ def entry(id: str, direction: direction.Direction, qty: int | PyneFloat = na_flo
             # Margin/equity are in account currency — convert via pointvalue.
             pv = _account_point_value()
             margin_needed = abs(size) * check_price * pv * margin_ratio
-            # From 1e7 account-currency units of equity upward TV runs this
-            # creation-time check as the quantized big-money gate (see
-            # _gate_entry_lots): the order is cancelled unless the equity tick
-            # count reaches the grid threshold of the required margin. A
-            # money-sized market entry already passed _judge_money_entry, and
-            # its granted cost always clears this equity-side gate at 100%
-            # margin; explicit-qty and resting orders are judged here (the
-            # placement estimate — price-based orders re-size at fill).
+            # From 1e9 equity ticks upward (see _in_tick_regime) TV runs this
+            # creation-time check as a quantized gate (see _tick_gate_admits):
+            # the order is cancelled unless the equity reaches the grid
+            # threshold of the required margin. A money-sized market entry
+            # already passed _judge_money_entry and is judged here once more;
+            # the two gates were measured apart, and no corpus row shows this
+            # one refusing a size the other granted. Explicit-qty and resting
+            # orders are judged only here (the placement estimate —
+            # price-based orders re-size at fill).
             # Measured on BINANCE:BTCUSDT 30m: Hybrid 2025-08-25 05:00
             # (equity 18.58M, surplus 0.19 tick) was rejected on TV and
             # refilled one bar later; MAB corpus entries at 1.06M/1.32M
@@ -8349,17 +8514,19 @@ def entry(id: str, direction: direction.Direction, qty: int | PyneFloat = na_flo
             # The tick grid below divides an account-currency equity by the SYMBOL's
             # mintick. That was measured on a chart whose quote currency is the account
             # currency, so the mismatch never showed; with an account rate != 1 the grid's
-            # unit is undefined. The gate only engages above 1e7 equity, so this is left
-            # as measured rather than guessed at.
+            # unit is undefined. Converted accounts are left as measured rather than
+            # guessed at.
             mintick = syminfo.mintick
-            if equity >= 1e7 and mintick and mintick > 0:
+            if _in_tick_regime(equity, mintick):
                 rfactor = syminfo._size_round_factor  # noqa
                 lots = round(abs(size) * rfactor)
-                unit_margin = check_price * pv * margin_ratio
                 if lots > 0:
-                    granted = _gate_entry_lots(equity / mintick, lots, rfactor,
-                                               unit_margin, mintick, check_price)
-                    if granted != lots:
+                    gate_price = position.c
+                    if script.slippage and limit is None and stop is None:
+                        gate_price = _gate_exec_price(
+                            position.c, script.slippage * direction_sign, mintick)
+                    if not _tick_gate_admits(equity, lots, rfactor, pv, margin_ratio,
+                                             mintick, position.c, gate_price):
                         # The gate refuses to OPEN, which for a reversal is not
                         # the same as cancelling: the closing leg lives on.
                         _suppress_opening_leg(position, id, direction_sign,
