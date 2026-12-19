@@ -4851,52 +4851,6 @@ class SimPosition(PositionBase):
                 o.bound_size = _size_round(o.bound_size + extra)
                 o.size = math.copysign(grown, o.size)
 
-    def _cancel_unaffordable_entries(self) -> None:
-        """
-        Cancel pending price-based entry orders the account can no longer margin.
-
-        TradingView re-evaluates an unfilled entry order's required margin at the
-        CURRENT price (the "LastPrice" of its margin formula), cancelling the order
-        once the requirement exceeds equity. The sweep runs after the bar's fill
-        phases: a marketable order fills at the open before any check can touch it,
-        and a resting order gets this bar's fill window first. At 100%
-        percent_of_equity sizing this kills every resting buy limit below the
-        market (required = equity * price / limit > equity) while a resting sell
-        limit above the market survives (required < equity) -- exactly the
-        asymmetry TradingView's exported trade lists show.
-
-        The requirement is the ORDER's own margin, not that of the position it
-        would leave behind. The two coincide from flat, which is where the
-        asymmetry above was measured, but they part company under pyramiding:
-        Rocket Grid Algorithm rests ten stacked stop entries whose tenth alone
-        fits the account while the resulting eleven-fold position does not, and
-        TradingView fills that tenth on every one of its 16 grids (then margin
-        calls) instead of cancelling it.
-
-        Of a reversal order only the part that OPENS is margined: the frozen flip
-        component closes the opposite position and needs no margin of its own.
-        Measured on the wild `PercentX Trend Follower [Trendoscope]` reference
-        (BINANCE:BTCUSDT 30m, 2026-05-12 13:30): a short stop of 1.64135 (flip
-        1.47892 + 0.16243 of its own) rested 24 bars at ~131k USD of gross
-        margin against ~130.6k of equity and TradingView filled it.
-        """
-        if not self.entry_orders:
-            return
-        script = lib._script
-        pv = _account_point_value()
-        for order in list(self.entry_orders.values()):
-            if order.order_type != _order_type_entry:
-                continue
-            if order.limit is None and order.stop is None:
-                continue
-            margin_percent = script.margin_short if order.sign < 0 else script.margin_long
-            if margin_percent <= 0:
-                continue
-            opening = abs(order.size) - order.flip_extra
-            margin_needed = opening * self.c * pv * (margin_percent / 100.0)
-            if margin_needed > self.equity:
-                self._remove_order(order)
-
     def _entry_exceeds_margin_after_fill(self, order: Order, fill_price: float,
                                          base_size: float | None = None,
                                          base_equity: float | None = None) -> bool:
@@ -5456,7 +5410,6 @@ class SimPosition(PositionBase):
             self._process_limit_stop_orders(ohlc, first_leg=cursor if cursor > 1 else 1)
         # A halt a fill on the closing leg triggered closes at the close
         self._apply_drawdown_halt()
-        self._cancel_unaffordable_entries()
         self._finalize_bar_pnl()
         if (self.risk_max_drawdown_value is not None
                 or self.risk_max_intraday_loss_value is not None
@@ -8718,6 +8671,18 @@ def entry(id: str, direction: direction.Direction, qty: int | PyneFloat = na_flo
             if existing_entry is not None:
                 position._remove_order(existing_entry)
             return
+        # A market entry placed as an ADD stays one: it is never given a flip at
+        # processing, even when the reversal ahead of it on this bar is refused at
+        # its fill and the position it meets is still the opposite one. It then
+        # nets into that position: it closes it and opens only what is left.
+        # MEASURED on CAPITALCOM:EURUSD 30m (pyramiding=10, 100% equity, two
+        # same-direction market entries under different ids against an open
+        # position): when the first, reversing entry is refused at the next open,
+        # the second closes the position and opens `qty - |position|`, 541/541
+        # longs and 568/568 shorts.
+        if (limit is None and stop is None and position.size != 0.0
+                and position.sign != direction_sign):
+            skip_flip = True
 
     elif limit is not None or stop is not None:
         if position.size != 0.0 and not skip_flip:
