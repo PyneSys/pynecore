@@ -176,8 +176,9 @@ pub(crate) fn extract_args(ast: &Ast, call: NodeId) -> [Option<NodeId>; 7] {
 
 /// The `calc_bars_count` argument of a `request.security()` call
 /// (`_extract_calc_bars_count`): eighth in Pine v6's positional order, after
-/// `currency`.
-pub(crate) fn extract_calc_bars_count(ast: &Ast, call: NodeId) -> Option<NodeId> {
+/// `currency`; seventh in `request.security_lower_tf()`'s, after
+/// `ignore_invalid_timeframe`.
+pub(crate) fn extract_calc_bars_count(ast: &Ast, call: NodeId, is_ltf: bool) -> Option<NodeId> {
     let Kind::Call { args, keywords, .. } = ast.kind(call) else { unreachable!("no call") };
     for &keyword in keywords {
         if let Kind::Keyword { arg: Some(arg), value } = ast.kind(keyword)
@@ -186,7 +187,7 @@ pub(crate) fn extract_calc_bars_count(ast: &Ast, call: NodeId) -> Option<NodeId>
             return Some(*value);
         }
     }
-    args.get(7).copied()
+    args.get(if is_ltf { 6 } else { 7 }).copied()
 }
 
 /// The node and every descendant in pre-order, nested function definitions skipped

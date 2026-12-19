@@ -1,7 +1,7 @@
 """
 @pyne
 
-Without a counted higher-timeframe call no calc_bars_count probe runs
+Without a counted call no calc_bars_count probe runs
 """
 import pytest
 from pynecore.lib import array, bar_index, close, plot, request, script
@@ -10,8 +10,7 @@ from pynecore.lib import array, bar_index, close, plot, request, script
 @script.indicator(title="Call Calc Bars Count Probe Gate", shorttitle="CCBCPG")
 def main():
     plot(request.security("EXCH:SYM", "60", bar_index), "h_bi")
-    plot(array.size(request.security_lower_tf("EXCH:LOW", "15", close, calc_bars_count=4)),
-         "low_size")
+    plot(array.size(request.security_lower_tf("EXCH:LOW", "15", close)), "low_size")
     plot(bar_index, "bi")
 
 
@@ -48,12 +47,13 @@ def __test_helper_write_feed(tmp_dir, period, minutes, count, prefix="EXCH", tic
 
 
 @pytest.mark.python_only("spies on the CPython engine's calc_bars_count probe")
-def __test_no_probe_without_a_counted_htf_call__(runner, log, monkeypatch):
-    """A call without a count and a counted lower-timeframe call run the script once, unprobed.
+def __test_no_probe_without_a_counted_call__(runner, log, monkeypatch):
+    """Higher- and lower-timeframe calls without a count run the script once, unprobed.
 
     The probe that learns the calls' requests costs a muted first bar and a second run.
-    Only a call on a higher or equal timeframe with a ``calc_bars_count`` can widen a feed
-    or limit the script; a lower-timeframe call ignores its own count.
+    Only a call with a ``calc_bars_count`` can cut a feed or limit the script (a
+    lower-timeframe one cuts its own feed only, see
+    ``test_115_call_calc_bars_count_lower_tf.py``).
     """
     import os
     import tempfile

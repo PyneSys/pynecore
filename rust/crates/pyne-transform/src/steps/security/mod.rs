@@ -78,7 +78,7 @@ pub(crate) struct Security {
     /// Per sid, the symbol, timeframe, runtime lookahead and runtime gaps mode its
     /// signal passes
     signal_args: HashMap<String, [Option<NodeId>; 4]>,
-    /// The `calc_bars_count` argument of every non-LTF call that has one, passed as
+    /// The `calc_bars_count` argument of every call that has one, passed as
     /// the signal's sixth argument
     signal_calc_bars: HashMap<String, NodeId>,
     /// The security calls the module's entries reach statically (see

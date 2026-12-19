@@ -2877,6 +2877,37 @@ class ScriptRunner:
             return 0
         return max(counts)
 
+    @staticmethod
+    def _ltf_window_keep(requests: list[int | None], script_keep: int) -> tuple[int, bool]:
+        """The number of its own last bars a lower-timeframe feed is calculated on.
+
+        Every call reading the feed shares one window, ``request.security`` calls of
+        the same symbol and timeframe too: when each of them passes a count, the
+        last ``max(counts)`` intrabars, counted back from the last intrabar of the
+        chart's last bar, even under a narrower script window; when any of them
+        passes none, the script's own window. MEASURED on TradingView
+        (CAPITALCOM:EURUSD 30, 2026-12-19, market closed, one probe script per
+        case, a "1" context): ``calc_bars_count = 60`` served intrabars 21:00 ..
+        21:59 of the last two chart bars, 99999 one intrabar less than none; 60
+        and 5000 together both 5000; 60 beside a call without a count, or beside a
+        ``request.security(syminfo.tickerid, "1", close)``, the whole feed; under a
+        declared ``calc_bars_count = 500`` (15000 intrabars), 5000 gave 5000 and 50
+        gave 50, while 50 beside a call without a count gave the 500 chart bars'
+        14925. TradingView serves at most 100000 intrabars (BINANCE:BTCUSDT live: 60
+        ended at the intrabar developing when the feed was served).
+
+        :param requests: The ``calc_bars_count`` of every request making the feed,
+            ``None`` for a call without one.
+        :param script_keep: The feed's bars inside the script's window, 0 when
+            nothing limits the script.
+        :return: The bars to keep (0 for the whole feed), and whether the calls'
+            counts set them.
+        """
+        counts = [n for n in requests if n]
+        if counts and len(counts) == len(requests):
+            return max(counts), True
+        return script_keep, False
+
     def _security_modules(self, libraries: list) -> list:
         """The script module and every imported library module, which may all call
         ``request.security``.
@@ -2941,8 +2972,8 @@ class ScriptRunner:
                     pending.append((*target, max(arrival, state)))
         return static
 
-    def _probe_reads(self, read: Callable, contexts: dict[str, dict], static: set[str],
-                     states: dict, paths: dict, no_process: set[str], same: set[str],
+    def _probe_reads(self, read: Callable, static: set[str], states: dict, paths: dict,
+                     no_process: set[str], same: set[str],
                      feed_key: Callable[[str, Any], tuple]) -> Callable:
         """Wrap the probe's chart-side read to note the dynamic call that runs
         first on each feed.
@@ -2959,7 +2990,6 @@ class ScriptRunner:
         request (:attr:`~ScriptRunner._probe_dynamic_first`).
 
         :param read: The chart-side ``__sec_read__``
-        :param contexts: The contexts, by sid
         :param static: The static contexts (:meth:`_static_contexts`)
         :param states: The contexts' states, by sid
         :param paths: The data each context resolved to, by sid
@@ -2975,7 +3005,7 @@ class ScriptRunner:
             if sec_id not in noted:
                 noted.add(sec_id)
                 path = paths.get(sec_id)
-                if (sec_id not in static and not contexts[sec_id].get('is_ltf')
+                if (sec_id not in static
                         and path is not None and not isinstance(path, PluginSymbol)
                         and sec_id not in no_process and sec_id not in same):
                     dynamic_first.setdefault(feed_key(sec_id, path),
@@ -3771,7 +3801,7 @@ class ScriptRunner:
                 _sec_prepared: dict[str, tuple] = {}
                 # The bars each feed is cut to, fixed by the first context
                 # prepared on it (:meth:`_calc_window_keep`)
-                _feed_windows: dict[tuple, int] = {}
+                _feed_windows: dict[tuple, tuple[int, bool]] = {}
 
                 def _feed_key(sid: str, data_source) -> tuple:
                     """The feed a resolved context reads: its data as resolved,
@@ -3790,7 +3820,7 @@ class ScriptRunner:
                     probe_recorded: set[str] = set()
                     probe_static.update(self._static_contexts(sec_modules))
                     for _sid, _ctx in sec_contexts.items():
-                        if _sid not in probe_static or _ctx.get('is_ltf'):
+                        if _sid not in probe_static:
                             continue
                         if (_sid in deferred_sec_ids
                                 or (_ctx.get('has_calc_bars') and 'calc_bars_count' not in _ctx)):
@@ -3847,16 +3877,16 @@ class ScriptRunner:
                     def _record_probe_requests() -> None:
                         """Record the request of every static context signalled
                         or registered since the last call, on the feed it resolved
-                        to. A lower-timeframe context, one the chart serves itself
-                        and one without a feed have none; a registration naming
-                        the chart's own feed is kept for the script's limit."""
+                        to. A context the chart serves itself and one without a
+                        feed have none; a registration naming the chart's own
+                        feed is kept for the script's limit, unless a
+                        lower-timeframe call made it."""
                         for _rsid, _count in probe_signals.items():
                             if _rsid in probe_recorded or _rsid not in probe_static:
                                 continue
                             probe_recorded.add(_rsid)
                             _rpath = sec_ohlcv_paths.get(_rsid)
-                            if (_rpath is None or _rsid in no_process_ids
-                                    or cast('dict[str, dict]', sec_contexts)[_rsid].get('is_ltf')):
+                            if _rpath is None or _rsid in no_process_ids:
                                 continue
                             self._probe_feed_requests.setdefault(
                                 _feed_key(_rsid, _rpath), []).append(
@@ -3868,7 +3898,8 @@ class ScriptRunner:
                             if (_rsid in deferred_sec_ids and _symbol is not None
                                     and _runtime_feed(_rsid, str(_symbol), None if _timeframe is None
                                                       else str(_timeframe))[4] == 'same'):
-                                probe_same[_rsid] = self._calc_bars_request(_count)
+                                if not cast('dict[str, dict]', sec_contexts)[_rsid].get('is_ltf'):
+                                    probe_same[_rsid] = self._calc_bars_request(_count)
                                 continue
                             _feed = _registered_feed(_rsid, _symbol, _timeframe)
                             if _feed is not None:
@@ -3953,7 +3984,8 @@ class ScriptRunner:
                         # context plots ``bar_index`` 0..41 on the last 42 chart bars
                         # and its ``ta.sma(close, 5)`` warms on the fifth, the chart
                         # symbol's "60" context holds values on the last 82 chart
-                        # bars. A lower-timeframe context ignores its own count.
+                        # bars. A lower-timeframe context keeps the last intrabars
+                        # its feed's calls count (:meth:`_ltf_window_keep`).
                         _calc_bars_count = self._calc_bars_count()
                         if self._calc_window_known():
                             _ctx_sec = _try_in_seconds(str(sec_state.timeframe))
@@ -3961,29 +3993,34 @@ class ScriptRunner:
                             _script_keep = (max(1, _calc_bars_count * _chart_sec // _ctx_sec)
                                             if _calc_bars_count > 0 and _ctx_sec and _chart_sec
                                             else 0)
-                            if sec_state.is_ltf:
-                                _keep = _script_keep
-                            else:
-                                # The static requests the probe found on the feed,
-                                # else the request of the dynamic call that ran on
-                                # it first, else this context's own: it creates the
-                                # feed
-                                _feed = _feed_key(sid, _feed_path)
-                                _kept = _feed_windows.get(_feed)
-                                if _kept is None:
-                                    _requests = self._probe_feed_requests.get(_feed)
-                                    if not _requests:
-                                        _requests = [self._probe_dynamic_first[_feed]
-                                                     if _feed in self._probe_dynamic_first
-                                                     else sec_state.calc_bars_count]
-                                    _kept = self._calc_window_keep(_requests, _script_keep)
-                                    _feed_windows[_feed] = _kept
-                                _keep = _kept
+                            # The static requests the probe found on the feed, else
+                            # the request of the dynamic call that ran on it first,
+                            # else this context's own: it creates the feed
+                            _feed = _feed_key(sid, _feed_path)
+                            _window_key = (_feed, sec_state.is_ltf)
+                            _kept = _feed_windows.get(_window_key)
+                            if _kept is None:
+                                _requests = self._probe_feed_requests.get(_feed)
+                                if not _requests:
+                                    _requests = [self._probe_dynamic_first[_feed]
+                                                 if _feed in self._probe_dynamic_first
+                                                 else sec_state.calc_bars_count]
+                                _kept = (self._ltf_window_keep(_requests, _script_keep)
+                                         if sec_state.is_ltf
+                                         else (self._calc_window_keep(_requests, _script_keep),
+                                               False))
+                                _feed_windows[_window_key] = _kept
+                            _keep, _counted = _kept
                             if _keep:
+                                # A counted lower-timeframe window ends with the last
+                                # intrabar of the chart's last bar
+                                _anchor_ms = int(self.last_bar_time)
+                                if _counted and _chart_sec:
+                                    _anchor_ms += _chart_sec * 1000 - 1
                                 data_source = _calc_window_security_feed(
                                     str(data_source), str(sec_state.timeframe),
                                     str(sec_state.timeframe), _keep,
-                                    int(self.last_bar_time), sec_resample_dirs)
+                                    _anchor_ms, sec_resample_dirs)
                         load_htf_bar_opens(sec_state, str(data_source))
                         load_ltf_first_ms(sec_state, str(data_source))
                         # Historical BATCH round: the chart drives this context
@@ -4451,9 +4488,9 @@ class ScriptRunner:
                 self._sec_begin_bar_fn = sec_begin_bar_fn
                 self._sec_end_bar_fn = sec_end_bar_fn
                 if _probe:
-                    read_fn = self._probe_reads(read_fn, sec_contexts,
-                                                probe_static, sec_states, sec_ohlcv_paths,
-                                                no_process_ids, same_ctx_ref, _feed_key)
+                    read_fn = self._probe_reads(read_fn, probe_static, sec_states,
+                                                sec_ohlcv_paths, no_process_ids,
+                                                same_ctx_ref, _feed_key)
                 for _sec_mod in sec_modules:
                     inject_protocol(_sec_mod, signal_fn, write_fn, read_fn, wait_fn,
                                     same_context=same_ctx_ref,
@@ -4510,7 +4547,12 @@ class ScriptRunner:
                 probed_states = sec_states or {}
                 probed_contexts = sec_contexts or {}
                 for probed_sid in probe_static:
-                    if not probed_contexts[probed_sid].get('has_calc_bars'):
+                    # A lower-timeframe call's count cuts its own feed only. MEASURED
+                    # (CAPITALCOM:EURUSD 30, 2026-12-19): beside a "1" call with
+                    # ``calc_bars_count = 60`` every one of the 24480 chart bars
+                    # calculated.
+                    if (not probed_contexts[probed_sid].get('has_calc_bars')
+                            or probed_contexts[probed_sid].get('is_ltf')):
                         continue
                     if probed_sid in same_context_ids:
                         probed_count = probed_states[probed_sid].calc_bars_count

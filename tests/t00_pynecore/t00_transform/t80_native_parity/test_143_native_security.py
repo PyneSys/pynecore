@@ -232,13 +232,13 @@ def __test_native_security_step_matches_python__(name):
     assert keys and all(key.startswith('sec·') for key in keys)
     if name == 'calc_bars':
         # In sid order: a, b, e, f, g, h, lo, then main's inner(), deeper(), gated() and the
-        # module's shadowed inner(). The entry's own calls and the helpers it calls are static;
-        # e, f and gated(), behind an input only, the lower-timeframe call and the shadowed
-        # inner() are not
+        # module's shadowed inner(). The entry's own calls (the lower-timeframe one too) and
+        # the helpers it calls are static; e, f and gated(), behind an input only, and the
+        # shadowed inner() are not
         flagged = [any(isinstance(key, ast.Constant) and key.value == 'static'
                        for key in ctx.keys)  # type: ignore[attr-defined]
                    for ctx in contexts.value.values]  # type: ignore[attr-defined]
-        assert flagged == [True, True, False, False, True, True, False, True, True, False, False]
+        assert flagged == [True, True, False, False, True, True, True, True, True, False, False]
 
 
 def __test_native_security_matches_python_over_the_security_tests__():

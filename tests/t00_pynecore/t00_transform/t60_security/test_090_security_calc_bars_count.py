@@ -200,13 +200,14 @@ def __test_a_guard_built_on_a_chain_of_names_is_qualified_in_linear_work__(
     assert (contexts[0].get('static') == 'True') is is_static
 
 
-def __test_has_calc_bars_marks_every_counted_htf_call__(log):
-    """Every non-LTF call with a calc_bars_count is marked has_calc_bars, wherever it stands.
+def __test_has_calc_bars_marks_every_counted_call__(log):
+    """Every call with a calc_bars_count is marked has_calc_bars, wherever it stands.
 
     MEASURED on TradingView (CAPITALCOM:EURUSD 30, 2026-12-08): a feed's series covers
     the widest request of the static calls reading it whether their ``if`` runs on every
     bar, later or never, so the runner has to learn about each counted call before the
-    first bar, not only about the ones reached on every bar.
+    first bar, not only about the ones reached on every bar. A lower-timeframe call's
+    count cuts its own feed the same way (2026-12-19), so it is marked too.
     """
     source = '''
 @lib.script.indicator("t")
@@ -240,7 +241,7 @@ def main(on=lib.input.bool(True, "on")):
         ('True', 'True'),
         ('True', 'True'),
         (None, 'True'),
-        (None, None),
+        ('True', 'True'),
         ('True', None),
     ]
 
@@ -253,7 +254,7 @@ def __test_static_marks_every_static_call_the_entry_reaches__(log):
     function called behind one, never from behind an input ``if`` that does not run nor
     from a function nothing calls. A count known at module level is copied into the
     context, so the request of a call on a feed known at module level is known before the
-    first bar; a lower-timeframe call is not marked.
+    first bar; a counted lower-timeframe call is marked like any other.
     """
     source = '''
 @lib.script.indicator("t")
@@ -286,7 +287,7 @@ def main(on=lib.input.bool(True, "on"), tf=lib.input.timeframe("60", "tf")):
         ('True', None),
         ('True', None),
         (None, '6'),
-        (None, None),
+        ('True', '3'),
         ('True', '4'),
         (None, '5'),
     ]

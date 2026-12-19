@@ -25,7 +25,10 @@ MEASURED (CAPITALCOM:EURUSD 30, 2026-12-09, chart-feed calls with
   instantiation no call binds to, is neither.
 
 This module walks a module from its entries (:class:`ReachWalker`) and gives
-every ``request.security`` call the PATH STATES it is reached with:
+every ``request.security`` and ``request.security_lower_tf`` call the PATH STATES
+it is reached with (a lower-timeframe call's count widens its feed by the same
+rules, INFERRED from the higher-timeframe measurements; it never limits the
+script):
 :data:`PLAIN` (no guard), :data:`SIMPLE_ONLY` (simple guards only) and
 :data:`SERIES_GUARDED`; a call is static when one of them is not
 :data:`SIMPLE_ONLY` (:func:`is_static`).
@@ -64,7 +67,7 @@ from .pine_qualifier import (CONST, SERIES, SIMPLE, builtin_call_qualifier, lib_
 from .pine_type_rules import METHOD_NAMESPACES
 from .python_names import is_stdlib
 from .script_entry import is_script_entry
-from .security_calls import is_security_call
+from .security_calls import is_security_call, is_security_lower_tf_call
 from .security_instantiation import instance_origin
 
 __all__ = [
@@ -631,7 +634,7 @@ class ReachWalker:
     # --- Calls ---
 
     def _call(self, node: ast.Call, frame: _Frame, scopes: list[_Scope], state: int) -> None:
-        if is_security_call(node):
+        if is_security_call(node) or is_security_lower_tf_call(node):
             self.calls.setdefault(id(node), set()).add(state)
             return
         link = _library_link(node, self.libraries)

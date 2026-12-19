@@ -14,11 +14,12 @@ use pyne_ast::{Ast, CmpOperator, Constant, ExprContext, Kind, NodeId, Value};
 
 use super::builders::{constant, expr_stmt, func_call, int_constant, str_constant};
 use super::collection::{
-    arg_name, binding_counts, extract_args, extract_calc_bars_count, function_args, function_body,
-    function_body_mut, function_name, is_function, params, walk_skip_funcs_body,
+    arg_name, binding_counts, extract_args, extract_calc_bars_count, extract_ltf_args,
+    function_args, function_body, function_body_mut, function_name, is_function, params,
+    walk_skip_funcs_body,
 };
 use super::lift::{call_sid, can_exit, guard_block_calls, param_mapping_of};
-use super::predicates::is_security_call;
+use super::predicates::{is_security_call, is_security_lower_tf_call};
 use super::reach::{
     ReachWalker, States, def_lists, is_library_entry, is_static, library_names,
     reads_series_lib_value,
@@ -600,7 +601,7 @@ impl Security {
                     let Kind::Call { func: callee, args, keywords } = ast.kind(node) else {
                         continue;
                     };
-                    if is_security_call(ast, node) {
+                    if is_security_call(ast, node) || is_security_lower_tf_call(ast, node) {
                         calls.push((func, node));
                         continue;
                     }
@@ -681,8 +682,15 @@ impl Security {
                 values.retain(|name, _| {
                     !declared.contains(name) && !helpers.contains_key(name.as_str())
                 });
-                let [symbol, timeframe, ..] = extract_args(ast, call);
-                let count = extract_calc_bars_count(ast, call);
+                let is_ltf = is_security_lower_tf_call(ast, call);
+                let (symbol, timeframe) = if is_ltf {
+                    let [symbol, timeframe, ..] = extract_ltf_args(ast, call);
+                    (symbol, timeframe)
+                } else {
+                    let [symbol, timeframe, ..] = extract_args(ast, call);
+                    (symbol, timeframe)
+                };
+                let count = extract_calc_bars_count(ast, call, is_ltf);
                 let mut exprs: Vec<Option<NodeId>> = Vec::new();
                 let mut complete = true;
                 for expr in [symbol, timeframe, count] {
@@ -800,7 +808,7 @@ impl Security {
     /// reaches.
     ///
     /// Only a module whose calls the runner may have to know before the first bar is
-    /// marked: one with a counted non-LTF call (`has_calc_bars`), a library, and a
+    /// marked: one with a counted call (`has_calc_bars`), a library, and a
     /// module calling a library, whose counted calls the module cannot see. Answers
     /// whether the module is marked.
     pub(crate) fn mark_static(&mut self, ast: &mut Ast, module: NodeId) -> bool {
@@ -818,9 +826,6 @@ impl Security {
         }
         let sids: Vec<String> = self.all_contexts.keys().cloned().collect();
         for sid in sids {
-            if self.ltf_sec_ids.contains(&sid) {
-                continue;
-            }
             if self.static_sids.contains(&sid) {
                 let flag = constant(ast, Constant::Bool(true));
                 self.all_contexts[&sid].insert("static".into(), flag);

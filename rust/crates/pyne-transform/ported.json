@@ -57,7 +57,7 @@
   },
   "Security": {
     "module": "security",
-    "digest": "7704cc2e1f238ebf609887108311da1c66e582121904408d37fa11547c57915c"
+    "digest": "17bcc570667b874f99cc56c0abcab330634868f6ced0a1847e260156719d908a"
   },
   "PersistentSeries": {
     "module": "persistent_series",

@@ -360,11 +360,11 @@ class SecurityTransformer(ast_walk.NodeTransformer):
         self._signal_args: dict[
             str, tuple[ast.expr | None, ast.expr | None, ast.expr | None, ast.expr | None]
         ] = {}
-        # The ``calc_bars_count`` argument of every non-LTF call that has one,
-        # passed as the signal's sixth argument (see :meth:`_signal_call_args`)
+        # The ``calc_bars_count`` argument of every call that has one, passed as
+        # the signal's sixth argument (see :meth:`_signal_call_args`)
         self._signal_calc_bars: dict[str, ast.expr] = {}
         # Ids of the security calls the module's entries reach statically (see
-        # :meth:`_scan_reach`), and the non-LTF sids of their contexts
+        # :meth:`_scan_reach`), and the sids of their contexts
         self._static_calls: set[int] = set()
         self._static_sids: set[str] = set()
         # In a library module, per function it defines, the path states of each
@@ -454,15 +454,17 @@ class SecurityTransformer(ast_walk.NodeTransformer):
         )
 
     @staticmethod
-    def _extract_calc_bars_count(call: ast.Call) -> ast.expr | None:
+    def _extract_calc_bars_count(call: ast.Call, is_ltf: bool = False) -> ast.expr | None:
         """The ``calc_bars_count`` argument of a request.security() call, or None.
 
-        Eighth in Pine v6's positional order, after ``currency``.
+        Eighth in Pine v6's positional order, after ``currency``; seventh in
+        request.security_lower_tf()'s, after ``ignore_invalid_timeframe``.
         """
         for kw in call.keywords:
             if kw.arg == 'calc_bars_count':
                 return kw.value
-        return call.args[7] if len(call.args) > 7 else None
+        index = 6 if is_ltf else 7
+        return call.args[index] if len(call.args) > index else None
 
     @staticmethod
     def _walk_skip_funcs(node: ast.AST):
@@ -1522,10 +1524,11 @@ class SecurityTransformer(ast_walk.NodeTransformer):
             # A call's ``calc_bars_count`` is resolved at runtime, through the
             # signal. The runner has to know about every such call before the
             # first bar (``has_calc_bars``): a count widens the one series its
-            # feed shares with the other calls reading it, and a static one
-            # limits the whole script when it names the chart's own feed (see
-            # :meth:`_mark_static`).
-            calc_bars = None if is_ltf else self._extract_calc_bars_count(call)
+            # feed shares with the other calls reading it, and a static
+            # request.security() one limits the whole script when it names the
+            # chart's own feed (see :meth:`_mark_static`). A lower-timeframe
+            # call's count cuts its feed too, but never limits the script.
+            calc_bars = self._extract_calc_bars_count(call, is_ltf)
             if calc_bars is not None:
                 self._signal_calc_bars[sec_id] = ast_walk.clone(calc_bars)
                 ctx['has_calc_bars'] = ast.Constant(value=True)
@@ -1533,7 +1536,7 @@ class SecurityTransformer(ast_walk.NodeTransformer):
                 # before any bar runs whenever its feed is too
                 if self._is_module_level_expr(calc_bars):
                     ctx['calc_bars_count'] = ast_walk.clone(calc_bars)
-            if not is_ltf and id(call) in self._static_calls:
+            if id(call) in self._static_calls:
                 self._static_sids.add(sec_id)
 
             # Plain-OHLCV fast path: when the expression is only raw price
@@ -1994,7 +1997,7 @@ class SecurityTransformer(ast_walk.NodeTransformer):
                 for node in self._walk_skip_funcs_body(func):
                     if not isinstance(node, ast.Call):
                         continue
-                    if is_security_call(node):
+                    if is_security_call(node) or is_security_lower_tf_call(node):
                         calls.append((func, node))
                         continue
                     callee = node.func
@@ -2045,9 +2048,11 @@ class SecurityTransformer(ast_walk.NodeTransformer):
                 usable = bound - unknown - declared - set(helpers)
                 values = {name: value for name, value in values.items()
                           if name not in declared and name not in helpers}
-                symbol, timeframe = self._extract_args(call)[:2]
+                is_ltf = is_security_lower_tf_call(call)
+                symbol, timeframe = (self._extract_ltf_args(call) if is_ltf
+                                     else self._extract_args(call))[:2]
                 exprs: list[ast.expr | None] = []
-                for expr in (symbol, timeframe, self._extract_calc_bars_count(call)):
+                for expr in (symbol, timeframe, self._extract_calc_bars_count(call, is_ltf)):
                     if expr is None:
                         exprs.append(None)
                         continue
@@ -2162,9 +2167,9 @@ class SecurityTransformer(ast_walk.NodeTransformer):
         runner joins with what the script reaches.
 
         Only a module whose calls the runner may have to know before the first
-        bar is marked: one with a counted non-LTF call (``has_calc_bars``), a
-        library, and a module calling a library, whose counted calls the module
-        cannot see.
+        bar is marked: one with a counted call (``has_calc_bars``), a library,
+        and a module calling a library, whose counted calls the module cannot
+        see.
 
         :param module: the lowered module
         :return: whether the module is marked
@@ -2175,8 +2180,6 @@ class SecurityTransformer(ast_walk.NodeTransformer):
                        for func in funcs if is_script_entry(func))):
             return False
         for sid, ctx in self._all_contexts.items():
-            if sid in self._ltf_sec_ids:
-                continue
             if sid in self._static_sids:
                 ctx['static'] = ast.Constant(value=True)
             call_id = id(self._sid_call[sid])

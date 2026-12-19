@@ -25,7 +25,10 @@
 //!   instantiation no call binds to, is neither.
 //!
 //! [`ReachWalker`] walks a module from its entries and gives every
-//! `request.security` call the PATH STATES it is reached with: [`PLAIN`] (no
+//! `request.security` and `request.security_lower_tf` call the PATH STATES it is
+//! reached with (a lower-timeframe call's count widens its feed by the same rules,
+//! INFERRED from the higher-timeframe measurements; it never limits the script):
+//! [`PLAIN`] (no
 //! guard), [`SIMPLE_ONLY`] (simple guards only) and [`SERIES_GUARDED`]; a call is
 //! static when one of them is not [`SIMPLE_ONLY`] ([`is_static`]).
 //!
@@ -56,7 +59,7 @@ use pyne_ast::walk::{children, walk};
 use pyne_ast::{Ast, BoolOperator, Category, Constant, Int, Kind, NodeId, Operator, UnaryOperator};
 
 use super::collection::{function_args, function_body, function_name, is_function};
-use super::predicates::is_security_call;
+use super::predicates::{is_security_call, is_security_lower_tf_call};
 use crate::data::{is_stdlib, lib_names};
 use crate::pine_qualifier::{
     CONST, SERIES, SIMPLE, builtin_call_qualifier, lib_call_qualifier, lib_value_qualifier,
@@ -1017,7 +1020,7 @@ impl<'a> ReachWalker<'a> {
 
     fn call(&mut self, node: NodeId, frame: &Rc<Frame>, scopes: &[Rc<Scope>], state: u8) {
         let ast = self.ast;
-        if is_security_call(ast, node) {
+        if is_security_call(ast, node) || is_security_lower_tf_call(ast, node) {
             self.calls.entry(node).or_default().insert(state);
             return;
         }

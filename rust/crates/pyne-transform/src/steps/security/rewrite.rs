@@ -454,10 +454,11 @@ impl Security {
             // A call's ``calc_bars_count`` is resolved at runtime, through the
             // signal. The runner has to know about every such call before the first
             // bar (``has_calc_bars``): a count widens the one series its feed shares
-            // with the other calls reading it, and a static one limits the whole
-            // script when it names the chart's own feed (see
-            // [`Security::mark_static`]).
-            let calc_bars = if is_ltf { None } else { extract_calc_bars_count(ast, call) };
+            // with the other calls reading it, and a static request.security() one
+            // limits the whole script when it names the chart's own feed (see
+            // [`Security::mark_static`]). A lower-timeframe call's count cuts its
+            // feed too, but never limits the script.
+            let calc_bars = extract_calc_bars_count(ast, call, is_ltf);
             if let Some(calc_bars) = calc_bars {
                 let copy = clone(ast, calc_bars, &mut HashMap::new());
                 self.signal_calc_bars.insert(sec_id.clone(), copy);
@@ -469,7 +470,7 @@ impl Security {
                     entries.insert("calc_bars_count".into(), count);
                 }
             }
-            if !is_ltf && self.static_calls.contains(&call) {
+            if self.static_calls.contains(&call) {
                 self.static_sids.insert(sec_id.clone());
             }
             // Plain-OHLCV fast path: the security child serves the expression
