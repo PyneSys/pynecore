@@ -372,6 +372,7 @@ class Order:
         "comment_profit", "comment_loss", "comment_trailing",
         "alert_profit", "alert_loss", "alert_trailing",
         "trail_price", "trail_offset",
+        "trail_price_issued",  # ``trail_price`` exactly as the script passed it, before tick rounding
         "trail_triggered", "trail_stop",
         "profit_ticks", "loss_ticks", "trail_points_ticks",  # Store tick values for later calculation
         "ticks_resolved",  # Tick offsets already turned into levels off the entry fill price
@@ -480,6 +481,9 @@ class Order:
 
         self.trail_price = trail_price
         self.trail_offset = trail_offset or 0  # in ticks
+        # The unrounded activation level of the call: a re-issue keeps the armed
+        # trail only while THIS value repeats (see ``_exit_leg``)
+        self.trail_price_issued: float | None = None
         self.trail_triggered = False
         self.trail_stop: float | None = None  # active trailing-stop level once triggered
 
@@ -1899,6 +1903,7 @@ class SimPosition(PositionBase):
                 alert_trailing=source.alert_trailing
             )
             leg.issue_spec = source.issue_spec
+            leg.trail_price_issued = source.trail_price_issued
             leg.rest_leg = source.rest_leg
             leg.bound_size = bound
             leg.entry_seq = binding.seq
@@ -6371,6 +6376,9 @@ class SimPosition(PositionBase):
           - Limit/stop orders: executable when the close has reached/crossed the trigger
             price. (Non-current-bar limit/stop orders already had their fair shake in
             `_process_limit_stop_orders` during the H/L walk.)
+          - Trailing legs armed by the bar's script: executable when the close has
+            reached their stop (a carried leg whose re-issue moved the stop, or a
+            leg the re-issue armed at this close).
         Tick-based exit orders submitted on the current bar (`strategy.exit(profit=...,
         loss=...)`) still carry raw `profit_ticks` / `loss_ticks` when their entry has
         not filled yet, so the close pass resolves them through `_resolve_tick_exit`
@@ -6412,6 +6420,18 @@ class SimPosition(PositionBase):
 
         def _close_trigger(order: Order) -> str | None:
             """Which price level of `order` the close has already reached, if any."""
+            # A trailing leg armed when the bar's script ran fills at the close once
+            # the close has reached its stop, at the close and not at the next open.
+            # MEASURED on CAPITALCOM:EURUSD 30m with ``process_orders_on_close``: a
+            # carried leg re-issued with a smaller ``trail_offset`` (offset
+            # alternating 25 / 10 ticks, 428/428 trades; a strict comparison missed
+            # 4, closes exactly ON the stop), and a leg re-armed at the close with
+            # ``trail_price=close, trail_offset=0`` (2448/2448 trades, every one
+            # filled at its issue bar's close; carrying it to the next open matched
+            # none).
+            if order.trail_triggered and order.trail_stop is not None:
+                if (close >= order.trail_stop) if order.sign > 0 else (close <= order.trail_stop):
+                    return 'trailing'
             if order.stop is not None:
                 trigger = self._stop_trigger(order)
                 if (close >= trigger) if order.sign > 0 else (close <= trigger):
@@ -6482,6 +6502,8 @@ class SimPosition(PositionBase):
             # same `exit_comment` as their intrabar counterparts.
             if trigger == 'stop':
                 order.filled_by_type = 'loss'
+            elif trigger == 'trailing':
+                order.filled_by_type = 'trailing'
             elif trigger == 'limit':
                 order.filled_by_type = 'profit'
 
@@ -8931,6 +8953,7 @@ def _exit_leg(position: PositionBase, exit_id: str, from_entry: str,
     if _trail_offset is not None:
         _trail_offset = max(float(int(_trail_offset)), 0.0)
     _trail_price = trail_price if trail_price == trail_price else None  # is_na_arg
+    _trail_price_issued = _trail_price
 
     # A missing ``trail_offset`` does NOT disable the trailing leg. TradingView's
     # compile rule only requires the offset when the trailing pair is the
@@ -9064,38 +9087,62 @@ def _exit_leg(position: PositionBase, exit_id: str, from_entry: str,
         order.is_market_order = False
 
     # Sticky bracket (TV semantics): a re-issued live trailing leg keeps its
-    # activated high/low-water mark ONLY when the trailing parameters are
-    # unchanged. TradingView carries ONE logical trailing stop across
-    # identical re-issues -- a fresh Order must inherit the ratcheted
-    # ``trail_stop`` instead of re-arming at the bare activation level every
-    # bar, which would leave the stop permanently one or more bars behind
-    # the carried water mark. A re-issue with CHANGED trailing parameters
-    # (a per-bar recomputed atr-based trail, a stricter activation rebased
-    # on a pyramid add, ...) is a cancel+replace: the armed state and the
-    # carried water mark are dropped and the replaced leg re-arms from the
-    # issue bar's CLOSE tick (see ``_seed_trail_at_issue``); the prior
-    # bars' extremes stay out of its water mark. Verified against a TV
-    # reference (BINANCE:BTCUSDT 30m, per-bar ``trail_points=atr*mult``):
-    # TV's re-armed stop anchored to the issue bar's close instead of
-    # carrying the prior high-water mark. The activation is compared in
-    # the form it was given -- ``existing.trail_price`` may hold a
-    # points-resolved value, so the entry-anchored ``trail_points`` form
-    # compares tick counts.
+    # activated high/low-water mark ONLY while its ACTIVATION is unchanged.
+    # TradingView carries ONE logical trailing stop across such re-issues -- a
+    # fresh Order must inherit the ratcheted ``trail_stop`` instead of re-arming
+    # at the bare activation level every bar, which would leave the stop
+    # permanently one or more bars behind the carried water mark. A re-issue
+    # that moves the activation (a per-bar recomputed atr-based trail, a
+    # stricter activation rebased on a pyramid add, ...) is a cancel+replace:
+    # the armed state and the carried water mark are dropped and the replaced
+    # leg re-arms from the issue bar's CLOSE tick (see ``_seed_trail_at_issue``);
+    # the prior bars' extremes stay out of its water mark. Verified against a TV
+    # reference (BINANCE:BTCUSDT 30m, per-bar ``trail_points=atr*mult``): TV's
+    # re-armed stop anchored to the issue bar's close instead of carrying the
+    # prior high-water mark.
+    #
+    # The activation is compared in the form the script gave it: the entry-
+    # anchored ``trail_points`` form by its tick count, ``trail_price`` by the
+    # UNROUNDED value. MEASURED on CAPITALCOM:EURUSD 30m (probe re-issuing
+    # ``trail_price = avg * 0.9992`` with a constant ``trail_offset`` of 17 every
+    # bar, 428 trades): a fill booked on the tick grid (``k * mintick``) can sit
+    # one ulp off the close it filled at, so the first re-issue after the fill
+    # states a raw level one ulp off the one issued on the entry bar while both
+    # round to the same tick. TradingView then re-armed from the close (2 of 2
+    # such trades whose outcome tells the two apart); comparing the rounded
+    # level carried the old water mark on both.
+    #
+    # A changed ``trail_offset`` alone moves the stop, not the water mark: the
+    # carried leg stays armed and its stop is set the new offset behind the
+    # same mark, LOOSER as well as tighter. MEASURED on CAPITALCOM:EURUSD 30m
+    # (probe alternating ``trail_offset`` 10 / 25 ticks every bar,
+    # ``process_orders_on_close``, 428 trades): 428/428 trade for trade, with the
+    # close-pass fill of ``process_orders_at_close``. Without that fill, dropping
+    # the armed state on the change missed 78 trades and a stop that only ever
+    # tightens missed 70, against 50 for this rule. Without
+    # ``process_orders_on_close`` the same probe matches 428/428 too, where the
+    # old rule (re-arm on any offset change) matched 353. Integer and fractional
+    # offsets (10 / 25 against 10.6 / 25.3, 17 against 17.7) gave TradingView
+    # identical trade lists: the offset is truncated before it is compared.
     had_trail = False
     trail_unchanged = False
     if existing is not None and (
             existing.trail_price is not None or existing.trail_points_ticks is not None):
         had_trail = True
         trail_unchanged = (
-                existing.trail_offset == order.trail_offset
-                and ((order.trail_points_ticks is not None
-                      and existing.trail_points_ticks == order.trail_points_ticks)
-                     or (order.trail_points_ticks is None
-                         and existing.trail_points_ticks is None
-                         and existing.trail_price == order.trail_price)))
+                (order.trail_points_ticks is not None
+                 and existing.trail_points_ticks == order.trail_points_ticks)
+                or (order.trail_points_ticks is None
+                    and existing.trail_points_ticks is None
+                    and existing.trail_price_issued == _trail_price_issued))
         if trail_unchanged and existing.trail_triggered:
             order.trail_triggered = True
             order.trail_stop = existing.trail_stop
+            if existing.trail_stop is not None and existing.trail_offset != order.trail_offset:
+                move = (existing.trail_offset - order.trail_offset) * syminfo.mintick
+                order.trail_stop = lib.math._round_to_tick_grid(
+                    existing.trail_stop + (move if order.sign < 0 else -move))
+    order.trail_price_issued = _trail_price_issued
 
     order.rest_leg = is_rest_leg
     order.bound_size = bound
