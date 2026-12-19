@@ -24,7 +24,7 @@ from .. import request, syminfo
 
 from ...types.strategy import QtyType, ADOPTED_STARTUP_ENTRY_ID
 from ...types.base import IntEnum
-from ...types.na import NA, na_float, na_str
+from ...types.na import na_float, na_str
 from ...types import PyneFloat, PyneInt, PyneStr
 from ...types.pine_types import pine_int
 
@@ -407,6 +407,7 @@ class Order:
         "issue_spec",  # strategy.exit arguments as issued, for the legs later adds inherit
         "mirror_levels",  # Exit levels to mirror around the entry fill, once it fills (_EntryFlip)
         "spawn_spent",  # A leg of this strategy.exit call fired: later adds inherit nothing
+        "placed_funds",  # Pyramid add: (equity, held margin, held size) at placement, for the fill check
         "target_trade",  # The one open trade this close fills against (margin call under ANY)
         "close_group",  # Bindings a strategy.close() of 2+ live entries was sized from (seqs)
         "outlived_position",  # Market close whose position a same-batch fill already closed
@@ -558,6 +559,7 @@ class Order:
         # Set on every leg of a ``strategy.exit`` call once ONE of them fires: the
         # call stops covering pyramid adds until the script issues it again.
         self.spawn_spent = False
+        self.placed_funds: tuple[float, float, float] | None = None
 
     def __repr__(self):
         return f"Order(order_id={self.order_id}; exit_id={self.exit_id}; size={self.size}; type: {self.order_type}; " \
@@ -672,10 +674,11 @@ class _EntryBinding:
     entry's ORIGINAL quantity, not off what is left of it.
     """
 
-    __slots__ = ('seq', 'entry_id', 'init_size', 'bound', 'sign', 'entry_price', 'exit_opened')
+    __slots__ = ('seq', 'entry_id', 'init_size', 'bound', 'sign', 'entry_price', 'exit_opened',
+                 'fill_seq')
 
     def __init__(self, seq: int, entry_id: str | None, size: PyneFloat, entry_price: PyneFloat,
-                 exit_opened: bool = False):
+                 exit_opened: bool = False, fill_seq: int = -1):
         self.seq: int = seq
         self.entry_id: str | None = entry_id
         self.init_size: float = abs(size)
@@ -686,6 +689,8 @@ class _EntryBinding:
         # moves it to the FRONT of the leg order a later strategy.exit issues
         # (see _filled_targets).
         self.exit_opened: bool = exit_opened
+        # The fill that opened it, the same as its trade's ``Trade.entry_fill_seq``.
+        self.fill_seq: int = fill_seq
 
     @property
     def size(self) -> float:
@@ -697,7 +702,7 @@ class _EntryBinding:
                 f"init_size={self.init_size}; bound={self.bound})")
 
 
-# noinspection PyShadowingNames,DuplicatedCode
+# noinspection DuplicatedCode
 def _same_order_slot(resting: Order, issued: Order) -> bool:
     """True if re-issuing ``issued`` over ``resting`` only modifies it in place.
 
@@ -1502,7 +1507,7 @@ class SimPosition(PositionBase):
                 bound_id = order.order_id
                 if order.target_trade is not None:
                     bound_id = order.target_trade.entry_id
-                candidates = [b for b in self._entry_book
+                candidates = [b for b in self._target_first(order)
                               if bound_id is None or b.entry_id == bound_id]
             for candidate in candidates:
                 if qty <= 0.0:
@@ -1813,7 +1818,8 @@ class SimPosition(PositionBase):
         pending-bound no-qty leg then closes all 4.
         """
         self._entry_seq += 1
-        binding = _EntryBinding(self._entry_seq, entry_id, size, entry_price, exit_opened)
+        binding = _EntryBinding(self._entry_seq, entry_id, size, entry_price, exit_opened,
+                                self._fill_counter)
         self._entry_book.append(binding)
         if _entry_flip is not None:
             _entry_flip.filled(entry_id, binding.seq, self._fill_counter)
@@ -2054,13 +2060,60 @@ class SimPosition(PositionBase):
         if order.target_trade is not None:
             bound_id = order.target_trade.entry_id
         reversing_id = order.exit_id if order.reversal_leg else None
-        for candidate in list(self._entry_book):
+        for candidate in self._target_first(order):
             if qty <= 0.0:
                 break
             if bound_id is not None and candidate.entry_id != bound_id:
                 continue
             qty = self._reduce_binding(candidate, qty, carry_pending=True,
                                        reversing_id=reversing_id)
+            if candidate in self._entry_book:
+                self._cap_rest_legs(candidate)
+
+    def _target_first(self, order: Order) -> list['_EntryBinding']:
+        """The entry book in settling order for a close: oldest first, except that
+        the binding of the one trade the close was aimed at (``Order.target_trade``)
+        comes first.
+
+        Pyramided entries share an id, so walking that id oldest-first debits the
+        wrong binding when the close cut a younger trade; the next resting no-qty
+        leg is then capped off the wrong entry. MEASURED on the wild `Turtle Trader
+        Strategy` (BINANCE:BTCUSDT 30m, 2025-01-09 14:00): an ANY margin call cuts
+        0.00032 off the pyramid add filled on that bar, and TradingView then
+        closes the older add's 0.00057 in one row.
+        """
+        book = list(self._entry_book)
+        trade = order.target_trade
+        if trade is None:
+            return book
+        for i, binding in enumerate(book):
+            if binding.fill_seq == trade.entry_fill_seq and binding.entry_id == trade.entry_id:
+                if i:
+                    book.insert(0, book.pop(i))
+                break
+        return book
+
+    def _cap_rest_legs(self, binding: '_EntryBinding') -> None:
+        """Shrink the binding's resting no-qty exit legs to what the entry still holds.
+
+        A close that walks the book (a margin call, ``strategy.order``, an id-bound
+        ``strategy.close``) takes quantity off an entry whose full-close leg was
+        sized before it; on TradingView that leg then closes only the remainder,
+        also on the bar the reduction happened (see :func:`_exit_leg`, which caps
+        a re-issued leg the same way). MEASURED: How to use Leverage and Margin in
+        PineScript (CAPITALCOM:EURUSD 30m, 2025-01-29 07:00 UTC) -- a margin call
+        at the bar's high cuts 668.4 off the oldest short, whose take-profit leg
+        fills later on the same bar for the 780952.5 left, not the 781620.9 it
+        was issued for. A leg locked into the running batch keeps its batch-start
+        quantity (see :meth:`~SimPosition._commit_leg`): the reduction comes from
+        inside the batch, too late to shrink it.
+        """
+        bound = _size_round(binding.bound)
+        for o in self.exit_orders.values():
+            if (o.rest_leg and o.entry_seq == binding.seq and not o.consumed
+                    and not o.gap_committed and o.book_seq is None and abs(o.size) > bound):
+                o.size = math.copysign(bound, o.size)
+                o.reserved_size = min(o.reserved_size, bound)
 
     def _fill_order(self, order: Order, price: PyneFloat,
                     counts_as_filled_order: bool = True):
@@ -2907,14 +2960,14 @@ class SimPosition(PositionBase):
 
         ``reason`` is embedded in the synthetic close order's comment so the
         backtest log identifies which ``strategy.risk.*`` rule fired. Once
-        :attr:`risk_halt_trading` is set, ``strategy.entry`` / ``strategy.order``
+        :attr:`~PositionBase.risk_halt_trading` is set, ``strategy.entry`` / ``strategy.order``
         early-return, ``process_orders`` short-circuits, and the strategy stays
         flat.
 
         :param reason: Rule name embedded in the synthetic close's comment.
         :param price: Fill price of the synthetic close.
         :param until_day_end: Stamp the halt with the current trading day so
-            :meth:`_release_intraday_halt` lifts it at the next rollover —
+            :meth:`~PositionBase._release_intraday_halt` lifts it at the next rollover —
             ``max_intraday_loss`` blocks the rest of the day, not the run.
         """
         self.entry_orders.clear()
@@ -2937,7 +2990,7 @@ class SimPosition(PositionBase):
         TradingView closes the open position the moment the daily filled-orders
         cap is hit, tagging the exit ``Close Position (Max number of filled
         orders in one day)``. Unlike :meth:`_trigger_risk_halt` this does NOT
-        set :attr:`risk_halt_trading`: the cap is a per-day limit, and the
+        set :attr:`~PositionBase.risk_halt_trading`: the cap is a per-day limit, and the
         intraday counter (already at the cap) blocks any further entry fills
         until it resets at the next day rollover, so trading resumes by itself
         the following day. The forced close is not itself a strategy order, so
@@ -4510,10 +4563,27 @@ class SimPosition(PositionBase):
             orders = [Order(None, -sign * margin_call_size,
                             order_type=_order_type_close, comment='Margin call')]
         bar_index = int(lib.bar_index)
+        bound_before = {b.seq: b.bound for b in self._entry_book}
         for order in orders:
             order.is_market_order = False
             order.bar_index = bar_index
             self._fill_order(order, fill_price + self._buy_spread(order))
+        # The exit legs of every entry the margin call left untouched are gone;
+        # the legs of an entry it cut stay, capped at what is left of it
+        # (_cap_rest_legs). The script's next issue of the strategy.exit call
+        # covers the untouched entries again. MEASURED on TradingView
+        # (CAPITALCOM:EURUSD 30m, 10% margin, a long of 4x the equity plus an add
+        # of 5.5x, 5.95x or 5.99x, FIFO margin calls cutting the first entry only,
+        # the take-profit issued once before the fills or once after the add):
+        # all four trade lists reproduced (1359, 1462, 1470 and 1812 trades), and
+        # How to use Leverage and Margin in PineScript (the call re-issued every
+        # bar) 4188 of 4188 trades.
+        untouched = {b.seq for b in self._entry_book if bound_before.get(b.seq) == b.bound}
+        if untouched:
+            for exit_order in list(self.exit_orders.values()):
+                if (exit_order.entry_seq in untouched and not exit_order.consumed
+                        and exit_order.book_seq is None):
+                    self._remove_order(exit_order)
 
     def _apply_mc_ghosts(self, check_price: float, for_short: bool) -> None:
         """
@@ -4860,6 +4930,21 @@ class SimPosition(PositionBase):
 
         equity = self.equity if base_equity is None else base_equity
         margin_needed = new_qty * fill_price * pv * margin_ratio
+        # A pyramid add is judged against the account as it stood when the script
+        # placed it: the equity and the held position's margin at that close, plus
+        # the add's own margin at the fill price. MEASURED on TradingView
+        # (CAPITALCOM:EURUSD 30m, 100% margin, 4 x 4080 market adds sized 0 to
+        # 1.2 USD under the placement-close limit, longs and shorts, 1e5 and 5e3
+        # capital): this law decides 16320/16320; the whole position at the fill
+        # price against the equity there decides the shorts 2968/4080 and
+        # 4068/4080 (their margin and their loss both grow with the price).
+        # In the tick regime the comparison goes through the same money grid
+        # (inference: the measured slack was at least 0.2 USD, wider than the grid).
+        placed = order.placed_funds
+        if (placed is not None and base_size == self.size and self.sign == order.sign
+                and abs(self.size) == placed[2]):
+            equity = placed[0]
+            margin_needed = placed[1] + abs(order.size) * fill_price * pv * margin_ratio
         # In the tick regime (see _in_tick_regime) TV decides the fill on the
         # 10-significant-digit money grid, on the PERMISSIVE side (see
         # _fill_margin_refused): a shortfall inside the grid fills and the
@@ -5511,8 +5596,15 @@ class SimPosition(PositionBase):
                 gap_triggers[_market_order_key(order)] = gap_trigger
                 # The triggered leg's level is set: the gap check just read it.
                 level = (order.stop if gap_trigger == 'stop' else order.limit) or 0.0
+                # Limits the gap triggered fill nearest the open first: a sell limit
+                # at the higher level before one at a lower level, a buy limit at
+                # the lower level first. MEASURED on TradingView (CAPITALCOM:EURUSD
+                # 30m, two pyramid entries with one limit exit each, 1 or 2 ticks
+                # apart, the levels beyond the placement close, behind it or one of
+                # each): 4535/4535 bar-open fills, longs and shorts.
+                place = -level if gap_trigger == 'limit' and order.size < 0.0 else level
                 gap_places[id(order)] = (
-                    level, self.orderbook.orders_at_price.get(level, []).index(order))
+                    place, self.orderbook.orders_at_price.get(level, []).index(order))
                 gap_batch.append(order)
 
         # The batch fills entries first, exits after -- MEASURED on TradingView
@@ -5520,7 +5612,8 @@ class SimPosition(PositionBase):
         # position closes the old one whatever the two levels are, above the exit
         # stop or below it, and whichever of the two the script placed first.
         # Inside each group the book walk orders the batch, each order at the
-        # level the gap TRIGGERED and in its place in that level's queue. The scan
+        # level the gap TRIGGERED (sell limits from the highest level down, see the
+        # scan above) and in its place in that level's queue. The scan
         # meets a two-level exit at whichever of its levels comes first, so that
         # alone would rank it by its other leg: MEASURED on TradingView
         # (BINANCE:BTCUSDT 240, 2022-05-26 16:00, SSL Hybrid + QQE Strategy) three
@@ -6844,7 +6937,6 @@ def _decimal_error(function: str, why: str) -> _DecimalInvalidError:
     return _DecimalInvalidError(function=function, why=why)
 
 
-# noinspection PyProtectedMember
 def _round_cash(amount: float) -> float:
     """
     Round a booked cash flow to ten significant digits.
@@ -7349,7 +7441,6 @@ def _qty_percent_round(qty: float, cap: float) -> float:
     return rounded
 
 
-# noinspection PyShadowingNames
 def _snap_to_tick(price: float) -> float:
     """Put a price that lies within 1e-4 tick of the tick grid exactly on it.
 
@@ -7369,16 +7460,16 @@ def _snap_to_tick(price: float) -> float:
     return price
 
 
-def _price_round(price: PyneFloat, direction: int | float) -> PyneFloat:
+def _price_round(price: PyneFloat, side: int | float) -> PyneFloat:
     """
-    Round price to the nearest tick (floor if direction < 0, ceil otherwise)
+    Round price to the nearest tick (floor if side < 0, ceil otherwise)
 
     Uses `minmove / pricescale` (matches `lib.math._round_to_tick_grid`), so symbols
     with `minmove != 1` (e.g. QM1!: pricescale=1000, minmove=25, tick=0.025) snap
     to the actual tick grid instead of `1 / pricescale`.
 
     :param price: The price to round
-    :param direction: The direction of the price
+    :param side: Rounding side: negative floors, otherwise ceils
     :return: The rounded price
     """
     if not (price == price):  # is_na_arg
@@ -7394,7 +7485,7 @@ def _price_round(price: PyneFloat, direction: int | float) -> PyneFloat:
     # 1.5e-4 below fills one tick lower. The width is in TICKS -- not in price
     # units and not in ULPs: the same 1e-4 separates the two outcomes whether
     # the tick count is 5e3 or 8.7e6.
-    if direction < 0:
+    if side < 0:
         return math.floor(tick_count + 1e-4) * minmove / pricescale
     return math.ceil(tick_count - 1e-4) * minmove / pricescale
 
@@ -7423,7 +7514,7 @@ def cancel_all():
     lib._script.position._cancel_all_orders()
 
 
-# noinspection PyProtectedMember,PyShadowingBuiltins,PyShadowingNames,PyUnusedLocal,unused-parameter
+# noinspection PyProtectedMember,PyShadowingBuiltins,PyShadowingNames,unused-parameter
 def close(id: str, comment: PyneStr = na_str, qty: PyneFloat = na_float,
           qty_percent: PyneFloat = na_float, alert_message: PyneStr = na_str,
           immediately: bool = False, disable_alert: bool = False, *,
@@ -7439,6 +7530,8 @@ def close(id: str, comment: PyneStr = na_str, qty: PyneFloat = na_float,
     :param alert_message: Custom text for the alert that fires when an order fills.
     :param immediately: If true, the closing order executes on the same tick when the strategy places it
     :param disable_alert: If true, the strategy does not trigger an alert when the order fills
+    :param _call_site: Source stamp of the calling statement, baked in by the transformer;
+        None derives it from the caller's frame (see :func:`_close_call_site`)
     """
     if lib._lib_semaphore or lib._strategy_suppressed or _orders_blocked:
         return
@@ -7561,7 +7654,7 @@ def close(id: str, comment: PyneStr = na_str, qty: PyneFloat = na_float,
         position._deferred_immediate_closes.append(order)
 
 
-# noinspection PyProtectedMember,PyShadowingNames,PyUnusedLocal,unused-parameter
+# noinspection PyProtectedMember,PyShadowingNames,unused-parameter
 def close_all(comment: PyneStr = na_str, alert_message: PyneStr = na_str, immediately: bool = False,
               disable_alert: bool = False, *, _call_site: str | None = None):
     """
@@ -7572,6 +7665,8 @@ def close_all(comment: PyneStr = na_str, alert_message: PyneStr = na_str, immedi
     :param alert_message: Custom text for the alert that fires when an order fills
     :param immediately: If true, the closing order executes on the same tick when the strategy places it
     :param disable_alert: If true, the strategy does not trigger an alert when the order fills
+    :param _call_site: Source stamp of the calling statement, baked in by the transformer;
+        None derives it from the caller's frame (see :func:`_close_call_site`)
     """
     if lib._lib_semaphore or lib._strategy_suppressed or _orders_blocked:
         return
@@ -7663,7 +7758,7 @@ def _sample_account_currency() -> float:
     global _conv_script, _conv_bar, _conv_rate, _conv_safe, _conv_pv, _conv_warned
     global _conv_identity_script
 
-    script = lib._script
+    script: '_core_script.Script | None' = lib._script
     symbol_cur = syminfo.currency
     # With no script the account is the symbol's own currency, so nothing converts --
     # and so does an undeclared ``strategy(currency=...)``, which Pine spells NONE.
@@ -8317,7 +8412,7 @@ def _judge_money_entry(size: float, price: float, market: bool = False,
     return sign * granted / rfactor
 
 
-# noinspection PyProtectedMember,PyShadowingNames,PyShadowingBuiltins,PyUnusedLocal,unused-parameter,DuplicatedCode
+# noinspection PyProtectedMember,PyShadowingNames,PyShadowingBuiltins,unused-parameter,DuplicatedCode
 def entry(id: str, direction: direction.Direction, qty: int | PyneFloat = na_float,
           limit: int | float | None = None, stop: int | float | None = None,
           oca_name: str | None = None, oca_type: _oca.Oca | None = None,
@@ -8505,6 +8600,7 @@ def entry(id: str, direction: direction.Direction, qty: int | PyneFloat = na_flo
     # Skip in broker mode: the exchange enforces margin authoritatively, and the script's
     # equity view can drift from the exchange (funding, fees, transfers) — making the
     # local check a source of silent false positives rather than a safety net.
+    placed_funds: tuple[float, float, float] | None = None
     if isinstance(position, SimPosition):
         margin_percent = (script.margin_short if direction_sign < 0
                           else script.margin_long)
@@ -8519,6 +8615,21 @@ def entry(id: str, direction: direction.Direction, qty: int | PyneFloat = na_flo
             # Margin/equity are in account currency — convert via pointvalue.
             pv = _account_point_value()
             margin_needed = abs(size) * check_price * pv * margin_ratio
+            # An entry ADDING to an open position of its own side is judged with the
+            # margin of the whole resulting position: the held part valued at the
+            # close, without slippage. MEASURED on CAPITALCOM:EURUSD 30m, both
+            # regimes: How to use Leverage and Margin in PineScript (3000% sizing at
+            # 1.667% margin) admits 106 and refuses 503 pyramid adds, 609/609 against
+            # the whole position and 106/609 against the new order alone; a long add
+            # sized between "held at the close" and "held at its entry price" fills
+            # on 2006/2013 (100k capital, tick regime) and 2012/2013 (5k, float)
+            # attempts, the rest refused at the fill by an open that gapped up.
+            held = (abs(position.size)
+                    if position.size != 0.0 and position.sign == direction_sign else 0.0)
+            if held:
+                held_margin = held * position.c * pv * margin_ratio
+                margin_needed += held_margin
+                placed_funds = (equity, held_margin, held)
             # From 1e9 equity ticks upward (see _in_tick_regime) TV runs this
             # creation-time check as a quantized gate (see _tick_gate_admits):
             # the order is cancelled unless the equity reaches the grid
@@ -8547,6 +8658,10 @@ def entry(id: str, direction: direction.Direction, qty: int | PyneFloat = na_flo
                     if script.slippage and limit is None and stop is None:
                         gate_price = _gate_exec_price(
                             position.c, script.slippage * direction_sign, mintick)
+                    # The held lots join the gate as part of one position. Measured
+                    # without slippage only; with slippage the held part is valued
+                    # at the execution price too (inference, no witness).
+                    lots += round(held * rfactor)
                     if not _tick_gate_admits(equity, lots, rfactor, pv, margin_ratio,
                                              mintick, position.c, gate_price):
                         # The gate refuses to OPEN, which for a reversal is not
@@ -8622,6 +8737,7 @@ def entry(id: str, direction: direction.Direction, qty: int | PyneFloat = na_flo
     _rest_as_stop_limit(position, order)
     order.skip_flip = skip_flip
     order.flip_extra = flip_extra
+    order.placed_funds = placed_funds
     # Only price-based orders re-size at execution; a market entry keeps its
     # placement-time (signal close) quantity — TV rejects it at the next open
     # when that quantity can no longer be margined, rather than re-sizing.
@@ -8638,7 +8754,7 @@ def entry(id: str, direction: direction.Direction, qty: int | PyneFloat = na_flo
     position._add_order(order)
 
 
-def _stop_limit_sizing_price(order: Order, fill_price: float) -> float:
+def _stop_limit_sizing_price(order_: Order, fill_price: float) -> float:
     """The price a default-sized stop-limit order is sized at when it fills.
 
     MEASURED: TradingView sizes it at the price it would have executed at when
@@ -8652,14 +8768,14 @@ def _stop_limit_sizing_price(order: Order, fill_price: float) -> float:
     its limit at 609.42 rests past a 609.84 open, fills at 609.42 inside the bar,
     and is sized at 608.31 (2020-12-21 16:00).
 
-    :param order: The triggered stop-limit order
+    :param order_: The triggered stop-limit order
     :param fill_price: The price it fills at, the fallback without a frozen price
     :return: The sizing price
     """
-    return order.budget_price if order.budget_price is not None else fill_price
+    return order_.budget_price if order_.budget_price is not None else fill_price
 
 
-def _rest_as_stop_limit(position: PositionBase, order: Order) -> None:
+def _rest_as_stop_limit(position: PositionBase, order_: Order) -> None:
     """Make a backtest order placed with both ``stop`` and ``limit`` a stop-limit order.
 
     It rests as a plain stop order until the stop triggers (see
@@ -8667,11 +8783,11 @@ def _rest_as_stop_limit(position: PositionBase, order: Order) -> None:
     plugin places the stop-limit order on the venue.
 
     :param position: The position the order is placed on
-    :param order: The freshly built entry or ``strategy.order`` order
+    :param order_: The freshly built entry or ``strategy.order`` order
     """
-    if order.limit is not None and order.stop is not None and isinstance(position, SimPosition):
-        order.stop_limit = order.limit
-        order.limit = None
+    if order_.limit is not None and order_.stop is not None and isinstance(position, SimPosition):
+        order_.stop_limit = order_.limit
+        order_.limit = None
 
 
 # noinspection PyShadowingBuiltins,PyProtectedMember
@@ -8705,7 +8821,6 @@ def _suppress_opening_leg(position: PositionBase, id: str, direction_sign: float
     position._add_order(closing_leg)
 
 
-# noinspection PyProtectedMember
 def _exit_book_slot_stable(orderbook: PriceOrderBook, order_: Order) -> bool:
     """True if re-indexing ``order_`` in the price book would be a pure no-op.
 
@@ -8742,7 +8857,7 @@ def _exit_book_slot_stable(orderbook: PriceOrderBook, order_: Order) -> bool:
     return True
 
 
-# noinspection PyProtectedMember,PyShadowingNames,PyShadowingBuiltins
+# noinspection PyProtectedMember,PyShadowingNames
 def _exit_leg(position: PositionBase, exit_id: str, from_entry: str,
               entry_seq: int | None, direction: float, init_size: float,
               qty: PyneFloat, qty_percent: PyneFloat,
@@ -8792,8 +8907,8 @@ def _exit_leg(position: PositionBase, exit_id: str, from_entry: str,
     # Re-issuing it every bar updates its prices, but a leg that already fired
     # its slice must not be resurrected (the ``consumed`` tombstone). The
     # reservation is recomputed from ``init_size`` on every issue: that is the
-    # ORIGINAL size of the entry it is bound to — frozen at the fill, so
-    # margin-call shrinkage does not erode it — or, for a leg still waiting on
+    # ORIGINAL size of the entry it is bound to — frozen at the fill, with a
+    # no-qty leg capped at what the entry still holds — or, for a leg still waiting on
     # an entry order, that order's CURRENT size, so a pending entry re-sized
     # bar-to-bar keeps being tracked (locking the first bar's size would
     # under-close the eventual fill and strand a sliver).
@@ -8899,8 +9014,17 @@ def _exit_leg(position: PositionBase, exit_id: str, from_entry: str,
         reserved = min(abs(init_size) * (qty_percent * 0.01), unreserved)
     else:
         # No-qty "rest" leg: the whole unreserved remainder, so it never
-        # over-closes the position.
+        # over-closes the position, and never more than its entry still holds.
+        # MEASURED on TradingView (CAPITALCOM:EURUSD 30m, 665/665 cycles each):
+        # long A 10000 + long B 10000, then 3000 shed FIFO by an unbound
+        # ``strategy.order`` or by ``strategy.close("A", qty = 3000)``: A's no-qty
+        # take-profit closes 7000, never the original 10000. A margin call sheds
+        # the same way (How to use Leverage and Margin in PineScript, EURUSD 30m).
         reserved = unreserved
+        if isinstance(position, SimPosition):
+            binding = position._binding(entry_seq)  # noqa
+            if binding is not None and binding.bound < reserved:
+                reserved = binding.bound
 
     # The Pine-side lot floor is a backtest-only quantization. Broker
     # positions can be smaller than syminfo.mincontract after venue-domain
@@ -9292,7 +9416,7 @@ def _exit_pending_size(position: PositionBase, entry_id: str) -> tuple[float, fl
     return sign, total
 
 
-# noinspection PyShadowingBuiltins,PyProtectedMember,PyShadowingNames,PyUnusedLocal,unused-parameter
+# noinspection PyShadowingBuiltins,PyProtectedMember,PyShadowingNames,unused-parameter
 def exit(id: str, from_entry: str = "",
          qty: PyneFloat = na_float, qty_percent: PyneFloat = na_float,
          profit: PyneFloat = na_float, limit: PyneFloat = na_float,
@@ -9417,7 +9541,7 @@ def exit(id: str, from_entry: str = "",
                     exit_order.from_entry_na = True
 
 
-# noinspection PyProtectedMember,PyShadowingNames,PyShadowingBuiltins,PyUnusedLocal,unused-parameter,DuplicatedCode
+# noinspection PyProtectedMember,PyShadowingNames,PyShadowingBuiltins,unused-parameter,DuplicatedCode
 def order(id: str, direction: direction.Direction, qty: int | PyneFloat = na_float,
           limit: int | float | None = None, stop: int | float | None = None,
           oca_name: str | None = None, oca_type: _oca.Oca | None = None,
