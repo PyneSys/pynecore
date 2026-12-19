@@ -5948,6 +5948,41 @@ class SimPosition(PositionBase):
         elif self.sign > 0:
             self._check_margin_call(self.o, for_short=False, at_open=True)
 
+    def _walk_second_segment_trails(self, second_segment: list[Order], ohlc: bool,
+                                    trail_close_leg: list[Order]) -> bool:
+        """
+        Walk the trailing legs still pending at the first extreme over the
+        second segment (first extreme -> second extreme).
+
+        Runs after the first extreme's margin-call checkpoints: a liquidation
+        there trims the position before a trailing exit further along the path
+        closes the rest. It runs even when that margin call was deferred to the
+        close, like the closing-leg trails.
+
+        :param second_segment: The legs the first segment left pending, in the
+            order the first segment walked them
+        :param ohlc: The bar walks open -> high -> low -> close
+        :param trail_close_leg: Collects the legs still pending after the
+            second segment, for the closing-leg pass
+        :return: True when a fill of the segment triggered a ``max_drawdown``
+            halt, which closed the rest at that fill's node
+        """
+        if not second_segment:
+            return False
+        # Each trail walks the bar on its own (see the first segment's walk); the
+        # path node the level walks stand on is theirs again afterwards
+        spread = self._spread_nodes is not None
+        node = self._walk_node
+        for order in _trail_walk_order(second_segment, rising=not ohlc):
+            if order.cancelled or order.filled_by_type is not None:
+                continue
+            if spread:
+                self._walk_node = 0
+            if self._process_trailing_stop(order, ohlc, phase=1) == _trail_pending:
+                trail_close_leg.append(order)
+        self._walk_node = node
+        return self._apply_drawdown_halt()
+
     def _process_limit_stop_orders(self, ohlc: bool, first_leg: int = 1, last_leg: int = 3,
                                    coof: bool = False):
         """Phase 2: Process limit/stop/trailing orders with margin checks at H/L.
@@ -6001,14 +6036,18 @@ class SimPosition(PositionBase):
         # Trailing stops walk the assumed intrabar path themselves (arming,
         # water-mark ratchet and fill in chronological order), so they are
         # processed here rather than inside the level-indexed walk — but only
-        # up to the second extreme. A fill on the walk's closing leg happens
-        # chronologically AFTER the intrabar margin-call checkpoints at the
-        # extremes, so orders still pending after the first two legs are
-        # collected and resumed at the closing-leg site below; walking them
-        # to completion here would flatten the position before a margin call
-        # TV fires at the adverse extreme (verified against a TV export where
-        # a partial 'Margin call' at the high preceded the trailing exit
-        # filling near the low of the same bar).
+        # up to the first extreme. A fill on a later segment happens
+        # chronologically AFTER the margin-call checkpoints at the extremes
+        # before it, so the legs still pending at the first extreme walk the
+        # second segment after that extreme's checkpoints
+        # (:meth:`_walk_second_segment_trails`), and the ones still pending
+        # after it are resumed at the closing-leg site below; walking them to
+        # completion here would flatten the position before a margin call TV
+        # fires at the adverse extreme. MEASURED on the wild `Hybrid: RSI +
+        # Breakout + Dashboard` (CAPITALCOM:EURUSD 30m, 2025-01-08 08:00, an
+        # open -> high -> low bar): a short entered at the open is liquidated
+        # by 550 contracts at the high, and its near-zero trailing exit closes
+        # the rest one tick below the open on the way down (343/343 such bars).
         # A closing fill at the open (or at the node a re-execution stands on) that
         # triggered a ``max_drawdown`` halt closes the rest right there, before
         # anything further along the path can fill.
@@ -6046,6 +6085,7 @@ class SimPosition(PositionBase):
         # at the open tick and a third at its own activation on the way down,
         # while 2025-05-13 18:00 fills the NEWER pyramid add's leg first, at the
         # low, and the older one at the high after it.
+        second_segment: list[Order] = []
         if self.orderbook.price_levels:
             seen: set[Order] = set()
             walk: list[Order] = []
@@ -6054,7 +6094,6 @@ class SimPosition(PositionBase):
                     continue
                 seen.add(order)
                 walk.append(order)
-            second_segment: list[Order] = []
             # Each trail walks the bar on its own: with a spread charged, its open
             # tick fills at the open node, not where the previous trail stopped
             spread = self._spread_nodes is not None
@@ -6063,13 +6102,6 @@ class SimPosition(PositionBase):
                     self._walk_node = 0
                 if self._process_trailing_stop(order, ohlc, phase=0) == _trail_pending:
                     second_segment.append(order)
-            for order in _trail_walk_order(second_segment, rising=not ohlc):
-                if order.cancelled or order.filled_by_type is not None:
-                    continue
-                if spread:
-                    self._walk_node = 0
-                if self._process_trailing_stop(order, ohlc, phase=1) == _trail_pending:
-                    trail_close_leg.append(order)
 
         # Process orders: open → high → low → close
         if ohlc:
@@ -6103,6 +6135,9 @@ class SimPosition(PositionBase):
                     # fills, then runs the second stage at the low.
                     self._check_margin_call(self.h, for_short=False, can_defer=False,
                                             fill_mark=self._leg_fill_mark(leg_fills))
+            if self._walk_second_segment_trails(second_segment, ohlc, trail_close_leg):
+                return
+            if not mc_deferred:
                 # The checkpoint at the position's FAVORABLE extreme runs
                 # before this leg's fills. Under the float trigger it is a
                 # no-op (available funds only improve toward the favorable
@@ -6199,6 +6234,9 @@ class SimPosition(PositionBase):
                     # L+slip, not at the high.
                     self._check_margin_call(self.l, for_short=True, can_defer=False,
                                             fill_mark=self._leg_fill_mark(leg_fills))
+            if self._walk_second_segment_trails(second_segment, ohlc, trail_close_leg):
+                return
+            if not mc_deferred:
                 # Favorable-extreme checkpoint before this leg's fills — see
                 # the mirrored comment in the OHLC branch (TV-verified on the
                 # Hybrid 2025-10-02 16:00 long margin call at the high).
