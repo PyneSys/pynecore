@@ -326,9 +326,8 @@ def __test_an_empty_container_call_is_typed_by_the_implementation_pine_selects__
     assert table.diags == []
 
 
-def __test_an_empty_container_call_compiles_under_strict__(tmp_path, monkeypatch):
-    """ The strict edge compile no longer stops at the group call """
-    monkeypatch.setenv('PYNE_EDGE_STRICT', '1')
+def __test_an_empty_container_call_compiles_as_an_edge_module__(tmp_path):
+    """ The edge compile does not stop at the group call """
     path = tmp_path / 'edge_empty_container.py'
     path.write_text(EMPTY_CONTAINER_EDGE, encoding='utf-8')
     PyneLoader(path.stem, str(path)).source_to_code(path.read_bytes(), str(path))

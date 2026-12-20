@@ -29,7 +29,7 @@ import json
 import os
 import re
 import symtable
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from pathlib import Path
 from typing import Any, Final
 
@@ -42,16 +42,12 @@ from . import ast_walk
 from .factory_fields import FactoryFields
 from .pine_type_table import Diag, Unknown
 
-__all__ = ['EDGE_RULES_VERSION', 'STRICT_ENV', 'DIAG_ENV', 'edge_rules', 'strict_enabled',
-           'diag_dump_enabled', 'gated', 'gate_module', 'render_diags']
+__all__ = ['EDGE_RULES_VERSION', 'DIAG_ENV', 'edge_rules', 'diag_dump_enabled', 'gated', 'gate_module',
+           'render_diags']
 
 #: The profile revision this gate was written against. ``edge_rules.json``
 #: must carry the same one.
-EDGE_RULES_VERSION: Final = '2026.11.3'
-
-#: ``1`` makes an edge module's first diagnostic an error, ``0`` never
-#: does; unset is ``0`` until the corpus is clean enough to flip the default.
-STRICT_ENV: Final = 'PYNE_EDGE_STRICT'
+EDGE_RULES_VERSION: Final = '2026.12.1'
 
 #: ``1`` prints every diagnostic of every analysed module to stderr, in any
 #: mode -- the coverage meter for hand-written code.
@@ -122,11 +118,6 @@ def edge_rules() -> dict[str, Any]:
                 f'scripts/edge_rules_collector.py and revise the gate')
         _rules = loaded
     return loaded
-
-
-def strict_enabled() -> bool:
-    """Whether an edge module's diagnostics are errors: ``PYNE_EDGE_STRICT=1``."""
-    return os.environ.get(STRICT_ENV, '0').strip() == '1'
 
 
 def diag_dump_enabled() -> bool:
@@ -237,6 +228,7 @@ class _Gate:
         self.allowed_lambdas: set[int] = set()
         self.allowed_lists: set[int] = set()
         self.allowed_slices: set[int] = set()
+        self.allowed_dicts: set[int] = set()
         #: For each enclosing function, innermost last: the function, name ->
         #: index of the body statement that first binds it (-1 for a
         #: parameter), and the index of the body statement being visited. The
@@ -343,6 +335,18 @@ class _Gate:
                 prefix = _prefix_unpack_slice(node)
                 if prefix is not None:
                     self.allowed_slices.add(id(prefix))
+        # ``return {'name': value, ...}`` in the script function's own body is
+        # the one legitimate dict literal: the values the script outputs, by name
+        for stmt in self.tree.body:
+            if not isinstance(stmt, ast.FunctionDef) or not any(
+                    self._decorator_ok(decorator, frozenset(), allow_script=True)
+                    for decorator in stmt.decorator_list):
+                continue
+            for result in _own_returns(stmt.body):
+                if isinstance(result, ast.Dict) and all(
+                        isinstance(key, ast.Constant) and isinstance(key.value, str)
+                        for key in result.keys):
+                    self.allowed_dicts.add(id(result))
 
     # --- the walk --------------------------------------------------------
 
@@ -357,6 +361,12 @@ class _Gate:
             return
         if isinstance(node, ast.Slice) and id(node) in self.allowed_slices:
             # Its one child is the integer bound
+            return
+        if isinstance(node, ast.Dict) and id(node) in self.allowed_dicts:
+            # Its keys are string constants; the values are ordinary expressions
+            for key, value in zip(node.keys, node.values):
+                self._check_string(key)
+                self._visit(value)
             return
         if kind not in self.nodes and hasattr(node, 'lineno'):
             label = _NODE_LABELS.get(kind, f'`{kind}`')
@@ -820,6 +830,23 @@ class _Gate:
                                               detail=type(node).__name__),
                                fix=fix, end_line=end_line, end_col=end_col,
                                code=code.code, args=args))
+
+
+def _own_returns(body: Iterable[ast.stmt]) -> Iterator[ast.expr]:
+    """
+    The values a function body returns, in source order.
+
+    :param body: The statements of the function
+    :return: The value of every ``return`` of the function itself; the ones of
+             a definition nested in it are not its own
+    """
+    for stmt in body:
+        if isinstance(stmt, ast.Return):
+            if stmt.value is not None:
+                yield stmt.value
+        elif not isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            for field in ('body', 'orelse'):
+                yield from _own_returns(getattr(stmt, field, ()))
 
 
 def _stored_names(stmt: ast.stmt) -> set[str]:

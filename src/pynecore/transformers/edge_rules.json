@@ -145,7 +145,7 @@
     "arg",
     "keyword"
   ],
-  "rules_version": "2026.11.3",
+  "rules_version": "2026.12.1",
   "unary_ops": [
     "Not",
     "UAdd",

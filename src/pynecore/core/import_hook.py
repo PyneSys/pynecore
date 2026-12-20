@@ -785,10 +785,7 @@ def _analyse_tree(tree: "ast.Module", source: str, path: Path,
 
     # The edge gate reads the tree AS WRITTEN: what follows injects plumbing
     # no profile should judge. Its findings join the type diagnostics below
-    from pynecore.transformers.pine_edge_gate import (
-        diag_dump_enabled, gate_module, gated, render_diags, strict_enabled,
-    )
-    from pynecore.transformers.pine_type_table import diag_error
+    from pynecore.transformers.pine_edge_gate import diag_dump_enabled, gate_module, gated, render_diags
     from pynecore.transformers.pine_type_table import module_table
 
     edge = gated(pyne_mode)
@@ -812,14 +809,6 @@ def _analyse_tree(tree: "ast.Module", source: str, path: Path,
             key=lambda diag: (diag.line, diag.col))
         if table.diags and diag_dump_enabled():
             sys.stderr.write(render_diags(table.diags, str(path)) + '\n')
-        if table.diags and edge and strict_enabled():
-            # One code path, two modes: a hand-written script keeps running
-            # and keeps the list; an edge module is a promise, and the first
-            # thing that breaks it is the error
-            first = table.diags[0]
-            lines = source.splitlines()
-            text = lines[first.line - 1] if 0 < first.line <= len(lines) else None
-            raise diag_error(first, str(path), text)
     return transformed
 
 
@@ -916,10 +905,18 @@ def _transform_module(tree: "ast.Module", source: str, path: Path, pyne_mode: st
     # through the hook itself, so importing it at module level would re-enter a
     # half-initialized package
     from pynecore.transformers.module_interface import reached_back
-    from pynecore.transformers.pine_type_table import module_table
+    from pynecore.transformers.pine_edge_gate import gated
+    from pynecore.transformers.pine_type_table import diag_error, module_table
 
     analysed = _analyse_tree(tree, source, path, pyne_mode)
     table = module_table(analysed)
+    if table is not None and table.diags and gated(pyne_mode):
+        # A hand-written script keeps running and keeps the list; an edge module
+        # is a promise, and the first thing that breaks it is the error
+        first = table.diags[0]
+        lines = source.splitlines()
+        text = lines[first.line - 1] if 0 < first.line <= len(lines) else None
+        raise diag_error(first, str(path), text)
     published = None if table is None else _publish(analysed, table, path, fingerprint)
     # A dependency a lookup transforms stops here when its analysis reached back
     # into a module still under analysis (see ``_compile_into_cache``)

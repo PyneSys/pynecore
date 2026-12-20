@@ -7,8 +7,8 @@ PyneIDE's spec, extracted into ``edge_rules.json`` and applied by
 ``pine_edge_gate`` on the tree as written. The TYPE half is that every value
 has a known Pine type, which the inference reports once per cause through
 ``pine_type_report``. Both halves are diagnostics; in hand-written code they
-are a coverage meter and stop nothing, in an edge module under
-``PYNE_EDGE_STRICT=1`` the first one is its code's error, with a real caret.
+are a coverage meter and stop nothing, in an edge module the first one is its
+code's error, with a real caret.
 """
 import ast
 import builtins
@@ -26,7 +26,7 @@ from ...pine_analysis import analyse_module
 from pynecore.transformers import pine_edge_gate, module_interface
 from pynecore.transformers.import_normalizer import ImportNormalizerTransformer
 from pynecore.transformers.pine_edge_gate import (
-    EDGE_RULES_VERSION, DIAG_ENV, STRICT_ENV, edge_rules, gate_module, gated, render_diags,
+    EDGE_RULES_VERSION, DIAG_ENV, edge_rules, gate_module, gated, render_diags,
 )
 from pynecore.transformers.pine_type_infer import infer_module, lib_star_exports
 from pynecore.transformers.pine_type_table import Diag, PineTypeTable, Unknown, diag_error
@@ -167,6 +167,34 @@ def __test_a_construct_outside_the_profile_is_reported__(snippet: str, reason: s
     assert diags[0].code == code, diags[0].message
     assert words in diags[0].message, diags[0].message
     assert diags[0].fix
+
+
+def __test_the_script_function_may_return_its_outputs_by_name__():
+    """A dict literal with string keys is admitted as the script function's return value"""
+    assert _gate(HEAD + '@script.indicator("x")\ndef main():\n    if close > 1:\n'
+                        '        return {"a": close}\n    return {"a": close, "b": close + 1}\n') == []
+
+
+@pytest.mark.parametrize("snippet", [
+    pytest.param('@script.indicator("x")\ndef main():\n    x = {"a": close}\n', id='not_returned'),
+    pytest.param('@script.indicator("x")\ndef main():\n    return {1: close}\n', id='number_key'),
+    pytest.param('@script.indicator("x")\ndef main():\n    return {close: 1}\n', id='name_key'),
+    pytest.param('@script.indicator("x")\ndef main():\n    return {"a": {"b": close}}\n',
+                 id='nested_dict'),
+    pytest.param('@script.indicator("x")\ndef main():\n    def helper():\n'
+                 '        return {"a": close}\n    helper()\n', id='nested_function'),
+    pytest.param('def helper():\n    return {"a": close}\n', id='plain_function'),
+])
+def __test_a_dict_literal_elsewhere_stays_outside_the_profile__(snippet: str):
+    """A dict that is not the script function's string-keyed return value is rejected"""
+    diags = _gate(HEAD + snippet)
+    assert len(diags) == 1 and diags[0].code == 'E0001' and 'dict literal' in diags[0].message
+
+
+def __test_a_returned_value_is_still_checked__():
+    """The values of the returned dict are checked like any other expression"""
+    diags = _gate(HEAD + '@script.indicator("x")\ndef main():\n    return {"a": [close]}\n')
+    assert len(diags) == 1 and 'list literal' in diags[0].message
 
 
 def __test_one_construct_is_one_finding__():
@@ -817,9 +845,8 @@ def _compile(path: Path) -> None:
     loader.source_to_code(path.read_bytes(), str(path))
 
 
-def __test_strict_makes_the_first_diagnostic_an_error__(tmp_path, monkeypatch):
-    """Under strict mode the first diagnostic of an edge module raises with a real caret."""
-    monkeypatch.setenv(STRICT_ENV, '1')
+def __test_the_first_diagnostic_of_an_edge_module_is_an_error__(tmp_path):
+    """The first diagnostic of an edge module raises with a real caret."""
     path = _write(tmp_path, 'edge_strict', EDGE_MODULE)
     with pytest.raises(EdgeCallError) as caught:
         _compile(path)
@@ -828,11 +855,9 @@ def __test_strict_makes_the_first_diagnostic_an_error__(tmp_path, monkeypatch):
     assert caught.value.text is not None and 'getattr' in caught.value.text
 
 
-def __test_without_strict_the_module_compiles_and_keeps_the_list__(tmp_path, monkeypatch):
-    """Without strict mode an edge module compiles and keeps its merged diagnostic list."""
-    monkeypatch.setenv(STRICT_ENV, '0')
+def __test_the_analysis_keeps_the_merged_list__(tmp_path):
+    """The analysis of an edge module keeps its merged diagnostic list."""
     path = _write(tmp_path, 'edge_lenient', EDGE_MODULE)
-    _compile(path)
     analysed = analyse_module(str(path))
     assert analysed is not None
     # The structural half names the construct; the typed half of the same
@@ -840,12 +865,10 @@ def __test_without_strict_the_module_compiles_and_keeps_the_list__(tmp_path, mon
     assert _reasons(analysed[1].diags) == ['edge-call']
 
 
-def __test_a_builtin_named_read_is_one_finding_through_the_hook__(tmp_path, monkeypatch):
+def __test_a_builtin_named_read_is_one_finding_through_the_hook__(tmp_path):
     """Through the import hook a builtin-named read is one finding, not a typed repeat."""
-    monkeypatch.setenv(STRICT_ENV, '0')
     path = _write(tmp_path, 'edge_builtin', EDGE_MODULE.replace(
         '    a = getattr(close, "x")', '    a = input.int(14) + input + open'))
-    _compile(path)
     analysed = analyse_module(str(path))
     assert analysed is not None
     # The typed half says the builtin has no type -- what the structural one said
@@ -859,10 +882,9 @@ def __test_a_builtin_named_read_is_one_finding_through_the_hook__(tmp_path, monk
     pytest.param('open: float = open', 'open: float = open', id='initializer_reads_itself'),
     pytest.param('x = open\nopen = 1.0', 'x = open', id='read_before_assignment'),
 ])
-def __test_strict_rejects_a_builtin_read_ahead_of_the_module_binding__(
-        tmp_path, monkeypatch, declaration: str, text: str):
-    """Strict mode rejects a builtin read that runs before the module binds the name."""
-    monkeypatch.setenv(STRICT_ENV, '1')
+def __test_a_builtin_read_ahead_of_the_module_binding_is_rejected__(
+        tmp_path, declaration: str, text: str):
+    """A builtin read that runs before the module binds the name is rejected."""
     path = _write(tmp_path, 'edge_annotated_builtin', EDGE_MODULE.replace(
         'close\n\n\n@script', f'close\n\n{declaration}\n\n\n@script').replace(
         '    a = getattr(close, "x")', '    a = open + 1.0'))
@@ -872,15 +894,8 @@ def __test_strict_rejects_a_builtin_read_ahead_of_the_module_binding__(
     assert caught.value.text is not None and caught.value.text.strip() == text
 
 
-def __test_strict_is_off_when_unset__(tmp_path, monkeypatch):
-    """An edge module with findings compiles when the strict variable is unset."""
-    monkeypatch.delenv(STRICT_ENV, raising=False)
-    _compile(_write(tmp_path, 'edge_default', EDGE_MODULE))
-
-
-def __test_a_hand_written_script_is_never_gated__(tmp_path, monkeypatch):
+def __test_a_hand_written_script_is_never_gated__(tmp_path):
     """A hand-written ``@pyne`` script gets the type half only, never the structural gate."""
-    monkeypatch.setenv(STRICT_ENV, '1')
     path = _write(tmp_path, 'hand_written', EDGE_MODULE.replace('@pyne edge', '@pyne')
                   .replace('    a = getattr', '    try:\n        pass\n    except TypeError:\n'
                                               '        pass\n    a = getattr'))
@@ -891,9 +906,8 @@ def __test_a_hand_written_script_is_never_gated__(tmp_path, monkeypatch):
     assert _reasons(analysed[1].diags) == ['unknown-call']
 
 
-def __test_the_structural_half_comes_first__(tmp_path, monkeypatch):
-    """Under strict mode a structural finding is raised before a type finding."""
-    monkeypatch.setenv(STRICT_ENV, '1')
+def __test_the_structural_half_comes_first__(tmp_path):
+    """A structural finding is raised before a type finding."""
     path = _write(tmp_path, 'edge_syntax', EDGE_MODULE.replace(
         '    a = getattr(close, "x")', '    b = [1, 2]\n    a = getattr(close, "x")'))
     with pytest.raises(EdgeSyntaxError) as caught:
@@ -901,9 +915,8 @@ def __test_the_structural_half_comes_first__(tmp_path, monkeypatch):
     assert 'list literal' in str(caught.value) and caught.value.lineno == 9
 
 
-def __test_strict_rejects_a_named_unicode_escape_at_the_escape__(tmp_path, monkeypatch):
-    """Strict mode rejects a named Unicode escape with the caret on the escape."""
-    monkeypatch.setenv(STRICT_ENV, '1')
+def __test_a_named_unicode_escape_is_rejected_at_the_escape__(tmp_path):
+    """A named Unicode escape is rejected with the caret on the escape."""
     path = _write(tmp_path, 'edge_named_escape', EDGE_MODULE.replace(
         '    a = getattr(close, "x")', '    a = "deg: \\N{DEGREE SIGN}"'))
     with pytest.raises(EdgeSyntaxError) as caught:
@@ -914,9 +927,8 @@ def __test_strict_rejects_a_named_unicode_escape_at_the_escape__(tmp_path, monke
 
 @pytest.mark.parametrize("marker", ['@pyne', '@pyne lib'])
 def __test_a_named_unicode_escape_outside_an_edge_module_is_accepted__(
-        tmp_path, monkeypatch, marker: str):
-    """A named Unicode escape compiles in a non-edge module even in strict mode."""
-    monkeypatch.setenv(STRICT_ENV, '1')
+        tmp_path, marker: str):
+    """A named Unicode escape compiles in a non-edge module."""
     source = EDGE_MODULE.replace('@pyne edge', marker).replace(
         '    a = getattr(close, "x")', '    a = "deg: \\N{DEGREE SIGN}"')
     _compile(_write(tmp_path, 'named_escape_' + marker.replace('@pyne', 'pyne').replace(' ', '_'),
@@ -924,44 +936,37 @@ def __test_a_named_unicode_escape_outside_an_edge_module_is_accepted__(
 
 
 def __test_the_dump_goes_to_stderr_in_any_mode__(tmp_path, monkeypatch, capsys):
-    """The diagnostic dump goes to stderr for a non-edge module, without strict mode."""
+    """The diagnostic dump goes to stderr for a non-edge module, which still compiles."""
     monkeypatch.setenv(DIAG_ENV, '1')
-    monkeypatch.delenv(STRICT_ENV, raising=False)
     path = _write(tmp_path, 'dumped', EDGE_MODULE.replace('@pyne edge', '@pyne'))
     _compile(path)
     err = capsys.readouterr().err
     assert f'{path}:9:8: ' in err and '[unknown-call@9:8 getattr]' in err
 
 
-def __test_the_merge_keeps_an_unrelated_typed_finding__(tmp_path, monkeypatch):
+def __test_the_merge_keeps_an_unrelated_typed_finding__(tmp_path):
     """A structural finding hides only the typed repeat of ITS construct"""
-    monkeypatch.setenv(STRICT_ENV, '0')
     path = _write(tmp_path, 'edge_merge', EDGE_MODULE.replace(
         '    a = getattr(close, "x")', '    a = nosuchname | 1'))
-    _compile(path)
     analysed = analyse_module(str(path))
     assert analysed is not None
     assert _reasons(analysed[1].diags) == ['edge-syntax', 'unknown-name']
 
 
-def __test_the_merged_list_is_in_source_order__(tmp_path, monkeypatch):
+def __test_the_merged_list_is_in_source_order__(tmp_path):
     """The merged structural and type diagnostics are sorted in source order."""
-    monkeypatch.setenv(STRICT_ENV, '0')
     path = _write(tmp_path, 'edge_order', EDGE_MODULE.replace(
         '    a = getattr(close, "x")', '    a = nosuch\n    b = [1]\n    c = getattr(close, "x")'))
-    _compile(path)
     analysed = analyse_module(str(path))
     assert analysed is not None
     positions = [(diag.line, diag.col) for diag in analysed[1].diags]
     assert positions == sorted(positions) and len(positions) == 3
 
 
-def __test_a_rejected_expression_covers_its_parts__(tmp_path, monkeypatch):
+def __test_a_rejected_expression_covers_its_parts__(tmp_path):
     """The typed half says nothing about what is written inside a rejected construct"""
-    monkeypatch.setenv(STRICT_ENV, '0')
     path = _write(tmp_path, 'edge_span', EDGE_MODULE.replace(
         '    a = getattr(close, "x")', '    a = f"bar {close} and {close}"\n    b = nosuch | 1'))
-    _compile(path)
     analysed = analyse_module(str(path))
     assert analysed is not None
     assert _reasons(analysed[1].diags) == ['edge-syntax', 'edge-syntax', 'unknown-name']

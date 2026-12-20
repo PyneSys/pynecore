@@ -127,7 +127,10 @@ def __test_snapshot_skips_toml_and_transports_value_types__(tmp_path, monkeypatc
     """
     source = SOURCE.replace('length', 'length' + suffix)
     if suffix:
-        source = source.replace('@pyne', '@pyne edge')
+        # Only a compiled module spells the suffix, and what the compiler writes is an
+        # edge module: a string enum, plain positional parameters
+        source = source.replace('@pyne', '@pyne edge').replace('Enum', 'StrEnum') \
+            .replace(', *, extra=3.0', ', extra=3.0')
     path = __test_helper_write(tmp_path, source)
     path.with_suffix('.toml').write_text('''[script]
 precision = 4

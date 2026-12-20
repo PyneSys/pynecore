@@ -68,10 +68,9 @@ syntax, imports, and calls. PyneIDE checks this profile and reports unsupported
 constructs. PyneComp emits the marker for converted scripts, and the beginner's book
 uses it for programs written directly in Pyne.
 
-PyneCore applies the same bar-by-bar language behavior and also analyzes edge
-modules against the profile. Runtime rejection of profile diagnostics can be enabled
-with `PYNE_EDGE_STRICT=1`; it is not enabled by default. A script running with the
-default setting is therefore not proof that it meets the edge profile.
+PyneCore applies the same bar-by-bar language behavior and checks every edge module
+against the profile: the first profile diagnostic is raised as an error when the module
+is compiled, so an edge script that runs meets the profile.
 
 Use plain `@pyne` when a program deliberately needs broader Python integration.
 Removing `edge` opts out of the subset contract; such a program must not be assumed

@@ -29,6 +29,33 @@ getObject = Exported()
 NATIVE_CONTEXT = PipelineContext(path=Path('probe.py'), pyne_mode=None)
 
 
+def library_module(tmp_path, mode: str, name: str) -> tuple[Path, str]:
+    """
+    Where a module another fixture imports lives, and the name it is imported under.
+
+    An edge module may import the PyneCore API and ``lib.*`` libraries only, so its
+    dependencies are written into a ``lib`` package; a hand-written one imports
+    them from the top level.
+
+    :param tmp_path: The test's directory, already on ``sys.path``
+    :param mode: The mode word of the importing module with its leading space, empty for none
+    :param name: The module's own name
+    :return: The source path to write and the dotted name to import
+    """
+    if not mode:
+        return tmp_path / f'{name}.py', name
+    (tmp_path / 'lib').mkdir(exist_ok=True)
+    return tmp_path / 'lib' / f'{name}.py', f'lib.{name}'
+
+
+def forget_modules(*names: str) -> None:
+    """Drop fixture modules, and the ``lib`` package an edge fixture put them in."""
+    for name in names:
+        sys.modules.pop(name, None)
+        sys.modules.pop(f'lib.{name}', None)
+    sys.modules.pop('lib', None)
+
+
 def check(source):
     """Run the step, and its native port on the same input wherever the port is current:
     the native step must handle every case here, with Python's tree or verdict."""
@@ -139,7 +166,8 @@ def __test_scalar_capture_updates_across_bars__(
     monkeypatch.setattr(script_mod, '_registered_libraries', [])
     helper = f'    def capture():\n        return {read}\n' if indirect else ''
     result = 'capture()' if indirect else read
-    (tmp_path / 'capture_scalar_library.py').write_text(f'"""@pyne{mode}"""\n' + HEAD + f'''
+    library_path, library = library_module(tmp_path, mode, 'capture_scalar_library')
+    library_path.write_text(f'"""@pyne{mode}"""\n' + HEAD + f'''
 @script.library("Probe")
 def main():
     spread{annotation} = math.abs(high - low)
@@ -148,8 +176,8 @@ def main():
         return {result}
 ''')
     path = tmp_path / 'capture_scalar_script.py'
-    path.write_text(f'"""@pyne{mode}"""\n' + '''
-import capture_scalar_library as captured
+    path.write_text(f'"""@pyne{mode}"""\n' + f'''
+import {library} as captured
 from pynecore.lib import script, plot, bar_index
 @script.indicator("Probe")
 def main():
@@ -171,7 +199,7 @@ def main():
             assert [row[1]['spread'] for row in rows] == expected
             assert [row[1]['delayed'] for row in rows] == [0, *expected[1:]]
     finally:
-        sys.modules.pop('capture_scalar_library', None)
+        forget_modules('capture_scalar_library')
 
 
 @pytest.mark.parametrize('source', [
@@ -429,10 +457,11 @@ def main():
 def __test_enum_source_change_invalidates_capture_cache__(tmp_path, monkeypatch, mode):
     """Editing the captured enum's source invalidates the cached bytecode and rechecks it."""
     monkeypatch.syspath_prepend(str(tmp_path))
-    enum_path = tmp_path / 'capture_enum.py'
-    enum_path.write_text("from enum import StrEnum\nclass Mode(StrEnum):\n    fixed = 'FIXED'\n")
+    enum_path, enum_module = library_module(tmp_path, mode, 'capture_enum')
+    marker = f'"""@pyne{mode}"""\n' if mode else ''
+    enum_path.write_text(marker + "from enum import StrEnum\nclass Mode(StrEnum):\n    fixed = 'FIXED'\n")
     path = tmp_path / 'capture.py'
-    path.write_text(f'"""@pyne{mode}"""\n' + HEAD + '''import capture_enum as modes
+    path.write_text(f'"""@pyne{mode}"""\n' + HEAD + f'''import {enum_module} as modes
 obj = modes.Mode.fixed
 @script.library("Probe")
 def main():
@@ -457,10 +486,12 @@ def __test_imported_enum_export_executes_across_bars__(tmp_path, monkeypatch, sy
     """An export returning an imported enum member runs correctly on every bar."""
     monkeypatch.syspath_prepend(str(tmp_path))
     monkeypatch.setattr(script_mod, '_registered_libraries', [])
-    (tmp_path / 'capture_runtime_enum.py').write_text(
-        "from enum import StrEnum\nclass Mode(StrEnum):\n    fixed = 'FIXED'\n")
-    (tmp_path / 'capture_runtime_library.py').write_text(f'"""@pyne{mode}"""\n' + HEAD + '''
-from capture_runtime_enum import Mode
+    enum_path, enum_module = library_module(tmp_path, mode, 'capture_runtime_enum')
+    marker = f'"""@pyne{mode}"""\n' if mode else ''
+    enum_path.write_text(marker + "from enum import StrEnum\nclass Mode(StrEnum):\n    fixed = 'FIXED'\n")
+    library_path, library = library_module(tmp_path, mode, 'capture_runtime_library')
+    library_path.write_text(f'"""@pyne{mode}"""\n' + HEAD + f'''
+from {enum_module} import Mode
 obj = Mode.fixed
 @script.library("Probe")
 def main():
@@ -471,13 +502,17 @@ def main():
         return helper()
 ''')
     path = tmp_path / 'capture_runtime_script.py'
-    path.write_text(f'"""@pyne{mode}"""\n' + '''
-import capture_runtime_library as captured
-from pynecore.lib import script, plot
+    # An edge module reads the enum from the module that declares it: a name the
+    # library merely imported is not one of its exports
+    enum_import = f'from {enum_module} import Mode\n' if mode else ''
+    member = 'Mode.fixed' if mode else 'captured.Mode.fixed'
+    path.write_text(f'"""@pyne{mode}"""\n' + f'''
+import {library} as captured
+{enum_import}from pynecore.lib import script, plot
 @script.indicator("Probe")
 def main():
     result = 0
-    if captured.getObject() == captured.Mode.fixed:
+    if captured.getObject() == {member}:
         result = 1
     plot(result, "enum")
 ''')
@@ -487,5 +522,4 @@ def main():
         rows = list(ScriptRunner(path, bars, syminfo).run_iter())
         assert [row[1]['enum'] for row in rows] == [1, 1, 1]
     finally:
-        sys.modules.pop('capture_runtime_enum', None)
-        sys.modules.pop('capture_runtime_library', None)
+        forget_modules('capture_runtime_enum', 'capture_runtime_library')
