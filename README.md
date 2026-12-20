@@ -3,7 +3,7 @@
 <img src="https://raw.githubusercontent.com/PyneSys/pynecore/refs/heads/main/docs/logo.svg" alt="PyneCore Logo">
 <h1>PyneCore™</h1>
 <strong>Build Pine Script®-style indicators and strategies in Python.<br>
-Measured bit-for-bit against TradingView.</strong>
+Measured bit-for-bit against TradingView.</strong><br><br>
 
 <a href="https://pypi.org/project/pynesys-pynecore/"><img src="https://img.shields.io/pypi/v/pynesys-pynecore" alt="PyPI version"></a>
 <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-3.11%2B-blue" alt="Python"></a>
@@ -66,21 +66,23 @@ the lower Bollinger Band and exits when the close crosses above the moving avera
 <tr>
 <td valign="top">
 
-```pine
+```js
 //@version=6
 strategy("Bands", overlay=true)
 
 mid = ta.sma(close, 20)
 dev = 2 * ta.stdev(close, 20)
-lowBand = mid - dev
+lower = mid - dev
 
-if ta.crossover(close, lowBand)
-    strategy.entry("L", strategy.long)
+if ta.crossover(close, lower)
+    strategy.entry(
+        "L", strategy.long
+    )
 if ta.crossover(close, mid)
     strategy.close("L")
 
 plot(mid, "Basis")
-plot(lowBand, "Lower")
+plot(lower, "Lower")
 ```
 
 </td>
@@ -89,22 +91,27 @@ plot(lowBand, "Lower")
 ```python
 """@pyne"""
 from pynecore.lib import (
-    script, strategy, ta, close, plot
+    script, strategy,
+    ta, close, plot
 )
 
-@script.strategy("Bands", overlay=True)
+@script.strategy(
+    "Bands", overlay=True
+)
 def main():
     mid = ta.sma(close, 20)
     dev = 2 * ta.stdev(close, 20)
-    low_band = mid - dev
+    lower = mid - dev
 
-    if ta.crossover(close, low_band):
-        strategy.entry("L", strategy.long)
+    if ta.crossover(close, lower):
+        strategy.entry(
+            "L", strategy.long
+        )
     if ta.crossover(close, mid):
         strategy.close("L")
 
     plot(mid, "Basis")
-    plot(low_band, "Lower")
+    plot(lower, "Lower")
 ```
 
 </td>
