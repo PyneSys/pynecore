@@ -2283,9 +2283,6 @@
     "IntEnum": {
       "type": "variable"
     },
-    "NA": {
-      "type": "variable"
-    },
     "OHLCV": {
       "type": "variable"
     },

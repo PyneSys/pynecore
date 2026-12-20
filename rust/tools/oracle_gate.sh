@@ -4,12 +4,17 @@
 # Python one. Usage: rust/tools/oracle_gate.sh [OUTDIR]  (python = $PYTHON)
 set -e
 checkout="$(cd "$(dirname "$0")/../.." && pwd)"
-monorepo="$(cd "$checkout/../.." && pwd)"
+# The monorepo is the nearest directory above the checkout that holds the
+# oracle: the checkout sits right in it, a scratch copy of it deeper down
+monorepo="$(dirname "$checkout")"
+while [ ! -f "$monorepo/work/ast-oracle/oracle.py" ] && [ "$monorepo" != / ]; do
+    monorepo="$(dirname "$monorepo")"
+done
 oracle="$monorepo/work/ast-oracle/oracle.py"
 python="${PYTHON:-$monorepo/venv/bin/python}"
 out="${1:-${TMPDIR:-/tmp}/pyne-oracle-gate}"
 if [ ! -f "$oracle" ]; then
-    echo "no oracle at $oracle" >&2
+    echo "no oracle above $checkout (work/ast-oracle/oracle.py)" >&2
     exit 2
 fi
 for backend in python verify native; do
