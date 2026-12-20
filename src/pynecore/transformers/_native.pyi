@@ -2,7 +2,7 @@
 import ast
 from typing import Any
 
-from .pine_type_table import PineTypeTable
+from .pine_type_table import Diag, PineTypeTable
 
 __version__: str
 
@@ -37,6 +37,15 @@ def run(tree: ast.Module, steps: list[str], context: dict[str, Any]) -> ast.Modu
 
 def steps() -> list[str]:
     """The names of the steps with a native port."""
+
+
+def checks() -> list[str]:
+    """The names of the checks with a native port: each answers diagnostics, no tree."""
+
+
+def edge_gate(tree: ast.Module, source: str) -> list[Diag]:
+    """The native edge gate's findings of a module, as ``pine_edge_gate.gate_module``
+    answers them; raises :class:`Unsupported` where the Python gate must answer."""
 
 
 def layout_steps() -> list[str]:

@@ -33,10 +33,29 @@ pub fn parse_module(source: &str) -> Result<(Ast, NodeId)> {
 
 /// Parse a module into a fresh arena, as the interpreter `python` parses it.
 pub fn parse_module_as(source: &str, python: (u32, u32)) -> Result<(Ast, NodeId)> {
-    let mut ast = Ast::new();
     let parsed = ruff_python_parser::parse_module(source)
         .map_err(|err| Unsupported(format!("syntax error: {err}")))?;
-    let module = parsed.into_syntax();
+    lower_module_as(parsed.syntax(), source, python)
+}
+
+/// Lower a module Ruff has already parsed into a fresh arena, as the interpreter
+/// `python` parses it, so a caller holding the parse of `source` does not parse it
+/// again.
+///
+/// `module` is the tree of `source`, typically from the error-tolerant
+/// `ruff_python_parser::parse_unchecked_source`. A source without syntax errors
+/// gives the tree [`parse_module_as`] gives. A source with syntax errors gives the
+/// lowering of the tree Ruff recovered, which CPython has no counterpart for; a
+/// recovered node the lowering cannot express (an expression in an invalid context,
+/// for one) is refused with [`Unsupported`].
+///
+/// :return: The arena and the `Module` node.
+pub fn lower_module_as(
+    module: &ra::ModModule,
+    source: &str,
+    python: (u32, u32),
+) -> Result<(Ast, NodeId)> {
+    let mut ast = Ast::new();
     let mut lower = Lowerer::new(&mut ast, source);
     lower.legacy_fstrings = python < (3, 12);
     lower.import_laziness = (python >= (3, 15)).then_some(0);
@@ -1080,5 +1099,55 @@ fn context(ctx: ra::ExprContext) -> Result<ExprContext> {
         ra::ExprContext::Store => Ok(ExprContext::Store),
         ra::ExprContext::Del => Ok(ExprContext::Del),
         ra::ExprContext::Invalid => Err(Unsupported("invalid expression context".into())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ruff_python_ast::PySourceType;
+
+    const SOURCE: &str = "\
+import math
+from pynecore.lib import close
+
+def main(length: int = 14):
+    label = f\"{close:.2f} {length}\"
+    if close > 0:
+        return {'value': math.sqrt(close)}
+    elif length:
+        pass
+";
+
+    fn same(left: &(Ast, NodeId), right: &(Ast, NodeId)) -> bool {
+        left.1 == right.1
+            && left.0.len() == right.0.len()
+            && (0..left.0.len() as u32).all(|index| left.0[NodeId(index)] == right.0[NodeId(index)])
+    }
+
+    #[test]
+    fn a_parsed_module_lowers_as_the_source_parses() {
+        let parsed = ruff_python_parser::parse_unchecked_source(SOURCE, PySourceType::Python);
+        assert!(parsed.has_valid_syntax());
+        for python in [(3, 11), (3, 12), (3, 15)] {
+            let lowered = lower_module_as(parsed.syntax(), SOURCE, python).unwrap();
+            let reparsed = parse_module_as(SOURCE, python).unwrap();
+            assert!(same(&lowered, &reparsed), "{python:?}");
+        }
+        let legacy = lower_module_as(parsed.syntax(), SOURCE, (3, 11)).unwrap();
+        let current = lower_module_as(parsed.syntax(), SOURCE, (3, 12)).unwrap();
+        assert!(!same(&legacy, &current));
+    }
+
+    #[test]
+    fn a_recovered_module_lowers_what_it_can() {
+        let source = "x = 1\ny = (\n";
+        assert!(parse_module_as(source, (3, 12)).is_err());
+        let parsed = ruff_python_parser::parse_unchecked_source(source, PySourceType::Python);
+        assert!(parsed.has_invalid_syntax());
+        let _ = lower_module_as(parsed.syntax(), source, (3, 12));
+        let source = "x = \n";
+        let parsed = ruff_python_parser::parse_unchecked_source(source, PySourceType::Python);
+        assert!(lower_module_as(parsed.syntax(), source, (3, 12)).is_err());
     }
 }

@@ -16,6 +16,13 @@ use serde_json::{Map, Value};
 #[allow(dead_code)]
 mod sha256;
 
+#[path = "src/edge_gate/pattern.rs"]
+#[allow(dead_code)]
+mod pattern;
+
+#[path = "src/edge_gate/build_rules.rs"]
+mod edge_rules;
+
 /// The `u16` that stands for `None` of an optional string or list.
 const NONE: u16 = u16::MAX;
 
@@ -396,4 +403,5 @@ fn main() {
     .unwrap();
     let dir = PathBuf::from(std::env::var("OUT_DIR").unwrap());
     std::fs::write(dir.join("data_tables.rs"), out).expect("write the data tables");
+    edge_rules::write(&data.join("edge_rules.json"), &dir);
 }

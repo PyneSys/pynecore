@@ -785,11 +785,12 @@ def _analyse_tree(tree: "ast.Module", source: str, path: Path,
 
     # The edge gate reads the tree AS WRITTEN: what follows injects plumbing
     # no profile should judge. Its findings join the type diagnostics below
-    from pynecore.transformers.pine_edge_gate import diag_dump_enabled, gate_module, gated, render_diags
+    from pynecore.transformers.native import edge_gate
+    from pynecore.transformers.pine_edge_gate import diag_dump_enabled, gated, render_diags
     from pynecore.transformers.pine_type_table import module_table
 
     edge = gated(pyne_mode)
-    structural = gate_module(transformed, source) if edge else []
+    structural = edge_gate(transformed, source) if edge else []
 
     # The steps, their order and the reason for it live in transformers/pipeline.py
     from pynecore.transformers.pipeline import ANALYSIS, PipelineContext, run_steps

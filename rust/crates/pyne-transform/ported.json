@@ -158,5 +158,9 @@
   "SeriesQualifier": {
     "module": "series_qualifier",
     "digest": "8f333cdbc12358c12dafe4dd9db0a30fdd2a36d75e701d22c918cb63230079b4"
+  },
+  "EdgeGate": {
+    "module": "pine_edge_gate",
+    "digest": "459ad3904ca9a1585be04889375c204b5324e664f18be98d8c9b941cd458612b"
   }
 }

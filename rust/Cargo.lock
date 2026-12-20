@@ -428,6 +428,7 @@ dependencies = [
  "pyne-parse",
  "pynecore-codes",
  "serde_json",
+ "stacker",
 ]
 
 [[package]]
@@ -440,6 +441,7 @@ dependencies = [
  "pyne-transform",
  "pyo3",
  "pyo3-build-config",
+ "stacker",
 ]
 
 [[package]]

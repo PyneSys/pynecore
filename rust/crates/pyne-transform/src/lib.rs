@@ -12,6 +12,7 @@
 pub mod ast_dump;
 pub mod data;
 pub mod dynamic_default_guard;
+pub mod edge_gate;
 pub mod fdlibm;
 pub mod module_interface;
 pub mod node_ids;
@@ -289,6 +290,14 @@ pub const PORTED_SHA256: &str = data::PORTED_SHA256;
 /// Python steps (the Python extension, the WebAssembly entry) asserts it false at
 /// compile time: Cargo unifies the feature into every dependent of one build.
 pub const PUBLIC_LIB_ROUTES: bool = cfg!(feature = "public-lib-routes");
+
+/// The checks with a native port: each reads a module and answers diagnostics, no
+/// tree, under the name its `ported.json` entry has. A host selects one like a
+/// step, by its digest, and compares its list with the Python check's under
+/// `verify`.
+///
+/// - `EdgeGate`: [`edge_gate::gate_module`], the port of `pine_edge_gate.gate_module`
+pub static CHECKS: &[&str] = &["EdgeGate"];
 
 /// Every step with a native port.
 pub static STEPS: &[Step] = &[

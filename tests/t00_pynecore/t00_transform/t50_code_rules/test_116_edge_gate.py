@@ -14,6 +14,7 @@ import ast
 import builtins
 import importlib.util
 import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -536,10 +537,105 @@ def __test_a_builtin_named_read_does_not_cascade_from_a_star_import__():
     assert _reasons(diags) == ['edge-import']
 
 
-def __test_an_error_only_the_symbol_table_raises_silences_the_builtin_rule__():
-    """``def f(a, a)`` parses, only Python's symbol table rejects it -- compiling reports it"""
-    assert not _gate(HEAD + 'def f(a, a):\n    return open\n')
-    assert _reasons(_gate(HEAD + 'def f():\n    nonlocal x\nx = open\n')) == ['edge-syntax']
+def __test_a_source_only_the_compiler_rejects_keeps_the_builtin_rule__():
+    """``def f(a, a)``, a stray ``nonlocal`` or a late ``global`` parse; the scope rule reads them."""
+    assert _reasons(_gate(HEAD + 'def f(a, a):\n    return open\n')) == ['edge-builtin']
+    assert _reasons(_gate(HEAD + 'def f():\n    nonlocal x\nx = open\n')) \
+        == ['edge-syntax', 'edge-builtin']
+    assert _reasons(_gate(HEAD + 'def f():\n    open = 1.0\n    global open\n    return open\n')) \
+        == ['edge-syntax', 'edge-builtin']
+
+
+@pytest.mark.parametrize("snippet", [
+    pytest.param('def main():\n    x: open = 1.0\n    return x\n', id='local_annotation'),
+    pytest.param('def main(a: open = 1.0):\n    return a\n', id='parameter_annotation'),
+    pytest.param('def main() -> open:\n    return 1.0\n', id='return_annotation'),
+    pytest.param('def main(open: open = 1.0):\n    return open\n', id='annotation_of_the_parameter'),
+    pytest.param('@udt\nclass Bar:\n    mid: open = 1.0\n', id='field_annotation'),
+])
+def __test_an_annotation_is_a_read_where_it_stands__(snippet: str):
+    """An annotation reads its names where it stands, evaluated by the interpreter or not."""
+    diags = _gate(HEAD + snippet)
+    assert _reasons(diags) == ['edge-builtin'], [diag.message for diag in diags]
+
+
+@pytest.mark.parametrize("snippet,reasons", [
+    # A comprehension is a scope of its own: nothing it binds leaks
+    pytest.param('def main():\n    y = [open for open in (1.0,)]\n    return open\n',
+                 ['edge-syntax', 'edge-builtin'], id='comprehension_target'),
+    pytest.param('def main():\n    y = [(open := v) for v in (1.0,)]\n    return open\n',
+                 ['edge-syntax', 'edge-builtin'], id='walrus_in_a_comprehension'),
+    pytest.param('x = [open for _ in (1,)]\n', ['edge-syntax'], id='read_inside_a_rejected_construct'),
+    pytest.param('def main():\n    if (open := 1.0) > 0:\n        pass\n    return open\n',
+                 ['edge-syntax'], id='walrus_binds_its_function'),
+    pytest.param('def main():\n    def g(a=(open := 1.0)):\n        return a\n    return open\n',
+                 ['edge-syntax'], id='walrus_in_a_default_binds_the_enclosing_function'),
+    pytest.param('def main():\n    global open\n    return open\n',
+                 ['edge-syntax', 'edge-builtin'], id='global_declaration'),
+    pytest.param('def main():\n    global open\n    def g():\n        return open\n    return g()\n',
+                 ['edge-syntax', 'edge-builtin'], id='global_in_the_enclosing_function'),
+    pytest.param('def main():\n    open = 1.0\n    def g():\n        nonlocal open\n'
+                 '        return open\n    return g()\n', ['edge-syntax'], id='nonlocal_binding'),
+    pytest.param('def main():\n    def g():\n        nonlocal open\n        return open\n'
+                 '    return g()\n', ['edge-syntax', 'edge-builtin'], id='nonlocal_without_a_binding'),
+    pytest.param('def main():\n    try:\n        open = 1.0\n    except ValueError:\n        pass\n'
+                 '    return open\n', ['edge-syntax'], id='store_inside_try'),
+    pytest.param('def main():\n    try:\n        pass\n    except ValueError as open:\n        pass\n'
+                 '    return open\n', ['edge-syntax'], id='except_name'),
+    pytest.param('def main():\n    x = open\n    del open\n    return x\n', ['edge-syntax'],
+                 id='del_target'),
+    pytest.param('def main(x: float):\n    match x:\n        case open:\n            pass\n'
+                 '    return open\n', ['edge-syntax'], id='match_capture'),
+    pytest.param('def main():\n    with lib as open:\n        pass\n    return open\n',
+                 ['edge-syntax'], id='with_target'),
+    pytest.param('def main():\n    async def open():\n        pass\n    return open\n',
+                 ['edge-syntax'], id='async_def_name'),
+    pytest.param('def main():\n    return open\nx = [open := 1.0]\n',
+                 ['edge-syntax'], id='module_walrus_binds_the_module'),
+    pytest.param('def main[open]():\n    return open\n', ['edge-syntax'], id='type_parameter',
+                 marks=pytest.mark.skipif(sys.version_info < (3, 12),
+                                          reason='type parameters parse from Python 3.12')),
+])
+def __test_the_scope_rule_reads_constructs_outside_the_profile__(snippet: str, reasons: list[str]):
+    """Constructs outside the profile are reported, and their bindings still scope a read."""
+    diags = _gate(HEAD + snippet)
+    assert _reasons(diags) == reasons, [diag.message for diag in diags]
+
+
+def __test_an_assert_with_a_rejected_message_still_reads_its_condition__():
+    """A message that is no string literal is one finding; the condition is checked on."""
+    diags = _gate(HEAD + 'def main():\n    assert open > 0, close\n')
+    assert _reasons(diags) == ['edge-assert', 'edge-builtin'], [diag.message for diag in diags]
+
+
+@pytest.mark.parametrize("snippet", [
+    pytest.param('x = ' + '1.0 + ' * 1500 + 'open\n', id='deep_expression'),
+    pytest.param('@script.indicator("x")\ndef main():\n    if close > 0:\n        return {"a": open}\n'
+                 + '    elif close > 0:\n        return {"a": open}\n' * 1500, id='long_elif_chain'),
+])
+def __test_a_module_nested_as_deep_as_the_parser_allows_is_gated__(snippet: str):
+    """The walk keeps its own stack: a deep expression or a long ``elif`` chain is answered."""
+    diags = _gate(HEAD + snippet)
+    assert diags and set(_reasons(diags)) == {'edge-builtin'}
+
+
+def __test_a_comprehension_target_binds_nothing_outside__():
+    """A comprehension's target is no binding of the module: the attribute store is reported."""
+    source = 'def main():\n    return 1\nx = [main for main in (1,)]\nmain.cache = 1\n'
+    assert _reasons(_gate(HEAD + source)) == ['edge-syntax', 'edge-attr-store']
+
+
+@pytest.mark.parametrize("name", [
+    pytest.param('__é__', id='letter'),
+    pytest.param('__a·b__', id='middle_dot'),
+    pytest.param('__x\u0301\u0302__', id='combining_marks'),
+    # The names the compiler spells are ASCII: its patterns read ASCII classes
+    pytest.param('__hist_é__', id='history_alias_pattern'),
+    pytest.param('__loop_\u0663__', id='loop_counter_pattern'),
+])
+def __test_a_non_ascii_double_underscore_name_is_reserved__(name: str):
+    """Every identifier character counts, the same on every interpreter."""
+    assert _reasons(_gate(HEAD + f'{name} = 1.0\n')) == ['edge-name']
 
 
 def __test_a_computed_callee_and_a_reserved_name_are_rejected__():

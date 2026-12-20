@@ -28,6 +28,8 @@ ruff_text_size = { git = "https://github.com/astral-sh/ruff", tag = "0.16.10" }
 # Insertion-ordered maps and sets, for the Python dicts whose order a step emits
 indexmap = "2"
 serde_json = { version = "1", features = ["float_roundtrip", "preserve_order"] }
+# Grows the stack of a recursive walk on demand: Ruff's parser recurses with it too
+stacker = "0.1"
 pyo3 = { version = "0.30", features = ["abi3-py311", "extension-module"] }
 
 [profile.release]

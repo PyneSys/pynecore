@@ -47,6 +47,8 @@ def check_build(manifest: dict) -> int:
         print(f"  not loaded beside it: {', '.join(others)}")
     built = json.loads(_native.ported_json())
     registered = set(_native.steps())
+    if hasattr(_native, 'checks'):
+        registered |= set(_native.checks())
     behind = sorted(name for name, entry in manifest.items()
                     if name not in registered or built.get(name, {}).get('digest') != entry['digest'])
     for name in behind:

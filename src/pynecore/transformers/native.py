@@ -29,6 +29,11 @@ A :class:`~pynecore.transformers.pipeline.Phase` runs natively as one unit under
 its own name, the rules that apply to the module in one traversal, while each of
 its rules is current; in sequential mode each rule runs as a step of its own.
 
+A CHECK is ported the same way: a Python function that reads a module and answers
+diagnostics, no tree (the edge gate, :func:`edge_gate`). It is selected like a step,
+by ``PYNE_AST_BACKEND`` and the digest of its sources, and ``verify`` runs both and
+compares the two lists.
+
 A native step that meets something its port does not handle raises
 ``Unsupported``; the step then runs in Python. Neither case changes the result,
 only where it is computed. A native step that finds the module invalid raises
@@ -52,7 +57,8 @@ from .export_capture import module_origin
 from . import module_interface
 from .lib_registry import lib_routes, lib_star_exports, lib_types
 from .module_paths import module_spec_origin, package_member
-from .pine_type_table import TABLE_ATTR, Analyser, module_table
+from .pine_edge_gate import gate_module
+from .pine_type_table import TABLE_ATTR, Analyser, Diag, module_table
 from .source_read import stable_source
 from .module_property import module_properties
 from .slot_layout import ModuleLayout
@@ -62,8 +68,9 @@ try:
 except ImportError:
     _native = None
 
-__all__ = ['available', 'backend', 'current_steps', 'current_phases', 'layout_steps',
-           'source_digest', 'run', 'verify', 'verify_rejection', 'Rejection', 'NativeMismatch']
+__all__ = ['available', 'backend', 'current_steps', 'current_checks', 'current_phases',
+           'layout_steps', 'source_digest', 'run', 'verify', 'verify_rejection', 'edge_gate',
+           'Rejection', 'NativeMismatch']
 
 _TRANSFORMERS = Path(__file__).parent
 _PACKAGE = _TRANSFORMERS.parent
@@ -162,28 +169,59 @@ def source_digest(module: str) -> str:
 
 
 _current: frozenset[str] | None = None
+_current_checks: frozenset[str] | None = None
+
+
+def _checks() -> frozenset[str]:
+    """The names of the checks the loaded extension ports; none for a build that predates them."""
+    checks = getattr(_native, 'checks', None)
+    return frozenset() if checks is None else frozenset(checks())
+
+
+def _current_ports(registered: frozenset[str], skipped: frozenset[str], what: str) -> frozenset[str]:
+    """The ported names whose port matches the Python sources as they are now.
+
+    :param registered: The names the extension has a port of.
+    :param skipped: The manifest entries of the other kind, left out.
+    :param what: What the ports are, for the warning about the stale ones.
+    :return: The current ones; every other manifest entry is reported once.
+    """
+    assert _native is not None
+    current = set()
+    stale = []
+    for name, entry in json.loads(_native.ported_json()).items():
+        if name in skipped:
+            continue
+        if name in registered and source_digest(entry['module']) == entry['digest']:
+            current.add(name)
+        else:
+            stale.append(name)
+    if stale:
+        sys.stderr.write(f"[pyne-ast] native {what} behind their Python source, run in "
+                         f"Python: {', '.join(sorted(stale))}\n")
+    return frozenset(current)
 
 
 def current_steps() -> frozenset[str]:
     """The native steps whose port matches the Python sources as they are now."""
     global _current
     if _current is None:
-        if _native is None:
-            _current = frozenset()
-            return _current
-        current = set()
-        stale = []
-        registered = set(_native.steps())
-        for name, entry in json.loads(_native.ported_json()).items():
-            if name in registered and source_digest(entry['module']) == entry['digest']:
-                current.add(name)
-            else:
-                stale.append(name)
-        if stale:
-            sys.stderr.write(f"[pyne-ast] native steps behind their Python source, run in "
-                             f"Python: {', '.join(sorted(stale))}\n")
-        _current = frozenset(current)
+        _current = frozenset() if _native is None \
+            else _current_ports(frozenset(_native.steps()), _checks(), 'steps')
     return _current
+
+
+def current_checks() -> frozenset[str]:
+    """The native checks whose port matches the Python sources as they are now."""
+    global _current_checks
+    if _current_checks is None:
+        if _native is None:
+            _current_checks = frozenset()
+        else:
+            checks = _checks()
+            others = frozenset(json.loads(_native.ported_json())) - checks
+            _current_checks = _current_ports(checks, others, 'checks')
+    return _current_checks
 
 
 def layout_steps() -> frozenset[str]:
@@ -513,3 +551,39 @@ def verify_rejection(name: str, actual: ast.Module | Rejection | None, error: Ba
     if isinstance(actual, ast.Module):
         raise NativeMismatch(f'native {name} accepts {ctx.path}, which Python rejects: '
                              f'{error!r}') from error
+
+
+def edge_gate(tree: ast.Module, source: str) -> list[Diag]:
+    """The edge gate's findings of a module, on the backend ``PYNE_AST_BACKEND`` selects.
+
+    The native gate answers while its port is current (see :func:`current_checks`),
+    the Python gate (``pine_edge_gate.gate_module``) otherwise and wherever the
+    native one declines the module. Under ``verify`` both run, and a difference in
+    the two lists raises :class:`NativeMismatch`.
+
+    :param tree: The module as parsed; it is not changed.
+    :param source: The text the module was parsed from.
+    :return: The findings, in report order.
+    """
+    mode = backend()
+    if mode == 'python' or 'EdgeGate' not in current_checks():
+        return gate_module(tree, source)
+    assert _native is not None
+    if mode == 'native':
+        try:
+            return _native.edge_gate(tree, source)
+        except _native.Unsupported:
+            return gate_module(tree, source)
+    expected = gate_module(tree, source)
+    try:
+        actual = _native.edge_gate(tree, source)
+    except _native.Unsupported:
+        return expected
+    if actual != expected:
+        index = next((index for index, (want, got) in enumerate(zip(expected, actual))
+                      if want != got), min(len(expected), len(actual)))
+        want = expected[index] if index < len(expected) else None
+        got = actual[index] if index < len(actual) else None
+        raise NativeMismatch(f'native EdgeGate differs from Python at diagnostic {index}:\n'
+                             f'    python: {want}\n    native: {got}')
+    return expected

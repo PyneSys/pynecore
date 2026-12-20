@@ -55,6 +55,8 @@ pub struct FromPython<'py> {
     type_tables: Option<Classes<'py>>,
     /// Table address -> its native value, so one table is one native object
     native_memo: HashMap<usize, Value>,
+    /// Set when a string constant Rust cannot hold is converted lossily
+    lossy_strings: bool,
 }
 
 impl<'py> FromPython<'py> {
@@ -67,7 +69,16 @@ impl<'py> FromPython<'py> {
             keep: Vec::new(),
             type_tables: None,
             native_memo: HashMap::new(),
+            lossy_strings: false,
         }
+    }
+
+    /// Hold a string constant Rust cannot (one with a lone surrogate) in its lossy
+    /// UTF-8 form instead of refusing the tree: for a reader that asks only whether
+    /// a constant is a string, never what it spells.
+    pub fn lossy_strings(mut self) -> FromPython<'py> {
+        self.lossy_strings = true;
+        self
     }
 
     /// Convert every `PineTypeTable` into a native one instead of handing it through.
@@ -93,6 +104,11 @@ impl<'py> FromPython<'py> {
     }
 
     pub fn node(&mut self, obj: &Bound<'py, PyAny>) -> PyResult<NodeId> {
+        // A tree nested as deep as the parser allows is converted whole
+        stacker::maybe_grow(128 * 1024, 4 * 1024 * 1024, || self.convert_node(obj))
+    }
+
+    fn convert_node(&mut self, obj: &Bound<'py, PyAny>) -> PyResult<NodeId> {
         let key = obj.as_ptr() as usize;
         if let Some(&id) = self.memo.get(&key) {
             return Ok(id);
@@ -227,7 +243,7 @@ impl<'py> FromPython<'py> {
             }
             (_, FieldMut::Int(slot)) => *slot = value.extract()?,
             (_, FieldMut::OptInt(slot)) => *slot = value.extract()?,
-            (_, FieldMut::Constant(slot)) => *slot = constant(value)?,
+            (_, FieldMut::Constant(slot)) => *slot = constant_as(value, self.lossy_strings)?,
             (_, FieldMut::ExprContext(slot)) => *slot = enum_member(value, ExprContext::from_name)?,
             (_, FieldMut::Operator(slot)) => *slot = enum_member(value, Operator::from_name)?,
             (_, FieldMut::UnaryOperator(slot)) => {
@@ -340,6 +356,11 @@ fn enum_member<T>(value: &Bound<'_, PyAny>, from_name: fn(&str) -> Option<T>) ->
 }
 
 pub fn constant(value: &Bound<'_, PyAny>) -> PyResult<Constant> {
+    constant_as(value, false)
+}
+
+/// A constant, a string Rust cannot hold in its lossy form when `lossy` is set.
+fn constant_as(value: &Bound<'_, PyAny>, lossy: bool) -> PyResult<Constant> {
     if value.is_none() {
         return Ok(Constant::None);
     }
@@ -355,20 +376,23 @@ pub fn constant(value: &Bound<'_, PyAny>) -> PyResult<Constant> {
     if let Ok(number) = value.cast::<PyComplex>() {
         return Ok(Constant::Complex { real: number.real(), imag: number.imag() });
     }
-    if value.is_instance_of::<PyString>() {
-        return Ok(Constant::Str(string(value)?));
+    if let Ok(text) = value.cast::<PyString>() {
+        return Ok(Constant::Str(match string(value) {
+            Err(_) if lossy => text.to_string_lossy().into_owned(),
+            held => held?,
+        }));
     }
     if let Ok(bytes) = value.cast::<PyBytes>() {
         return Ok(Constant::Bytes(bytes.as_bytes().to_vec()));
     }
     if let Ok(items) = value.cast::<PyTuple>() {
         return Ok(Constant::Tuple(
-            items.iter().map(|item| constant(&item)).collect::<PyResult<_>>()?,
+            items.iter().map(|item| constant_as(&item, lossy)).collect::<PyResult<_>>()?,
         ));
     }
     if let Ok(items) = value.cast::<PyFrozenSet>() {
         return Ok(Constant::FrozenSet(
-            items.iter().map(|item| constant(&item)).collect::<PyResult<_>>()?,
+            items.iter().map(|item| constant_as(&item, lossy)).collect::<PyResult<_>>()?,
         ));
     }
     if value.is(value.py().Ellipsis()) {

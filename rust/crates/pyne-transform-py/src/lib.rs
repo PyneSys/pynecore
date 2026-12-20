@@ -1,6 +1,7 @@
 //! `pynecore.transformers._native`: the native transform, called from the Python pipeline.
 
 mod convert;
+mod edge_gate;
 mod fold;
 mod qualifier;
 mod rules;
@@ -409,6 +410,8 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(dump, m)?)?;
     m.add_function(wrap_pyfunction!(run, m)?)?;
     m.add_function(wrap_pyfunction!(steps, m)?)?;
+    m.add_function(wrap_pyfunction!(edge_gate::checks, m)?)?;
+    m.add_function(wrap_pyfunction!(edge_gate::edge_gate, m)?)?;
     m.add_function(wrap_pyfunction!(layout_steps, m)?)?;
     m.add_function(wrap_pyfunction!(pipeline, m)?)?;
     m.add_function(wrap_pyfunction!(phases, m)?)?;
