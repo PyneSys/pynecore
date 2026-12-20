@@ -190,6 +190,14 @@ impl pyne_transform::Host for PyHost<'_> {
         .transpose()
     }
 
+    fn rejection(
+        &self,
+        path: &str,
+    ) -> Result<Option<pyne_transform::Rejection>, pyne_ast::Unsupported> {
+        let found: Option<(String, bool)> = self.ask("rejection", (path,))?;
+        Ok(found.map(|(reason, raises)| pyne_transform::Rejection { reason, raises }))
+    }
+
     fn closes_cycle(&self, path: &str) -> Result<bool, pyne_ast::Unsupported> {
         self.ask("closes_cycle", (path,))
     }

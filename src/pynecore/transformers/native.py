@@ -328,6 +328,11 @@ class _Host:
              'record': dataclasses.asdict(module_interface.dep_record(found))}))
 
     @staticmethod
+    def rejection(path: str) -> tuple[str, bool] | None:
+        found = module_interface.rejection(path)
+        return None if found is None else (found.reason, found.raises)
+
+    @staticmethod
     def closes_cycle(path: str) -> bool:
         return module_interface.closes_cycle(path)
 

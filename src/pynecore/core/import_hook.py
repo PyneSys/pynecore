@@ -1038,12 +1038,13 @@ def compile_interface(path: str, pipeline_hash: str) -> "ModuleInterface | None"
     :param pipeline_hash: Digest of the pipeline the ``.pyc`` must come from.
     :return: The interface, its routes settled unless its transform reached back
              into a module under analysis; None when the file is not readable, not
-             Pyne code, does not transform, or is being transformed already.
+             Pyne code, does not transform, or is being transformed already. Each
+             of the first three records why (``module_interface.reject``).
     """
     # Lazy for the same reason the transformers are: this module is loaded
     # through the hook itself, so importing it at module level would re-enter a
     # half-initialized package
-    from pynecore.transformers.module_interface import analysing_scope
+    from pynecore.transformers.module_interface import analysing_scope, reject
 
     if path in _transforming:
         return None
@@ -1051,8 +1052,10 @@ def compile_interface(path: str, pipeline_hash: str) -> "ModuleInterface | None"
         with open(path, 'rb') as f:
             head = f.read(4096)
     except OSError:
+        reject(path, 'it cannot be read', True)
         return None
     if not source_starts_with_pyne(head):
+        reject(path, 'it is not Pyne code', False)
         return None
     source_path = Path(path)
     with analysing_scope(path):
@@ -1126,27 +1129,34 @@ def _compile_into_cache(source_path: Path) -> "ModuleInterface | None":
 
     :param source_path: Path to the ``.py`` source.
     :return: The interface the transform published, or None when it published
-             none or the source does not transform.
+             none or the source does not transform; then why is recorded
+             (``module_interface.reject``).
     """
-    from pynecore.transformers.module_interface import compiling, registered
+    from pynecore.transformers.module_interface import compiling, registered, reject
 
     loader = PyneLoader(source_path.stem, str(source_path))
     try:
         data = loader.get_data(str(source_path))
     except OSError:
+        reject(str(source_path), 'it cannot be read', True)
         return None
     with compiling(str(source_path)):
         try:
             code = loader.source_to_code(data, str(source_path))
         except _ReachedBack:
             return registered(str(source_path))
-        except (SyntaxError, ValueError, UnicodeDecodeError, RecursionError):
-            # An untransformable dependency is not a failure to report here: the
-            # module that actually imports it raises the real error, with the
-            # real traceback. All this can say is that it publishes nothing.
+        except (SyntaxError, ValueError, UnicodeDecodeError, RecursionError) as error:
+            # An untransformable dependency is not raised here: the module that
+            # actually imports it raises the real error, with the real traceback.
+            # Its importer's type pass reports the first line of it at the import.
+            reject(str(source_path), _refusal(error, str(source_path)), True)
             return None
     interface = registered(str(source_path))
-    if interface is None or sys.dont_write_bytecode:
+    if interface is None:
+        # Transformed as plain Python: the docstring does not start with the marker
+        reject(str(source_path), 'it is not Pyne code', False)
+        return None
+    if sys.dont_write_bytecode:
         return interface
     # The header has to describe the bytes that were transformed, so it is only
     # written while the file is still at their fingerprint -- which no file is
@@ -1162,6 +1172,36 @@ def _compile_into_cache(source_path: Path) -> "ModuleInterface | None":
                     + _uint32(stat.st_size) + marshal.dumps(code),
                     _mode=stat.st_mode | 0o200)
     return interface
+
+
+def _refusal(error: BaseException, path: str) -> str:
+    """What a dependency's transform raised, as the report of a module importing it states it.
+
+    A coded error gives its code, where in the module's file it was raised, and
+    its message; Python's own syntax error is the ``P0022`` it stands for. Any
+    other refusal is named by its exception.
+
+    :param error: What the transform raised
+    :param path: The module's source path, where the error names no file
+    :return: The reason, without a closing full stop
+    """
+    from pynecore.core.errors import PyneError
+    from pynecore.errorcodes import PYTHON_SYNTAX
+
+    if isinstance(error, UnicodeDecodeError):
+        return 'it is not UTF-8 text'
+    if isinstance(error, PyneError):
+        code, message = error.code.code, error.message
+    elif isinstance(error, SyntaxError):
+        code, message = PYTHON_SYNTAX.code, error.msg
+    else:
+        return f'{type(error).__name__}: {error}'
+    message = message.rstrip('.')
+    if isinstance(error, SyntaxError) and error.lineno:
+        # ``ast.parse`` names no file
+        where = error.filename if isinstance(error, PyneError) and error.filename else path
+        return f'{code} at {where}:{error.lineno}:{error.offset or 0}: {message}'
+    return f'{code}: {message}'
 
 
 def _baked_deps(code) -> "tuple[DepRecord, ...]":

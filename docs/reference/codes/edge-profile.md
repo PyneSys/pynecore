@@ -635,7 +635,9 @@ Message:
 `{module}` imports this module back, so its signatures are not available yet.
 ```
 
-Break the import cycle between the two modules.
+The module is reported once, at the import, when something the import binds is
+used; everything it binds is left unchecked. Break the import cycle between the
+two modules.
 
 <a id="E0038"></a>
 
@@ -1224,6 +1226,31 @@ The module the import names is not where the import looks for it: one part of
 its dotted name has no source file, package or directory on the module search
 path, or the part before it is no package. Everything the import binds, and
 every value computed from those names, is left unchecked, so this is the only
-error the missing library causes. A library that is found but cannot be parsed
-or used is not this error: what it leaves unknown is reported where it is used.
-Put the library where the import looks for it, or correct the module path.
+error the missing library causes. A library that is found but cannot be used
+is E0074. Put the library where the import looks for it, or correct the module
+path.
+
+<a id="E0074"></a>
+
+## E0074: Library that cannot be used
+
+| Severity | PyneCore raises |
+|----------|-----------------|
+| error    | `SyntaxError`   |
+
+Message:
+
+```text
+The library `{module}` was found but cannot be used, so nothing imported from it can be checked: {reason}.
+```
+
+The import finds the module, but the module publishes nothing its imports could
+be checked against. The reason follows the colon. Mostly it is the first error
+the library raises itself, with its code and its place in the library's file:
+fix that one, then the library's own report lists whatever is left. Otherwise
+the module is no Pyne code, or it cannot be read. Everything the import binds,
+and every value computed from those names, is left unchecked, so this is the
+only error the library causes here. A library that raises an error is reported
+at its import whether or not anything it binds is used, because importing it
+fails. A module that is no Pyne code is reported once something it binds is
+used.

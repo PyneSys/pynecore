@@ -60,7 +60,7 @@ __all__ = [
     'routes_shape', 'routes_digest', 'CallPlan', 'call_plan', 'call_routes', 'STAR',
     'StaticInterface', 'static_interface', 'read_static_interface',
     'ROUTE_SKIP', 'ROUTE_DIRECT', 'ROUTE_FAST', 'ROUTE_FAST_SHARED', 'ROUTE_UNIFORM',
-    'source_digest', 'register', 'registered', 'lookup',
+    'source_digest', 'register', 'registered', 'lookup', 'Rejection', 'reject', 'rejection',
     'closes_cycle', 'analysing_scope', 'Compile', 'compiling', 'reached_back',
     'SOURCE_DIGEST', 'dep_record', 'source_record', 'add_dep', 'dep_current', 'settle',
     'interface_payload', 'interface_from_payload',
@@ -89,6 +89,27 @@ _registry: dict[str, ModuleInterface] = {}
 #: reaches ``lookup`` for A while A is still being analysed; answering None
 #: there is what terminates it.
 _analysing: set[str] = set()
+
+
+@dataclass(frozen=True, slots=True)
+class Rejection:
+    """
+    Why the module an import finds published no interface to the last lookup.
+
+    The analyser records one where its answer is None for a reason of the
+    module's own: it raised an error when it was transformed, it is no Pyne
+    code, it cannot be read. A module in the middle of its own transform, or
+    one reached through an import cycle, gets none: nothing is wrong with it.
+    """
+    #: What is wrong with the module, as its importer's report states it
+    reason: str
+    #: Whether importing the module fails: its transform raised an error
+    raises: bool
+
+
+#: Resolved path -> why its last lookup got no interface. Cleared by every
+#: lookup, so it only ever describes the latest answer.
+_rejections: dict[str, Rejection] = {}
 
 
 @dataclass(slots=True)
@@ -1015,6 +1036,27 @@ def registered(path: str) -> ModuleInterface | None:
     return _registry.get(_key(path))
 
 
+def reject(path: str, reason: str, raises: bool) -> None:
+    """
+    Record why the analyser has no interface for a module (see :class:`Rejection`).
+
+    :param path: Source path of the module
+    :param reason: What is wrong with it, as its importer's report states it
+    :param raises: Whether importing it fails
+    """
+    _rejections[_key(path)] = Rejection(reason, raises)
+
+
+def rejection(path: str) -> Rejection | None:
+    """
+    Why the last lookup of a module got no interface, when the module is the reason.
+
+    :param path: Source path of the module
+    :return: The analyser's record, None when it left none
+    """
+    return _rejections.get(_key(path))
+
+
 def lookup(path: str, analyse: Analyser | None, pipeline_hash: str,
            settled: bool = False) -> ModuleInterface | None:
     """
@@ -1026,7 +1068,8 @@ def lookup(path: str, analyse: Analyser | None, pipeline_hash: str,
     the very transform importing the module would run, which the import then
     finds done. A failed answer is NOT remembered: the file may be written,
     fixed or restored a moment later, and a cached "no" would outlive the
-    reason for it.
+    reason for it. Where the module itself is that reason, the analyser says
+    why, and :func:`rejection` holds it until the next lookup of the module.
 
     A caller that needs the ROUTES asks for a SETTLED interface, and gets one
     whose routes are settled or none at all: a registry entry the analysis
@@ -1052,6 +1095,8 @@ def lookup(path: str, analyse: Analyser | None, pipeline_hash: str,
     :return: The interface, or None when it cannot be had
     """
     key = _key(path)
+    # What the analyser recorded belongs to the answer it gave then
+    _rejections.pop(key, None)
     # A module still being analysed cannot answer for itself; saying so is
     # what makes an import cycle terminate instead of recursing
     if _closes_cycle(key):

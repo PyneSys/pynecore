@@ -65,6 +65,15 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+/// Why the module an import finds published no interface (`module_interface.Rejection`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rejection {
+    /// What is wrong with the module, as its importer's report states it
+    pub reason: String,
+    /// Whether importing the module fails: its transform raised an error
+    pub raises: bool,
+}
+
 /// What a step needs to know that the tree does not say, answered by whoever runs
 /// the pipeline: the Python host from the interpreter's file system, a browser host
 /// from data it was handed. Each question is asked exactly where the Python step
@@ -154,6 +163,14 @@ pub trait Host {
         path: &str,
     ) -> Result<Option<pine_type_table::ModuleInterface>, Unsupported> {
         Err(Unsupported(format!("no host for the interface of {path}")))
+    }
+
+    /// Why the last [`Host::interface`] of a module got none, when the module itself is
+    /// the reason (`module_interface.rejection(path)`): its transform raised an error,
+    /// it is no Pyne code, it cannot be read. A host that records nothing answers `None`.
+    fn rejection(&self, path: &str) -> Result<Option<Rejection>, Unsupported> {
+        let _ = path;
+        Ok(None)
     }
 
     /// Whether reaching a module closes an import cycle: its analysis is on the stack

@@ -229,8 +229,21 @@ struct Engine<'a, 'h> {
     module_found: HashMap<String, bool>,
     /// Module-level name -> the dotted module that cannot be found behind it, for
     /// every name an import of a missing library binds and every alias merged over
-    /// one (`_unchecked`). A read of such a name is `UNCHECKED`
+    /// one (`_unchecked`). A read of such a name is `UNCHECKED`. A module that is
+    /// found but cannot be used is one too ([`Engine::check_usable`])
     unchecked: HashMap<String, String>,
+    /// The reports that stand for the `UNCHECKED` names, in report order
+    /// (`_unchecked_reports`)
+    unchecked_reports: Vec<Diag>,
+    /// Source path -> what the lookup at the import answered for it (`_probes`)
+    probes: HashMap<String, Option<Rc<ModuleInterface>>>,
+    /// Source paths of the imported modules that cannot be used (`_refused`)
+    refused: HashSet<String>,
+    /// The module being walked (`_module_tree`)
+    module_tree: Option<NodeId>,
+    /// Names the module reads somewhere, filled in on the first import that is
+    /// reported only where what it binds is used (`_loaded_names`)
+    loaded_names: Option<HashSet<String>>,
     class_sigs: HashMap<String, Rc<ClassSig>>,
     class_methods: IndexMap<String, IndexMap<String, NodeId>>,
     /// Class id -> method name -> (its key in `funcs`, the scope the class stands in),
@@ -341,6 +354,11 @@ impl<'a, 'h> Engine<'a, 'h> {
             type_imports: HashMap::new(),
             module_found: HashMap::new(),
             unchecked: HashMap::new(),
+            unchecked_reports: Vec::new(),
+            probes: HashMap::new(),
+            refused: HashSet::new(),
+            module_tree: None,
+            loaded_names: None,
             class_sigs,
             class_methods: IndexMap::new(),
             members: IndexMap::new(),
@@ -897,6 +915,7 @@ impl<'a, 'h> Engine<'a, 'h> {
         let scan = facts::scan_tree(self.ast, tree)?;
         self.sec_writes = scan.writes;
         self.requested = requested_functions(self.ast, tree);
+        self.module_tree = Some(tree);
         self.collect_imports(&body)?;
         self.collect_classes(tree, &scan.annotations)?;
         self.collect(&body, "")?;

@@ -184,3 +184,4 @@ check each name their errors by code, so the code in a message leads here.
 | [E0071](edge-profile.md#E0071) | error    | Overload not decidable                      |
 | [E0072](edge-profile.md#E0072) | error    | Overload not decidable                      |
 | [E0073](edge-profile.md#E0073) | error    | Library not found                           |
+| [E0074](edge-profile.md#E0074) | error    | Library that cannot be used                 |

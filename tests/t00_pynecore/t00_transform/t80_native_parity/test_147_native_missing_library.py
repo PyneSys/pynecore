@@ -8,6 +8,7 @@ with the type pass answered natively, and under ``verify``, which compares the w
 analysed tree, the table included, with the Python pass.
 """
 import ast
+import dataclasses
 import sys
 from pathlib import Path
 
@@ -18,7 +19,7 @@ from pynecore.transformers import module_interface, native
 from pynecore.transformers.pine_type_table import Diag, module_table
 
 from ..t21_modules.test_115_missing_library import (
-    FOUND_SHAPED_APP, FOUND_SHAPED_LIB, SHADOWING_APP, SHAPES_APP, USES_APP,
+    FOUND_SHAPED_APP, FOUND_SHAPED_LIB, SHADOWING_APP, SHAPES_APP, UNTYPED_LIB, USES_APP,
 )
 from .test_137_native_transform import __test_helper_require_native
 
@@ -95,9 +96,7 @@ def main():
 '''),
     'shadowing': ({}, SHADOWING_APP),
     'found-shaped': ({'xm_shaped_lib': FOUND_SHAPED_LIB}, FOUND_SHAPED_APP),
-    'contexts': ({'xmiss_foreign_lib': '''def helper(x: int) -> int:
-    return x * 2
-'''}, '''"""
+    'contexts': ({'xmiss_foreign_lib': UNTYPED_LIB}, '''"""
 @pyne
 """
 from pynecore.lib import close, plot, ta
@@ -134,6 +133,19 @@ def __test_helper_analyse(tmp_path: Path, monkeypatch, case: str,
     :return: The script's diagnostics, and every native answer, by module and steps.
     """
     libraries, source = __test_helper_CASES[case]
+    return __test_helper_analyse_case(tmp_path, monkeypatch, libraries, source, backend)
+
+
+def __test_helper_analyse_case(tmp_path: Path, monkeypatch, libraries: dict[str, str],
+                               source: str, backend: str
+                               ) -> tuple[list[Diag], list[tuple[str, object]]]:
+    """Analyse a script beside its libraries under one backend.
+
+    :param libraries: The libraries written beside the script, by dotted name
+    :param source: The script
+    :return: The script's diagnostics, the backend's directory taken out of their
+             text, and every native answer, by module and steps.
+    """
     root = tmp_path / backend
     for dotted, text in libraries.items():
         path = root / f'{dotted.replace(".", "/")}.py'
@@ -150,6 +162,7 @@ def __test_helper_analyse(tmp_path: Path, monkeypatch, case: str,
         answers.append((f'{ctx.path.name}: {"+".join(names)}', answer))
         return answer
 
+    before = set(sys.modules)
     with monkeypatch.context() as patch:
         patch.setenv('PYNE_SAVE_SCRIPT_TOML', '0')
         patch.setenv('PYNE_AST_BACKEND', backend)
@@ -164,12 +177,29 @@ def __test_helper_analyse(tmp_path: Path, monkeypatch, case: str,
         finally:
             module_interface._registry.clear()
             module_interface._analysing.clear()
-            for name in [name for name in sys.modules
-                     if name.startswith(('xmiss_', 'xm_shaped_'))]:
-                del sys.modules[name]
+            for name in set(sys.modules) - before:
+                if __test_helper_written(sys.modules[name], root):
+                    del sys.modules[name]
     found = module_table(analysed)
     assert found is not None
-    return found.diags, answers
+    # A library's own error names its file, which lies below the backend's directory
+    return [__test_helper_unrooted(diag, root) for diag in found.diags], answers
+
+
+def __test_helper_written(module: object, root: Path) -> bool:
+    """Whether a module was imported from what a case wrote below ``root``."""
+    places = [getattr(module, '__file__', None) or '', *(getattr(module, '__path__', None) or ())]
+    return any(Path(place).resolve().is_relative_to(root.resolve())
+               for place in places if place)
+
+
+def __test_helper_unrooted(diag: Diag, root: Path) -> Diag:
+    """A diagnostic with the backend's directory taken out of its text."""
+    def strip(text: str) -> str:
+        return text.replace(str(root.resolve()), '<root>').replace(str(root), '<root>')
+
+    return dataclasses.replace(diag, message=strip(diag.message),
+                               args=tuple(strip(arg) for arg in diag.args))
 
 
 @pytest.mark.parametrize('case', list(__test_helper_CASES))

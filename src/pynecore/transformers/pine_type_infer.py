@@ -57,7 +57,8 @@ from ..errorcodes import (
     CONSTRUCTOR_MISSING_FIELD, LOOP_ENTER_ARITY, LOOP_STEP_ARITY, METHOD_CALL_SHAPE,
     OVERLOAD_ARGUMENT_UNKNOWN, OVERLOAD_NOT_DECIDED,
     TYPE_CALLEE_NOT_NAME, TYPE_CONFLICT, TYPE_CONTEXT_LIMIT, TYPE_DECLARED_MISMATCH,
-    TYPE_FIELD_ASSIGN_MISMATCH, TYPE_IMPORT_CYCLE, TYPE_IMPORT_NOT_FOUND, TYPE_IMPORTED_TWICE,
+    TYPE_FIELD_ASSIGN_MISMATCH, TYPE_IMPORT_CYCLE, TYPE_IMPORT_NOT_FOUND, TYPE_IMPORT_REJECTED,
+    TYPE_IMPORTED_TWICE,
     TYPE_INDEX_NOT_PINE, TYPE_LIB_NAMESPACE_CALL, TYPE_LIB_VALUE_CALL, TYPE_LOOP_BOUNDS_UNKNOWN,
     TYPE_LOOP_COUNTER_FIELD, TYPE_METHOD_NOT_EXPORTED, TYPE_METHOD_NOT_FOUND, TYPE_NO_FIELD,
     TYPE_NO_FIELD_TO_ASSIGN, TYPE_NOT_ITERABLE, TYPE_NOT_LIB_NAME, TYPE_NOT_SERIES,
@@ -636,8 +637,22 @@ class _Inference:
         self._module_found: dict[str, bool] = {}
         #: Module-level name -> the dotted module that cannot be found behind
         #: it, for every name an import of a missing library binds and every
-        #: alias merged over one. A read of such a name is UNCHECKED
+        #: alias merged over one. A read of such a name is UNCHECKED. A module
+        #: that is found but cannot be used is one too (``_check_usable``)
         self._unchecked: dict[str, str] = {}
+        #: The reports that stand for the UNCHECKED names, in report order: one
+        #: per module that is missing or cannot be used
+        self._unchecked_reports: list[Diag] = []
+        #: Source path -> what the lookup at the import answered for it
+        self._probes: dict[str, ModuleInterface | None] = {}
+        #: Source paths of the imported modules that cannot be used: no lookup
+        #: asks about them again, and nothing is reported for them past the import
+        self._refused: set[str] = set()
+        #: The module being walked
+        self._module_tree = ast.Module(body=[], type_ignores=[])
+        #: Names the module reads somewhere, filled in on the first import that
+        #: is reported only where what it binds is used
+        self._loaded_names: frozenset[str] | None = None
         #: Class id -> what that class declares. Its own classes are here, and
         #: so is every class of every interface this module consulted: a value
         #: reaching this module from another one carries its class id, and a
@@ -1189,6 +1204,7 @@ class _Inference:
             and name not in self._module_def_positions)
         annotations, self._sec_writes = _scan_tree(tree)
         self._requested = requested_functions(tree)
+        self._module_tree = tree
         self._collect_imports(tree)
         self._collect_classes(tree, annotations)
         self._collect(tree.body, '')
@@ -1350,8 +1366,9 @@ class _Inference:
         never reach -- two spellings in exclusive branches have no answer at
         all, and a later import simply replaces the earlier one.
 
-        An import whose module cannot be found is reported here, once per
-        module (``_check_found``), and the names it binds are UNCHECKED.
+        An import whose module cannot be found, or cannot be used, is reported
+        here, once per module (``_check_found``, ``_check_usable``), and the names
+        it binds are UNCHECKED.
 
         :param tree: The module being walked
         """
@@ -1389,8 +1406,8 @@ class _Inference:
         ``a.b`` of ``import a.b`` and of ``from a.b import x`` -- is nowhere the
         import looks for it. A module that is found and still publishes no
         interface (it fails to parse, it is no Pyne code, it closes an import
-        cycle) and a name a found module does not export are not this case: what
-        they cause is reported where it is used, as before. A module PyneCore or
+        cycle) is reported by ``_check_usable`` instead, and a name a found module
+        does not export is reported where it is used, as before. A module PyneCore or
         the standard library provides is never asked about. A ``from`` import
         that takes a submodule with a source out of the package is found too,
         whatever the host knows of the package itself (a directory without an
@@ -1416,6 +1433,7 @@ class _Inference:
             found = self._module_found[dotted] = module_found(dotted)
         if found or any(member != '*' and self._module_source(f'{dotted}.{member}') is not None
                         for member in members):
+            self._check_usable(dotted, bound, spelled, alias, members)
             return
         if alias.name != '*' and bound not in self._lib_aliases:
             self._unchecked[bound] = dotted
@@ -1432,6 +1450,93 @@ class _Inference:
             fix='put the library where the import looks for it, or correct the module path',
             end_line=end_line, end_col=end_col, code=TYPE_IMPORT_NOT_FOUND.code,
             args=(dotted,)))
+        self._unchecked_reports.append(self.table.diags[-1])
+
+    def _check_usable(self, dotted: str, bound: str, spelled: ast.AST, alias: ast.alias,
+                      members: Sequence[str]) -> None:
+        """
+        Mark a name an import binds UNCHECKED when the module it reaches cannot be used.
+
+        The module is found, but the lookup at the import gets no interface for a
+        reason of the module's own (``module_interface.rejection``): its transform
+        raised an error, it is no Pyne code, it cannot be read -- or it closes an
+        import cycle. Its names are then UNCHECKED, as a missing library's are, and
+        the module is reported once, at the first import that names it:
+
+        * one that raises an error is reported whatever the module uses, since
+          importing it fails (``TYPE_IMPORT_REJECTED``, with the error's first line);
+        * one that is no Pyne code or cannot be read, and one that closes a cycle
+          (``TYPE_IMPORT_CYCLE``), only where the module reads a name the import
+          binds: importing it works, and only what it gives is not known.
+
+        The module a ``from`` import takes a submodule out of is not what the name
+        reaches: the submodule is. A module without a source (a namespace
+        directory, an extension module) is not asked about. The lookup makes no
+        dependency and installs nothing: what it found is handed to the dependency
+        record later (``_record_imports``), as a lookup there would find it.
+
+        :param dotted: The dotted module the statement names
+        :param bound: The name the import binds
+        :param spelled: Where the module name is written (see ``_check_found``)
+        :param alias: The alias that binds ``bound``
+        :param members: The names a ``from`` import takes out of the module, empty
+                        for an ``import``
+        """
+        target, path = dotted, None
+        if members and alias.name != '*':
+            path = self._module_source(f'{dotted}.{alias.name}')
+            if path is not None:
+                target = f'{dotted}.{alias.name}'
+        if path is None:
+            path = self._module_source(dotted)
+        if path is None:
+            return
+        if path not in self._probes:
+            self._probes[path] = module_interface.lookup(path, self._analyser,
+                                                         self._pipeline_hash)
+        if self._probes[path] is not None:
+            return
+        cycle = module_interface.closes_cycle(path)
+        rejection = None if cycle else module_interface.rejection(path)
+        if not cycle and rejection is None:
+            return
+        self._refused.add(path)
+        named = alias.name != '*' and bound not in self._lib_aliases
+        if rejection is None or not rejection.raises:
+            if self._loaded_names is None:
+                self._loaded_names = frozenset(
+                    node.id for node in ast_walk.walk(self._module_tree)
+                    if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load))
+            if not named or bound not in self._loaded_names:
+                return
+        if named:
+            self._unchecked[bound] = target
+        code = TYPE_IMPORT_CYCLE if rejection is None else TYPE_IMPORT_REJECTED
+        if any(diag.code == code.code and diag.args[0] == target
+               for diag in self._unchecked_reports):
+            return
+        keyword = b'from' if isinstance(spelled, ast.ImportFrom) else b''
+        span = _dotted_span(self._source, _line(spelled), _col(spelled), dotted, keyword)
+        line, col, end_line, end_col = span if span is not None \
+            else (_line(spelled), _col(spelled), 0, 0)
+        if rejection is None:
+            diag = Diag(
+                message=TYPE_IMPORT_CYCLE.render(target), line=line, col=col,
+                origin=Unknown(reason='import-cycle', line=line, col=col, detail=target),
+                fix=f'break the import cycle between {self.table.module_path} and {path}',
+                end_line=end_line, end_col=end_col, code=TYPE_IMPORT_CYCLE.code,
+                args=(target,))
+        else:
+            diag = Diag(
+                message=TYPE_IMPORT_REJECTED.render(target, rejection.reason), line=line,
+                col=col,
+                origin=Unknown(reason='rejected-library', line=line, col=col, detail=target),
+                fix=f"fix '{target}' first" if rejection.raises
+                else 'make the module Pyne code to have what it gives checked',
+                end_line=end_line, end_col=end_col, code=TYPE_IMPORT_REJECTED.code,
+                args=(target, rejection.reason))
+        self.table.diags.append(diag)
+        self._unchecked_reports.append(diag)
 
     def _collect_classes(self, tree: ast.Module, annotations: dict[str, ast.expr]) -> None:
         """
@@ -4751,10 +4856,8 @@ class _Inference:
             # container may hold what its type does not, as after a failed
             # merge, so the module's pins go the same way, on the library's
             # report
-            if self._pins_suppressed is None:
-                self._pins_suppressed = next(
-                    (diag for diag in self.table.diags
-                     if diag.code == TYPE_IMPORT_NOT_FOUND.code), None)
+            if self._pins_suppressed is None and self._unchecked_reports:
+                self._pins_suppressed = self._unchecked_reports[0]
             if isinstance(receiver, ast.Name):
                 found = self._lookup(self._key(receiver))
                 if found is not None:
@@ -6867,6 +6970,9 @@ class _Inference:
         :param node: The node the interface is wanted for
         :return: The interface, or None when there is none to be had
         """
+        if path in self._refused:
+            # Reported at its import, where it is reported at all
+            return None
         if module_interface.closes_cycle(path):
             self._node_diag(
                 TYPE_IMPORT_CYCLE, (dotted,), node, 'import-cycle', dotted,
@@ -6982,7 +7088,9 @@ class _Inference:
                 # Consulted by a call already, and recorded then if it had an
                 # interface to give
                 continue
-            interface = module_interface.lookup(path, self._analyser, self._pipeline_hash)
+            # The import's own lookup answered already (``_check_usable``)
+            interface = self._probes[path] if path in self._probes else \
+                module_interface.lookup(path, self._analyser, self._pipeline_hash)
             if interface is not None:
                 self._record_dep(interface)
 

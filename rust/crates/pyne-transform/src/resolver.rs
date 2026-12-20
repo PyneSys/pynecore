@@ -25,10 +25,13 @@ use crate::module_interface::{
     read_static_interface,
 };
 use crate::pine_type_table::{
-    CallInterface, DepRecord, ModuleInterface, PineTypeTable, TABLE_ATTR,
+    CallInterface, DepRecord, Diag, ModuleInterface, PineTypeTable, TABLE_ATTR,
 };
 use crate::slot_layout::ModuleLayout;
-use crate::{ANALYSIS, Context, Error, Host, LOWERING, Raised, SourceRead, half, run_steps};
+use crate::{
+    ANALYSIS, Context, Error, Host, LOWERING, Raised, Rejection, SourceRead, edge_gate, half,
+    run_steps,
+};
 
 type R<T> = Result<T, Unsupported>;
 
@@ -107,8 +110,9 @@ struct Compile {
 enum Stop {
     /// Its analysis reached back into a module under analysis (`_ReachedBack`)
     ReachedBack,
-    /// It is no valid module (`SyntaxError` and the loader's other refusals)
-    Rejected,
+    /// It is no valid module (`SyntaxError` and the loader's other refusals), for the
+    /// reason given (`import_hook._refusal`)
+    Rejected(String),
     Unsupported(Unsupported),
 }
 
@@ -122,7 +126,11 @@ impl From<Error> for Stop {
     fn from(err: Error) -> Stop {
         match err {
             Error::Unsupported(message) => Stop::Unsupported(Unsupported(message)),
-            Error::Rejected(_) => Stop::Rejected,
+            Error::Rejected(raised) => Stop::Rejected(format!(
+                "{}: {}",
+                raised.code.code,
+                raised.message().trim_end_matches('.')
+            )),
         }
     }
 }
@@ -142,6 +150,8 @@ pub struct Resolver<F: Files> {
     compiles: RefCell<Vec<Compile>>,
     /// The Pyne modules whose transform is running (`import_hook._transforming`)
     transforming: RefCell<HashSet<String>>,
+    /// Resolved path -> why its last lookup got no interface (`_rejections`)
+    rejections: RefCell<HashMap<String, Rejection>>,
     /// Resolved path -> the static interface built ahead ([`Prebuilt::statics`])
     statics: HashMap<String, StaticInterface>,
 }
@@ -156,6 +166,7 @@ impl<F: Files> Resolver<F> {
             scopes: RefCell::new(Vec::new()),
             compiles: RefCell::new(Vec::new()),
             transforming: RefCell::new(HashSet::new()),
+            rejections: RefCell::new(HashMap::new()),
             statics: HashMap::new(),
         }
     }
@@ -260,6 +271,7 @@ impl<F: Files> Resolver<F> {
     /// A module's interface, from wherever it is cheapest to get (`lookup`).
     fn lookup(&self, path: &str, settled: bool) -> R<Option<Rc<Interface>>> {
         let key = self.key(path)?;
+        self.rejections.borrow_mut().remove(&key);
         if self.closes(&key) {
             return Ok(None);
         }
@@ -336,11 +348,23 @@ impl<F: Files> Resolver<F> {
             return Ok(None);
         }
         let Some(file) = self.files.file(path)? else { return Ok(None) };
-        let Some(data) = file.data.clone() else { return Ok(None) };
+        let Some(data) = file.data.clone() else {
+            self.reject(path, "it cannot be read", true)?;
+            return Ok(None);
+        };
         if !starts_with_pyne(&data[..data.len().min(4096)]) {
+            self.reject(path, "it is not Pyne code", false)?;
             return Ok(None);
         }
         self.compile_into_cache(path, &file, &data)
+    }
+
+    /// Record why a module has no interface (`module_interface.reject`).
+    fn reject(&self, path: &str, reason: &str, raises: bool) -> R<()> {
+        let key = self.key(path)?;
+        let rejection = Rejection { reason: reason.to_string(), raises };
+        self.rejections.borrow_mut().insert(key, rejection);
+        Ok(())
     }
 
     /// Transform a module the way importing it would (`_compile_into_cache`).
@@ -350,8 +374,19 @@ impl<F: Files> Resolver<F> {
         let result = self.source_to_code(path, file, data);
         self.compiles.borrow_mut().pop();
         match result {
-            Ok(()) | Err(Stop::ReachedBack) => self.registered(path),
-            Err(Stop::Rejected) => Ok(None),
+            Err(Stop::ReachedBack) => self.registered(path),
+            Ok(()) => {
+                let interface = self.registered(path)?;
+                if interface.is_none() {
+                    // Transformed as plain Python: the docstring does not start with the marker
+                    self.reject(path, "it is not Pyne code", false)?;
+                }
+                Ok(interface)
+            }
+            Err(Stop::Rejected(reason)) => {
+                self.reject(path, &reason, true)?;
+                Ok(None)
+            }
             Err(Stop::Unsupported(err)) => Err(err),
         }
     }
@@ -370,7 +405,9 @@ impl<F: Files> Resolver<F> {
     /// `PyneLoader.source_to_code`, for the interface it publishes: the bytecode
     /// itself is no host's business here.
     fn source_to_code(&self, path: &str, file: &File, data: &[u8]) -> Result<(), Stop> {
-        let Ok(source) = std::str::from_utf8(data) else { return Err(Stop::Rejected) };
+        let Ok(source) = std::str::from_utf8(data) else {
+            return Err(Stop::Rejected("it is not UTF-8 text".into()));
+        };
         if !mentions_pyne(source) {
             return Ok(());
         }
@@ -380,7 +417,8 @@ impl<F: Files> Resolver<F> {
             return Ok(());
         }
         let fingerprint = (file.mtime_ns, file.size);
-        let na_bool = script_bool_na(&ast, module).ok_or(Stop::Rejected)?;
+        let na_bool = script_bool_na(&ast, module)
+            .ok_or_else(|| Stop::Rejected("the loader refuses its script decorator".into()))?;
         let key = self.key(path)?;
         let outermost = self.transforming.borrow_mut().insert(key.clone());
         let result =
@@ -405,8 +443,22 @@ impl<F: Files> Resolver<F> {
         fingerprint: (i64, i64),
     ) -> Result<(), Stop> {
         let user_code = !in_package(path, self.files.package());
-        let analysed = self.analyse_tree(ast, module, source, path, &pyne_mode, user_code)?;
+        let (analysed, structural) =
+            self.analyse_tree(ast, module, source, path, &pyne_mode, user_code)?;
         let table = module_table(ast, analysed)?;
+        if pyne_mode.as_deref() == Some("edge")
+            && let Some(first) = table.as_ref().and_then(|table| first_report(&structural, table))
+        {
+            // An edge module is a promise, and the first thing that breaks it is the
+            // error (`_transform_module`)
+            let message = first.message.trim_end_matches('.');
+            return Err(Stop::Rejected(format!(
+                "{} at {path}:{}:{}: {message}",
+                first.code,
+                first.line,
+                first.col + 1
+            )));
+        }
         let published = match &table {
             Some(table) => {
                 Some(self.register(build_interface(ast, analysed, table, path, fingerprint)?)?)
@@ -465,8 +517,8 @@ impl<F: Files> Resolver<F> {
         }
     }
 
-    /// The pipeline up to and including the type pass (`_analyse_tree`); the edge
-    /// gate's findings only join the diagnostics, which no interface carries.
+    /// The pipeline up to and including the type pass (`_analyse_tree`), with the edge
+    /// gate's findings of an edge module, read off the tree as written.
     fn analyse_tree(
         &self,
         ast: &mut Ast,
@@ -475,7 +527,7 @@ impl<F: Files> Resolver<F> {
         path: &str,
         pyne_mode: &Option<String>,
         user_code: bool,
-    ) -> Result<NodeId, Stop> {
+    ) -> Result<(NodeId, Vec<Diag>), Stop> {
         reject_reserved_names(ast, module, source)?;
         ast.set_extra(module, "_module_file_path", Value::Str(path.to_string()));
         let mut body = match ast.kind(module) {
@@ -492,9 +544,61 @@ impl<F: Files> Resolver<F> {
         if user_code {
             reject_pipeline_names(ast, module)?;
         }
+        let structural = if pyne_mode.as_deref() == Some("edge") {
+            edge_gate::gate_module(ast, module, source)?
+        } else {
+            Vec::new()
+        };
         let ctx = self.context(path, source, pyne_mode, user_code, false);
-        Ok(run_steps(ast, module, &half(ANALYSIS, user_code), &ctx)?)
+        Ok((run_steps(ast, module, &half(ANALYSIS, user_code), &ctx)?, structural))
     }
+}
+
+/// The typed origins a structural finding of the edge gate already covers
+/// (`_STRUCTURAL_COVERS`): a construct that is not Pine has no type, and neither do
+/// its parts.
+fn structural_covers(reason: &str) -> &'static [&'static str] {
+    match reason {
+        "edge-call" => &["unknown-call", "unknown-lib", "unknown-return", "bad-call"],
+        "edge-builtin" => &["unknown-call", "unknown-name"],
+        "edge-name" => &[
+            "unknown-name",
+            "function-value",
+            "unknown-lib-name",
+            "unknown-field",
+            "unknown-class",
+        ],
+        "edge-syntax" => &["not-pine", "unknown-op", "unknown-index", "not-series"],
+        "edge-lambda" => &["not-pine"],
+        "edge-subscript" => &["unknown-index", "not-pine"],
+        _ => &[],
+    }
+}
+
+/// Whether a typed diagnostic only repeats a structural one (`_repeats`).
+fn repeats(structural: &[Diag], diag: &Diag) -> bool {
+    let Some(origin) = &diag.origin else { return false };
+    let at = (diag.line, diag.col);
+    structural.iter().any(|found| {
+        let Some(covering) = &found.origin else { return false };
+        if !structural_covers(&covering.reason).contains(&origin.reason.as_str()) {
+            return false;
+        }
+        at == (found.line, found.col)
+            || (found.end_line != 0
+                && (found.line, found.col) <= at
+                && at <= (found.end_line, found.end_col))
+    })
+}
+
+/// The first of a module's reports once the edge gate's findings joined the typed
+/// ones (`_analyse_tree`): in source order, a finding before a typed report at the
+/// same place, and no typed report that only repeats a finding.
+fn first_report(structural: &[Diag], table: &PineTypeTable) -> Option<Diag> {
+    let mut reports: Vec<&Diag> = structural.iter().collect();
+    reports.extend(table.diags.iter().filter(|diag| !repeats(structural, diag)));
+    reports.sort_by_key(|diag| (diag.line, diag.col));
+    reports.first().map(|diag| (*diag).clone())
 }
 
 /// The type table the type pass attached to a module (`module_table`).
@@ -562,6 +666,11 @@ impl<F: Files> Host for Resolver<F> {
 
     fn closes_cycle(&self, path: &str) -> R<bool> {
         Ok(!path.is_empty() && self.closes(&self.key(path)?))
+    }
+
+    fn rejection(&self, path: &str) -> R<Option<Rejection>> {
+        let key = self.key(path)?;
+        Ok(self.rejections.borrow().get(&key).cloned())
     }
 
     fn begin_analysis(&self, path: &str) -> R<()> {
@@ -1027,6 +1136,81 @@ mod tests {
         fn file(&self, _: &str) -> R<Option<File>> {
             Ok(None)
         }
+    }
+
+    const BROKEN: &str = "/w/lib/user/broken.py";
+    const CLEAN: &str = "/w/lib/user/clean.py";
+    const FOREIGN: &str = "/w/lib/user/foreign.py";
+
+    /// An edge library one of whose exports breaks a type rule, the same library
+    /// without the fault, and a module that is no Pyne code.
+    struct Libs;
+
+    impl Libs {
+        fn source(path: &str) -> Option<String> {
+            let library = concat!(
+                "\"\"\"\n@pyne edge\n\"\"\"\n",
+                "from pynecore.core.pine_export import Exported, export\n",
+                "from pynecore.lib import script\n\n",
+                "__all__ = ['twice']\n",
+                "twice = Exported()\n\n\n",
+                "@script.library('broken')\n",
+                "def main():\n",
+                "    @export\n",
+                "    def twice(x: int) -> int:\n",
+                "        y: int = FAULT\n",
+                "        return x * 2\n",
+            );
+            match path {
+                BROKEN => Some(library.replace("FAULT", "'a'")),
+                CLEAN => Some(library.replace("FAULT", "1")),
+                FOREIGN => Some("def helper(x: int) -> int:\n    return x * 2\n".to_string()),
+                _ => None,
+            }
+        }
+    }
+
+    impl Files for Libs {
+        fn python(&self) -> (u32, u32) {
+            (3, 14)
+        }
+
+        fn package(&self) -> &str {
+            "/p/pynecore"
+        }
+
+        fn spec_origin(&self, _: &str) -> R<Option<String>> {
+            Ok(None)
+        }
+
+        fn module_origin(&self, _: &str, _: &str, _: i64) -> R<Option<String>> {
+            Ok(None)
+        }
+
+        fn file(&self, path: &str) -> R<Option<File>> {
+            Ok(Libs::source(path).map(|source| File {
+                resolved: path.to_string(),
+                mtime_ns: 7,
+                size: source.len() as i64,
+                data: Some(Rc::from(source.as_bytes())),
+            }))
+        }
+    }
+
+    #[test]
+    fn a_module_without_an_interface_says_why() {
+        let resolver = Resolver::new(Libs, options());
+        assert_eq!(resolver.interface(BROKEN).unwrap(), None);
+        let reason = format!("E0041 at {BROKEN}:15:9: `y` is declared `int` and assigned `string`");
+        assert_eq!(resolver.rejection(BROKEN).unwrap(), Some(Rejection { reason, raises: true }));
+        assert_eq!(resolver.interface(FOREIGN).unwrap(), None);
+        let reason = "it is not Pyne code".to_string();
+        assert_eq!(resolver.rejection(FOREIGN).unwrap(), Some(Rejection { reason, raises: false }));
+        assert!(resolver.interface(CLEAN).unwrap().is_some());
+        assert_eq!(resolver.rejection(CLEAN).unwrap(), None);
+        // A lookup answering from the registry leaves no reason behind
+        assert!(resolver.interface(CLEAN).unwrap().is_some());
+        assert_eq!(resolver.rejection(CLEAN).unwrap(), None);
     }
 
     #[test]

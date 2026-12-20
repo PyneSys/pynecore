@@ -4,7 +4,8 @@ An import of a library the import system cannot find, and what the type pass rep
 A library is NOT FOUND when the import system has no module spec for its dotted path: a
 segment has no spec, or a segment below the first one has a parent that is no package. A
 library that is found but has no interface (it does not parse, is no Pyne code, or is
-rejected) is a different case, and keeps its own reports.
+rejected) is a different case, reported as a library that cannot be used
+(``test_116_rejected_library``).
 
 The missing library is reported once, at the import, with the module path as the range.
 Everything bound by that import is unchecked: whatever is computed from it is neither typed
@@ -235,6 +236,17 @@ def main():
     ]
 
 
+#: A library that is found and publishes a function whose result has no type
+UNTYPED_LIB = '''"""
+@pyne
+"""
+
+
+def helper(x: int):
+    return x.nosuch
+'''
+
+
 def __test_an_untyped_value_unrelated_to_the_library_is_still_reported__(tmp_path, monkeypatch):
     """An untyped value inside an expression with an unchecked part is still reported"""
     monkeypatch.syspath_prepend(tmp_path)
@@ -249,9 +261,7 @@ import xmiss_foreign_lib as foreign
 def main():
     plot(tl.calc(close) + foreign.helper(3))
 ''')
-    _write(tmp_path, 'xmiss_foreign_lib', '''def helper(x: int) -> int:
-    return x * 2
-''')
+    _write(tmp_path, 'xmiss_foreign_lib', UNTYPED_LIB)
 
     _, table = _analysed(app)
 
@@ -403,8 +413,8 @@ def main():
     assert table.diags == []
 
 
-def __test_a_found_library_that_does_not_parse_keeps_its_report__(tmp_path, monkeypatch):
-    """A library that is found but has no interface is no missing library"""
+def __test_a_found_library_that_does_not_parse_is_no_missing_library__(tmp_path, monkeypatch):
+    """A library that is found but has no interface is reported as one that cannot be used"""
     monkeypatch.syspath_prepend(tmp_path)
     _write(tmp_path, 'xmiss_broken_lib', '''"""
 @pyne
@@ -429,7 +439,7 @@ def main():
     assert module_found('xmiss_broken_lib')
     assert get_ty(_call(tree, 'helper')) == UNKNOWN
     assert [(diag.code, diag.origin.reason if diag.origin else '') for diag in table.diags] == \
-        [('E0014', 'unknown-call')]
+        [('E0074', 'rejected-library')]
 
 
 def __test_a_missing_library_stops_an_edge_module_at_its_import__(tmp_path, monkeypatch):

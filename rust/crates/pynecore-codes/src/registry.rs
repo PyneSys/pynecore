@@ -730,6 +730,16 @@ pub static TYPE_IMPORT_NOT_FOUND: super::Code = super::Code {
     fix: None,
 };
 
+/// E0074: Library that cannot be used
+pub static TYPE_IMPORT_REJECTED: super::Code = super::Code {
+    code: "E0074",
+    severity: super::Severity::Error,
+    title: "Library that cannot be used",
+    message: "The library `{module}` was found but cannot be used, so nothing imported from it can be checked: {reason}.",
+    params: &["module", "reason"],
+    fix: None,
+};
+
 /// I0004: Internal error
 pub static INTERNAL_ERROR: super::Code = super::Code {
     code: "I0004",
@@ -1595,6 +1605,7 @@ pub static ALL: &[&super::Code] = &[
     &OVERLOAD_ARGUMENT_UNKNOWN,
     &OVERLOAD_NOT_DECIDED,
     &TYPE_IMPORT_NOT_FOUND,
+    &TYPE_IMPORT_REJECTED,
     &INTERNAL_ERROR,
     &RESERVED_NAME_CHAR,
     &PIPELINE_NAME,

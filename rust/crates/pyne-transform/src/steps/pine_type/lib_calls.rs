@@ -1399,9 +1399,8 @@ impl Engine<'_, '_> {
             // here on, and nothing is reported. The container may hold what its type
             // does not, as after a failed merge, so the module's pins go the same
             // way, on the library's report
-            if self.pins_suppressed.is_none() {
-                let code = pynecore_codes::TYPE_IMPORT_NOT_FOUND.code;
-                self.pins_suppressed = self.diags.iter().find(|diag| diag.code == code).cloned();
+            if self.pins_suppressed.is_none() && !self.unchecked_reports.is_empty() {
+                self.pins_suppressed = Some(self.unchecked_reports[0].clone());
             }
             if let Some(receiver) = receiver
                 && matches!(self.kind(receiver), Kind::Name { .. })

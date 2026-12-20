@@ -2,13 +2,13 @@
 //! module's imports and classes, every definition with its annotated signature,
 //! and, once every body is walked, the methods the classes publish.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::OnceLock;
 
 use indexmap::IndexMap;
-use pyne_ast::walk::{copy_location, walk_statements};
-use pyne_ast::{Constant, Kind, NodeId};
+use pyne_ast::walk::{copy_location, walk, walk_statements};
+use pyne_ast::{Constant, ExprContext, Kind, NodeId};
 
 use super::facts::{self, arg_parts, args_of, every_param, is_method, is_overload, pos};
 use super::{Engine, Import, R, Shadowed};
@@ -138,13 +138,15 @@ impl Engine<'_, '_> {
                 found
             }
         };
-        if found {
-            return Ok(());
-        }
+        let mut found = found;
         for member in members {
-            if member != "*" && self.module_source(&format!("{dotted}.{member}"))?.is_some() {
-                return Ok(());
+            if found {
+                break;
             }
+            found = member != "*" && self.module_source(&format!("{dotted}.{member}"))?.is_some();
+        }
+        if found {
+            return self.check_usable(dotted, bound, spelled, after_from, alias, members);
         }
         let star = matches!(self.kind(alias), Kind::Alias { name, .. } if name == "*");
         if !star && !self.lib_aliases.contains(bound) {
@@ -179,6 +181,132 @@ impl Engine<'_, '_> {
             code: code.code.to_string(),
             args: vec![dotted.to_string()],
         });
+        self.unchecked_reports.push(self.diags[self.diags.len() - 1].clone());
+        Ok(())
+    }
+
+    /// Mark a name an import binds unchecked when the module it reaches cannot be used
+    /// (`_check_usable`): the module is found, but the lookup at the import gets no
+    /// interface, for a reason of the module's own ([`crate::Host::rejection`]) or
+    /// because it closes an import cycle. One that raises an error is reported at the
+    /// first import that names it whatever the module uses; one that is no Pyne code
+    /// or cannot be read, and one that closes a cycle, only where the module reads a
+    /// name the import binds. The lookup makes no dependency and installs nothing.
+    fn check_usable(
+        &mut self,
+        dotted: &str,
+        bound: &str,
+        spelled: NodeId,
+        after_from: bool,
+        alias: NodeId,
+        members: &[String],
+    ) -> R<()> {
+        let alias_name = match self.kind(alias) {
+            Kind::Alias { name, .. } => name.clone(),
+            _ => String::new(),
+        };
+        let mut target = dotted.to_string();
+        let mut path = None;
+        if !members.is_empty() && alias_name != "*" {
+            let member = format!("{dotted}.{alias_name}");
+            path = self.module_source(&member)?;
+            if path.is_some() {
+                target = member;
+            }
+        }
+        if path.is_none() {
+            path = self.module_source(dotted)?;
+        }
+        let Some(path) = path else { return Ok(()) };
+        if !self.probes.contains_key(&path) {
+            let found = self.host.interface(&path)?.map(Rc::new);
+            self.probes.insert(path.clone(), found);
+        }
+        if self.probes[&path].is_some() {
+            return Ok(());
+        }
+        let cycle = self.host.closes_cycle(&path)?;
+        let rejection = if cycle { None } else { self.host.rejection(&path)? };
+        if !cycle && rejection.is_none() {
+            return Ok(());
+        }
+        self.refused.insert(path.clone());
+        let named = alias_name != "*" && !self.lib_aliases.contains(bound);
+        if rejection.as_ref().is_none_or(|rejection| !rejection.raises) {
+            if self.loaded_names.is_none() {
+                let mut names = HashSet::new();
+                if let Some(tree) = self.module_tree {
+                    for node in walk(self.ast, tree) {
+                        if let Kind::Name { id, ctx: ExprContext::Load } = self.kind(node) {
+                            names.insert(id.clone());
+                        }
+                    }
+                }
+                self.loaded_names = Some(names);
+            }
+            if !named || !self.loaded_names.as_ref().is_some_and(|names| names.contains(bound)) {
+                return Ok(());
+            }
+        }
+        if named {
+            self.unchecked.insert(bound.to_string(), target.clone());
+        }
+        let code = match &rejection {
+            None => &pynecore_codes::TYPE_IMPORT_CYCLE,
+            Some(_) => &pynecore_codes::TYPE_IMPORT_REJECTED,
+        };
+        if self
+            .unchecked_reports
+            .iter()
+            .any(|diag| diag.code == code.code && diag.args.first() == Some(&target))
+        {
+            return Ok(());
+        }
+        let (line, col) = pos(self.ast, spelled);
+        let keyword: &[u8] = if after_from { b"from" } else { b"" };
+        let (line, col, end_line, end_col) =
+            facts::dotted_span(&self.source, line, col, dotted, keyword)
+                .unwrap_or((line, col, 0, 0));
+        let diag = match rejection {
+            None => Diag {
+                message: code.render(&[&target]),
+                line,
+                col,
+                origin: Some(Unknown {
+                    reason: "import-cycle".into(),
+                    line,
+                    col,
+                    detail: target.clone(),
+                }),
+                fix: format!("break the import cycle between {} and {path}", self.module_path),
+                end_line,
+                end_col,
+                code: code.code.to_string(),
+                args: vec![target],
+            },
+            Some(rejection) => Diag {
+                message: code.render(&[&target, &rejection.reason]),
+                line,
+                col,
+                origin: Some(Unknown {
+                    reason: "rejected-library".into(),
+                    line,
+                    col,
+                    detail: target.clone(),
+                }),
+                fix: if rejection.raises {
+                    format!("fix '{target}' first")
+                } else {
+                    "make the module Pyne code to have what it gives checked".into()
+                },
+                end_line,
+                end_col,
+                code: code.code.to_string(),
+                args: vec![target, rejection.reason],
+            },
+        };
+        self.diags.push(diag.clone());
+        self.unchecked_reports.push(diag);
         Ok(())
     }
 

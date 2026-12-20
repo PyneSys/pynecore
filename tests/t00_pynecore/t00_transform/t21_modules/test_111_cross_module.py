@@ -639,7 +639,10 @@ value = math.floor(1.5)
 
 
 def __test_a_non_pyne_dependency_is_left_unknown__(tmp_path, monkeypatch):
-    """A plain Python module has no interface, and nothing is guessed for it"""
+    """A plain Python module has no interface, and nothing is guessed for it
+
+    What it gives is unchecked, and the module is reported once, at the import.
+    """
     monkeypatch.syspath_prepend(tmp_path)
     _write(tmp_path, 'xm_foreign_lib', '''def helper(x: int) -> int:
     return x * 2
@@ -656,9 +659,10 @@ value = helper(3)
 
     assert get_ty(_call(tree, 'helper')) == UNKNOWN
     assert table.deps == {}
-    # Unresolved is unresolved: the call is reported as one nothing types
-    assert [diag.origin.reason for diag in table.diags
-            if diag.origin is not None] == ['unknown-call']
+    # Unresolved is unresolved: the module is reported as one nothing types
+    assert [(diag.code, diag.args, diag.line, diag.origin.reason if diag.origin else '')
+            for diag in table.diags] == [
+        ('E0074', ('xm_foreign_lib', 'it is not Pyne code'), 4, 'rejected-library')]
 
 
 # --- the object-returning shapes -------------------------------------------

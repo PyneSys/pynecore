@@ -325,6 +325,10 @@ impl Engine<'_, '_> {
         dotted: &str,
         node: NodeId,
     ) -> R<Option<Rc<ModuleInterface>>> {
+        if self.refused.contains(path) {
+            // Reported at its import, where it is reported at all
+            return Ok(None);
+        }
         if !path.is_empty() && self.host.closes_cycle(path)? {
             self.node_diag(
                 &pynecore_codes::TYPE_IMPORT_CYCLE,
@@ -443,7 +447,12 @@ impl Engine<'_, '_> {
             if self.interfaces.contains_key(&path) {
                 continue;
             }
-            if let Some(interface) = self.host.interface(&path)? {
+            // The import's own lookup answered already (`check_usable`)
+            let interface = match self.probes.get(&path) {
+                Some(probed) => probed.clone(),
+                None => self.host.interface(&path)?.map(Rc::new),
+            };
+            if let Some(interface) = interface {
                 self.record_dep(&interface);
             }
         }
