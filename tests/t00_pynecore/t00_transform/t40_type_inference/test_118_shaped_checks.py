@@ -227,6 +227,55 @@ def main():
     ]
 
 
+#: Containers of ints passed and assigned where floats are declared, and the reverse
+INT_CONTAINERS = '''
+def total(a: list[float]):
+    return array.sum(a)
+
+
+def cell(m: Matrix[float]):
+    return matrix.get(m, 0, 0)
+
+
+def held(m: dict[str, float]):
+    return map.size(m)
+
+
+def count(a: list[int]):
+    return array.size(a)
+
+
+def main():
+    ints = array.new_int(3, 1)
+    grid: Matrix[int] = matrix.new(1, 1, 1)
+    table: dict[str, int] = map.new()
+    r1 = total(ints)
+    r2 = cell(grid)
+    r3 = held(table)
+    kept: list[float] = array.new_int(3, 1)
+    r4 = count(array.new_float(1, 1.5))
+    r5 = total(array.new_string(1, "a"))
+    other: dict[int, int] = map.new()
+    r6 = held(other)
+    back: list[int] = array.new_float(1, 1.5)
+    return r1
+'''
+
+
+def __test_a_container_of_ints_fits_a_container_of_floats__():
+    """An int array, matrix or map value stands where a float one is declared, never the reverse"""
+    _, table = _infer(UDT_SETUP + 'from pynecore.types import Matrix\n' + INT_CONTAINERS)
+    types = {name: binding.ty for name, binding in table.bindings['main'].items()}
+    assert types['r1'] == FLOAT and types['r2'] == FLOAT and types['r3'] == INT
+    assert types['kept'] == array_of(FLOAT)
+    assert [(diag.code, diag.args) for diag in table.diags] == [
+        ('E0064', ('count', 'array<int>', 'a', 'array<float>')),
+        ('E0064', ('total', 'array<float>', 'a', 'array<string>')),
+        ('E0064', ('held', 'map<string, float>', 'm', 'map<int, int>')),
+        ('E0041', ('back', 'array<int>', 'array<float>')),
+    ]
+
+
 def __test_a_lib_call_is_held_to_its_signature__():
     """The registry says what each lib function takes; the call has to meet it"""
     _, table = _infer(UDT_SETUP + '''

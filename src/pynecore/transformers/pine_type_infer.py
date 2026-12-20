@@ -8864,9 +8864,11 @@ def _fits(declared: str, passed: str) -> bool:
     """
     Whether a value of one type may stand where another is declared.
 
-    An int fits a float slot, a float does not fit an int slot, and two
-    shapes fit only when they are the same: the declared type has to be what
-    the join comes back as.
+    An int fits a float slot, a float does not fit an int slot, and so does
+    a container of ints a container of floats: an int array, an int matrix,
+    and a map of ints under the same key. Any other two shapes fit only when
+    they are the same: the declared type has to be what the join comes back
+    as.
 
     :param declared: The declared type
     :param passed: The value's type
@@ -8875,7 +8877,27 @@ def _fits(declared: str, passed: str) -> bool:
     if declared in SCALARS and passed.startswith('o:'):
         # A lib constant that IS a scalar (``format.percent`` is a string)
         passed = lib_scalar_classes().get(passed, passed)
+    if _holds_ints_for_floats(declared, passed):
+        return True
     return shape_conflict(declared, passed) is None and join(declared, passed) == declared
+
+
+def _holds_ints_for_floats(declared: str, passed: str) -> bool:
+    """
+    Whether a container of ints stands where the same container of floats is declared.
+
+    A Pine int is a float at run time, so the elements need no conversion.
+
+    :param declared: The declared type
+    :param passed: The value's type
+    :return: True for an int array, matrix or map value under a float declaration
+    """
+    if (is_array(declared) and is_array(passed)) or (is_matrix(declared) and is_matrix(passed)):
+        return element_of(declared) == FLOAT and element_of(passed) == INT
+    if is_map(declared) and is_map(passed):
+        return key_of(declared) == key_of(passed) \
+            and value_of(declared) == FLOAT and value_of(passed) == INT
+    return False
 
 
 #: Annotation heads that give a name a HISTORY: ``x[n]`` reads a series

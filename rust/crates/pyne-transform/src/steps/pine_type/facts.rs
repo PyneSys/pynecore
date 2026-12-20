@@ -16,7 +16,7 @@ use crate::pine_type_rules::{
     WIDEN_ARRAY_NA, WIDEN_BOOL_NA, WIDEN_FLOAT, WIDEN_ITEMS, WIDEN_MAP_NA, WIDEN_MATRIX,
     WIDEN_MATRIX_NA, WIDEN_NUMBER_NA, WIDEN_STRING_NA, binop_type, builtin_class_id, class_of,
     dotted, element_of, elements_of, forward_reference, get_pins, get_widen_site, get_widens,
-    is_array, is_map, is_matrix, join, object_ty, shape_conflict,
+    is_array, is_map, is_matrix, join, key_of, object_ty, shape_conflict, value_of,
 };
 
 /// Values no fit check has a say about (`_NO_FIT_CHECK`).
@@ -657,7 +657,24 @@ pub fn fits(declared: &str, passed: &str) -> bool {
     if SCALARS.contains(&declared) && passed.starts_with("o:") {
         passed = scalar_class(passed).unwrap_or(passed);
     }
+    if holds_ints_for_floats(declared, passed) {
+        return true;
+    }
     shape_conflict(declared, passed).is_none() && join(declared, passed) == declared
+}
+
+/// Whether a container of ints stands where the same container of floats is
+/// declared (`_holds_ints_for_floats`).
+fn holds_ints_for_floats(declared: &str, passed: &str) -> bool {
+    if (is_array(declared) && is_array(passed)) || (is_matrix(declared) && is_matrix(passed)) {
+        return element_of(declared) == FLOAT && element_of(passed) == INT;
+    }
+    if is_map(declared) && is_map(passed) {
+        return key_of(declared) == key_of(passed)
+            && value_of(declared) == FLOAT
+            && value_of(passed) == INT;
+    }
+    false
 }
 
 /// Whether a call site's answer differs between the contexts reaching it (`_per_context`).
