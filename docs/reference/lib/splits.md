@@ -33,4 +33,5 @@ denominator = request.splits("NASDAQ:AAPL", splits.denominator, ignore_invalid_s
 
 The constants are available for Pine-compatible source code. PyneCore does not currently provide
 split data: `request.splits()` returns `na` with `ignore_invalid_symbol=True` or when it requests
-the current crypto chart's own ticker, and otherwise raises `NotImplementedError`.
+the chart's own ticker on a crypto, forex, index, futures, CFD, bond or economic chart (no corporate
+events on TradingView either), and otherwise raises `NotImplementedError`.

@@ -98,5 +98,6 @@ eps_estimate: float = request.earnings("AAPL", earnings.estimate, ignore_invalid
 ```
 
 PyneCore has no earnings data feed: `request.earnings()` returns `na` when
-`ignore_invalid_symbol=True` or when it requests the current crypto chart's own ticker, and
-raises `NotImplementedError` otherwise. The `earnings.future_*` variables are always `na`.
+`ignore_invalid_symbol=True` or when it requests the chart's own ticker on a crypto, forex, index,
+futures, CFD, bond or economic chart (no corporate events on TradingView either), and raises
+`NotImplementedError` otherwise. The `earnings.future_*` variables are always `na`.

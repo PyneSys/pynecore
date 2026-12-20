@@ -169,8 +169,8 @@ In TradingView, they return values on bars where events occur and `na` on other 
 
 **Current status:** These functions are **not yet fully implemented** in PyneCore. However, they
 handle `ignore_invalid_symbol=True` gracefully by returning `na` instead of raising an error. They
-also return `na` when they request the current crypto chart's own ticker (a crypto asset has no
-corporate events).
+also return `na` when they request the chart's own ticker on a crypto, forex, index, futures, CFD,
+bond or economic chart: TradingView carries no corporate events for these symbol types either.
 This allows scripts like the TradingView VWAP indicator (which uses all three) to run without
 modification.
 
@@ -182,7 +182,7 @@ new_earnings = request.earnings(
     ignore_invalid_symbol=True  # Required for graceful fallback
 )
 
-# This still raises NotImplementedError (unless the chart is a crypto symbol)
+# This still raises NotImplementedError on a stock or fund chart
 new_earnings = request.earnings(syminfo.tickerid, earnings.actual)
 ```
 

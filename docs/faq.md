@@ -359,10 +359,12 @@ When a result differs, check:
    comparison is only meaningful on identical OHLCV data
 2. Data feeds PyneCore has no source for: `request.dividends()`, `request.splits()`,
    `request.earnings()` have no corporate-event feed and return `na` with
-   `ignore_invalid_symbol=True`; they also return `na` when requesting the current
-   crypto symbol. Other calls raise an error. `request.financial()` returns `na`
-   only with `ignore_invalid_symbol=True`; `request.economic()` and
-   `request.quandl()` raise an error. See [Request data](./lib/request-data.md).
+   `ignore_invalid_symbol=True`; they also return `na` when requesting the chart's
+   own symbol on a crypto, forex, index, futures, CFD, bond or economic chart, which
+   carries no corporate events on TradingView either. Other calls raise an error.
+   `request.financial()` returns `na` only with `ignore_invalid_symbol=True`;
+   `request.economic()` and `request.quandl()` raise an error. See
+   [Request data](./lib/request-data.md).
 3. An intentional difference from Pine Script (see
    [Differences from Pine Script](./overview/differences.md))
 

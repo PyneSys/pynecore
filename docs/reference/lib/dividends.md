@@ -82,5 +82,6 @@ def main():
 ```
 
 PyneCore has no dividend data feed: `request.dividends()` returns `na` when
-`ignore_invalid_symbol=True` or when it requests the current crypto chart's own ticker, and raises
+`ignore_invalid_symbol=True` or when it requests the chart's own ticker on a crypto, forex, index,
+futures, CFD, bond or economic chart (no corporate events on TradingView either), and raises
 `NotImplementedError` otherwise. The `dividends.future_*` variables are always `na`.

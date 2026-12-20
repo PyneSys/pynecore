@@ -161,7 +161,7 @@ Requests dividend data for a symbol.
 
 **Returns:** Dividend value or `na`.
 
-**Note:** Returns `na` when `ignore_invalid_symbol=True` or when `ticker` is the current crypto chart's own ticker. Otherwise raises `NotImplementedError`. No actual dividend data support yet. Used by indicators that reference `request.dividends()` but do not require real data (e.g., VWAP).
+**Note:** Returns `na` when `ignore_invalid_symbol=True` or when `ticker` is the chart's own ticker on a crypto, forex, index, futures, CFD, bond or economic chart (no corporate events on TradingView either). Otherwise raises `NotImplementedError`. No actual dividend data support yet. Used by indicators that reference `request.dividends()` but do not require real data (e.g., VWAP).
 
 ### splits()
 
@@ -177,7 +177,7 @@ Requests stock split data for a symbol.
 
 **Returns:** Split value or `na`.
 
-**Note:** Returns `na` when `ignore_invalid_symbol=True` or when `ticker` is the current crypto chart's own ticker. Otherwise raises `NotImplementedError`. No actual split data support yet.
+**Note:** Returns `na` when `ignore_invalid_symbol=True` or when `ticker` is the chart's own ticker on a crypto, forex, index, futures, CFD, bond or economic chart (no corporate events on TradingView either). Otherwise raises `NotImplementedError`. No actual split data support yet.
 
 ### earnings()
 
@@ -194,7 +194,7 @@ Requests earnings data for a symbol.
 
 **Returns:** Earnings value or `na`.
 
-**Note:** Returns `na` when `ignore_invalid_symbol=True` or when `ticker` is the current crypto chart's own ticker. Otherwise raises `NotImplementedError`. No actual earnings data support yet.
+**Note:** Returns `na` when `ignore_invalid_symbol=True` or when `ticker` is the chart's own ticker on a crypto, forex, index, futures, CFD, bond or economic chart (no corporate events on TradingView either). Otherwise raises `NotImplementedError`. No actual earnings data support yet.
 
 ### financial()
 
@@ -257,7 +257,7 @@ not contain. PyneCore returns `na` so scripts can use their normal unavailable-d
 ## Compatibility Notes
 
 - **Implemented**: `request.security()`, `request.security_lower_tf()`, `request.currency_rate()`
-- **Partial support**: `request.dividends()`, `request.earnings()`, `request.splits()` — return `na` when `ignore_invalid_symbol=True` or for the current crypto chart's own ticker, raise `NotImplementedError` otherwise
+- **Partial support**: `request.dividends()`, `request.earnings()`, `request.splits()` — return `na` when `ignore_invalid_symbol=True` or for the chart's own ticker on a symbol type without corporate events (crypto, forex, index, futures, CFD, bond, economic), raise `NotImplementedError` otherwise
 - **Unavailable data fallbacks**: `request.seed()` and `request.footprint()` return `na`.
   `request.financial()` returns `na` only when `ignore_invalid_symbol=True`; otherwise it, along
   with `request.economic()` and `request.quandl()`, raises `NotImplementedError`.

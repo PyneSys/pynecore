@@ -163,6 +163,30 @@ def currency_rate(from_currency: str, to_currency: str,
     return _currency_provider.get_rate(_from, _to, timestamp)
 
 
+# Symbol types TradingView carries no earnings, dividends or splits for. Measured on the
+# chart's own ticker, every bar of 30-minute charts (2026-12-20): na from all three requests on
+# crypto (BINANCE:BTCUSDT), forex (CAPITALCOM:EURUSD), index (SP:SPX, CAPITALCOM:US500,
+# OANDA:SPX500USD), futures (NSE:NIFTY1!), cfd (TVC:GOLD, CAPITALCOM:GOLD), bond (TVC:US10Y) and
+# economic (FRED:GDP, daily). A stock or fund chart has real data (NASDAQ:AAPL, AMEX:SPY), and a
+# share CFD is typed ``stock`` (CAPITALCOM:AAPL), so those types stay explicit failures.
+_NO_CORPORATE_DATA_TYPES = frozenset((
+    'crypto', 'forex', 'index', 'futures', 'cfd', 'bond', 'economic',
+))
+
+
+def _own_symbol_has_no_corporate_data(ticker) -> bool:
+    """
+    Whether a corporate-action request asks for the chart's own symbol, whose type carries none.
+
+    :param ticker: The ticker the script requested
+    :return: True when the answer is ``na`` on every bar without any data feed
+    """
+    return bool(
+        syminfo.type in _NO_CORPORATE_DATA_TYPES
+        and syminfo.tickerid and ticker == syminfo.tickerid
+    )
+
+
 # Pine signature parity: the data source is not implemented, so most parameters go unread
 # noinspection PyUnusedParameter
 def dividends(
@@ -180,9 +204,7 @@ def dividends(
     :param currency: Currency the returned values are converted to
     :return: Dividend value or na
     """
-    if ignore_invalid_symbol or (
-            syminfo.type == 'crypto' and syminfo.tickerid and ticker == syminfo.tickerid
-    ):
+    if ignore_invalid_symbol or _own_symbol_has_no_corporate_data(ticker):
         return nan
     raise _NotAvailableError(function='request.dividends')
 
@@ -203,9 +225,7 @@ def splits(
     :param ignore_invalid_symbol: If True, return na instead of raising
     :return: Split value or na
     """
-    if ignore_invalid_symbol or (
-            syminfo.type == 'crypto' and syminfo.tickerid and ticker == syminfo.tickerid
-    ):
+    if ignore_invalid_symbol or _own_symbol_has_no_corporate_data(ticker):
         return nan
     raise _NotAvailableError(function='request.splits')
 
@@ -227,9 +247,7 @@ def earnings(
     :param currency: Currency the returned values are converted to
     :return: Earnings value or na
     """
-    if ignore_invalid_symbol or (
-            syminfo.type == 'crypto' and syminfo.tickerid and ticker == syminfo.tickerid
-    ):
+    if ignore_invalid_symbol or _own_symbol_has_no_corporate_data(ticker):
         return nan
     raise _NotAvailableError(function='request.earnings')
 
