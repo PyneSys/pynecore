@@ -56,7 +56,7 @@ from .emission_settings import security_slice_disabled
 from .export_capture import module_origin
 from . import module_interface
 from .lib_registry import lib_routes, lib_star_exports, lib_types
-from .module_paths import module_spec_origin, package_member
+from .module_paths import module_found, module_spec_origin, package_member
 from .pine_edge_gate import gate_module
 from .pine_type_table import TABLE_ATTR, Analyser, Diag, module_table
 from .source_read import stable_source
@@ -342,6 +342,10 @@ class _Host:
     @staticmethod
     def module_spec_origin(dotted: str) -> str | None:
         return module_spec_origin(dotted)
+
+    @staticmethod
+    def module_found(dotted: str) -> bool:
+        return module_found(dotted)
 
     @staticmethod
     def package_member(directory: str, dotted: str) -> str | None:

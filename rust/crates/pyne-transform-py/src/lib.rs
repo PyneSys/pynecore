@@ -206,6 +206,10 @@ impl pyne_transform::Host for PyHost<'_> {
         self.ask("module_spec_origin", (dotted,))
     }
 
+    fn module_found(&self, dotted: &str) -> Result<bool, pyne_ast::Unsupported> {
+        self.ask("module_found", (dotted,))
+    }
+
     fn package_member(
         &self,
         directory: &str,

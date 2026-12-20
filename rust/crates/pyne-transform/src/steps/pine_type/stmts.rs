@@ -5,13 +5,14 @@ use pyne_ast::walk::children;
 use pyne_ast::{Kind, NodeId};
 
 use super::facts::{
-    self, enumerated, is_export_proxy, map_items, spells_persistent, spells_series, unchecked,
+    self, enumerated, is_export_proxy, map_items, no_fit_check, spells_persistent, spells_series,
 };
 use super::{Engine, Frame, R};
 use crate::pine_qualifier::{CONST, SERIES};
 use crate::pine_type_rules::{
-    FLOAT, INT, NUMERIC, OBJECT, PINE_LOOP, SCALARS, UNKNOWN, array_of, bare_wrapper, class_of,
-    element_of, elements_of, is_map, is_matrix, is_tuple, key_of, render_ty, tuple_of, value_of,
+    FLOAT, INT, NUMERIC, OBJECT, PINE_LOOP, SCALARS, UNCHECKED, UNKNOWN, array_of, bare_wrapper,
+    class_of, element_of, elements_of, is_map, is_matrix, is_tuple, key_of, render_ty, tuple_of,
+    value_of,
 };
 use crate::pine_type_table::{Unknown, qualify};
 use crate::steps::security_default::is_requested;
@@ -80,7 +81,7 @@ impl Engine<'_, '_> {
                     declared = value_ty.clone();
                 } else if let (Some(was), Some(ty)) = (&declared, &value_ty)
                     && was != UNKNOWN
-                    && !unchecked(ty)
+                    && !no_fit_check(ty)
                     && !facts::fits(was, ty)
                 {
                     let spelled = self.unparse(target)?;
@@ -118,16 +119,11 @@ impl Engine<'_, '_> {
                 let value_ty = self.expr(value)?;
                 let current = self.target_type(target)?;
                 let qual = self.target_qual(target).max(self.qual(value));
-                self.store(
-                    target,
-                    &facts::typed_binop(op, &current, &value_ty),
-                    stmt,
-                    false,
-                    None,
-                    qual,
-                    false,
-                    false,
-                )?;
+                let mut result = facts::typed_binop(op, &current, &value_ty);
+                if result == UNKNOWN && (current == UNCHECKED || value_ty == UNCHECKED) {
+                    result = UNCHECKED.to_string();
+                }
+                self.store(target, &result, stmt, false, None, qual, false, false)?;
             }
             Kind::Return { value } => {
                 let mut qual = CONST;
@@ -313,7 +309,7 @@ impl Engine<'_, '_> {
             Kind::Name { .. } => {
                 let id = self.key(target);
                 let mut ty = ty.to_string();
-                if ty == UNKNOWN && !declared {
+                if (ty == UNKNOWN || ty == UNCHECKED) && !declared {
                     // ``float x = 0.0`` then ``x := f()`` with f's type unknown here:
                     // a declared type holds through every reassignment, so the name
                     // keeps it. An unknown would spread into every array the name is
@@ -386,7 +382,7 @@ impl Engine<'_, '_> {
                         &format!("declare '{attr}' on '{name}', or assign a field it has"),
                     );
                 }
-                Some(found) if !unchecked(&ty) && !facts::fits(&found, &ty) => {
+                Some(found) if !no_fit_check(&ty) && !facts::fits(&found, &ty) => {
                     let name = &sig.name;
                     self.node_diag(
                         &pynecore_codes::TYPE_FIELD_ASSIGN_MISMATCH,
@@ -488,9 +484,11 @@ impl Engine<'_, '_> {
             );
             elements.clear();
         }
+        // A value of a missing library unpacks into as many unchecked ones
+        let rest = if ty == UNCHECKED { UNCHECKED } else { UNKNOWN };
         for (index, name) in names.into_iter().enumerate() {
             let element =
-                if elements.is_empty() { UNKNOWN.to_string() } else { elements[index].clone() };
+                if elements.is_empty() { rest.to_string() } else { elements[index].clone() };
             self.store(name, &element, source, false, None, qual, false, false)?;
         }
         Ok(())
@@ -529,8 +527,12 @@ impl Engine<'_, '_> {
                     let from_int = bounds.len() == 1 || bounds[0] == INT;
                     return if from_int { INT } else { FLOAT }.to_string();
                 }
-                return UNKNOWN.to_string();
+                let unchecked = bounds.iter().any(|bound| bound == UNCHECKED);
+                return if unchecked { UNCHECKED } else { UNKNOWN }.to_string();
             }
+        }
+        if iter_ty == UNCHECKED {
+            return UNCHECKED.to_string();
         }
         if is_matrix(iter_ty) {
             return array_of(element_of(iter_ty));

@@ -12,18 +12,18 @@ use pyne_ast::{Ast, Constant, ExprContext, Kind, NodeId, Operator, Unsupported};
 use crate::data;
 use crate::node_ids::node_id;
 use crate::pine_type_rules::{
-    BOOL, FLOAT, INT, NUMERIC, OBJECT, SCALARS, STR, TYPELESS, UNKNOWN, VOID, WIDEN_ARRAY_NA,
-    WIDEN_BOOL_NA, WIDEN_FLOAT, WIDEN_ITEMS, WIDEN_MAP_NA, WIDEN_MATRIX, WIDEN_MATRIX_NA,
-    WIDEN_NUMBER_NA, WIDEN_STRING_NA, binop_type, builtin_class_id, class_of, dotted, element_of,
-    elements_of, forward_reference, get_pins, get_widen_site, get_widens, is_array, is_map,
-    is_matrix, join, object_ty, shape_conflict,
+    BOOL, COLOR, FLOAT, INT, NUMERIC, OBJECT, SCALARS, STR, TYPELESS, UNCHECKED, UNKNOWN, VOID,
+    WIDEN_ARRAY_NA, WIDEN_BOOL_NA, WIDEN_FLOAT, WIDEN_ITEMS, WIDEN_MAP_NA, WIDEN_MATRIX,
+    WIDEN_MATRIX_NA, WIDEN_NUMBER_NA, WIDEN_STRING_NA, binop_type, builtin_class_id, class_of,
+    dotted, element_of, elements_of, forward_reference, get_pins, get_widen_site, get_widens,
+    is_array, is_map, is_matrix, join, object_ty, shape_conflict,
 };
 
-/// Values no fit check has a say about (`_UNCHECKED`).
-pub const UNCHECKED: &[&str] = &[UNKNOWN, TYPELESS, OBJECT, VOID];
+/// Values no fit check has a say about (`_NO_FIT_CHECK`).
+pub const NO_FIT_CHECK: &[&str] = &[UNKNOWN, UNCHECKED, TYPELESS, OBJECT, VOID];
 
-pub fn unchecked(ty: &str) -> bool {
-    UNCHECKED.contains(&ty)
+pub fn no_fit_check(ty: &str) -> bool {
+    NO_FIT_CHECK.contains(&ty)
 }
 
 /// A conversion verdict that never reaches a stamp (`_WIDEN_HARMLESS`).
@@ -32,8 +32,12 @@ pub const WIDEN_HARMLESS: &str = "=";
 /// The type of an `hline` object (`_HLINE`).
 pub const HLINE: &str = "o:lib#HLine";
 
-/// The receivers a method call never asks for a Python attribute (`_SCALAR_RECEIVERS`).
-pub const SCALAR_RECEIVERS: &[&str] = &[INT, FLOAT, BOOL, STR];
+/// The receivers a method call never asks for a Python attribute: the Pine scalars and
+/// an na of no type (`_SCALAR_RECEIVERS`).
+pub const SCALAR_RECEIVERS: &[&str] = &[INT, FLOAT, BOOL, STR, TYPELESS];
+
+/// The public attributes of `types.color.Color`, the object a color is (`_COLOR_ATTRS`).
+const COLOR_ATTRS: &[&str] = &["a", "b", "g", "r", "rgb", "t", "value"];
 
 /// `dir(list)` of the interpreter the reference runs on (`_LIST_ATTRS`).
 const LIST_ATTRS: &[&str] = &[
@@ -540,6 +544,9 @@ pub fn reaches_library_methods(receiver: &str, name: &str) -> bool {
     }
     if is_map(receiver) {
         return !DICT_ATTRS.contains(&name);
+    }
+    if receiver == COLOR {
+        return !COLOR_ATTRS.contains(&name);
     }
     is_matrix(receiver)
 }
@@ -1155,4 +1162,85 @@ fn take(
         }
     }
     Ok(())
+}
+
+/// Where a dotted module name is written in the source (`_dotted_span`): `(line,
+/// column, end line, end column)`, columns in UTF-8 bytes like the parser's, or
+/// `None` when the source does not spell the name there.
+///
+/// The name is read the way the tokenizer reads it: names joined by dots, with blanks
+/// and backslash continuations allowed around each dot. `keyword` is the keyword the
+/// name follows (`b"from"`), empty when the name itself starts at the position.
+pub fn dotted_span(
+    source: &str,
+    line: i64,
+    col: i64,
+    dotted: &str,
+    keyword: &[u8],
+) -> Option<(i64, i64, i64, i64)> {
+    let data = source.as_bytes();
+    let mut starts = vec![0usize];
+    let mut index = 0;
+    while index < data.len() {
+        let byte = data[index];
+        index += 1;
+        if byte == b'\r' && data.get(index) == Some(&b'\n') {
+            index += 1;
+        }
+        if byte == b'\n' || byte == b'\r' {
+            starts.push(index);
+        }
+    }
+    let line_index = usize::try_from(line).ok().filter(|&line| 0 < line && line <= starts.len())?;
+    let mut at = starts[line_index - 1] + usize::try_from(col).ok()?;
+    if !keyword.is_empty() {
+        if data.get(at..at + keyword.len()) != Some(keyword) {
+            return None;
+        }
+        at = skip_blank(data, at + keyword.len());
+    }
+    let begin = at;
+    let mut parts: Vec<&[u8]> = Vec::new();
+    let stop = loop {
+        let mut stop = at;
+        while stop < data.len()
+            && (data[stop] >= 0x80 || data[stop] == b'_' || data[stop].is_ascii_alphanumeric())
+        {
+            stop += 1;
+        }
+        if stop == at {
+            return None;
+        }
+        parts.push(&data[at..stop]);
+        let after = skip_blank(data, stop);
+        if data.get(after) != Some(&b'.') {
+            break stop;
+        }
+        at = skip_blank(data, after + 1);
+    };
+    if parts.join(&b'.') != dotted.as_bytes() {
+        return None;
+    }
+    let first = starts.partition_point(|&start| start <= begin);
+    let last = starts.partition_point(|&start| start <= stop);
+    Some((
+        first as i64,
+        (begin - starts[first - 1]) as i64,
+        last as i64,
+        (stop - starts[last - 1]) as i64,
+    ))
+}
+
+/// The first position at or after `at` that is no blank between two tokens
+/// (`_skip_blank`).
+fn skip_blank(data: &[u8], mut at: usize) -> usize {
+    while at < data.len() {
+        match data[at] {
+            b' ' | b'\t' | b'\x0c' => at += 1,
+            b'\\' if data.get(at + 1..at + 3) == Some(b"\r\n") => at += 3,
+            b'\\' if matches!(data.get(at + 1), Some(b'\n' | b'\r')) => at += 2,
+            _ => break,
+        }
+    }
+    at
 }

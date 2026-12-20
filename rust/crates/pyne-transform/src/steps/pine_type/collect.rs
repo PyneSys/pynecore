@@ -14,9 +14,10 @@ use super::facts::{self, arg_parts, args_of, every_param, is_method, is_overload
 use super::{Engine, Import, R, Shadowed};
 use crate::data;
 use crate::pine_type_rules::{
-    Enums, UNKNOWN, builtin_class_id, class_id, class_of, impl_sig, object_ty, overload_result,
+    Enums, UNCHECKED, UNKNOWN, builtin_class_id, class_id, class_of, impl_sig, object_ty,
+    overload_result,
 };
-use crate::pine_type_table::{ClassSig, ExportSig, FuncSig, qualify};
+use crate::pine_type_table::{ClassSig, Diag, ExportSig, FuncSig, Unknown, qualify};
 
 /// The classes the lib publishes, with the fields they declare (`lib_classes`).
 pub(super) fn lib_classes() -> &'static IndexMap<String, ClassSig> {
@@ -64,23 +65,32 @@ impl Engine<'_, '_> {
                         let Kind::Alias { name, asname } = self.kind(alias).clone() else {
                             continue;
                         };
-                        match asname {
+                        let head = name.split('.').next().unwrap_or("").to_string();
+                        match &asname {
                             Some(asname) => self.add_import(
-                                &asname,
-                                Import { module: name, attrs: vec![] },
+                                asname,
+                                Import { module: name.clone(), attrs: vec![] },
                                 alias,
                             )?,
                             None => {
-                                let head = name.split('.').next().unwrap_or("").to_string();
                                 let binding = Import { module: head.clone(), attrs: vec![] };
                                 self.add_import(&head, binding, alias)?;
                             }
                         }
+                        let bound = asname.unwrap_or(head);
+                        self.check_found(&name, &bound, alias, false, alias, &[])?;
                     }
                 }
                 Kind::ImportFrom { module: Some(module), names, level, .. }
                     if !module.is_empty() && level.unwrap_or(0) == 0 =>
                 {
+                    let members: Vec<String> = names
+                        .iter()
+                        .filter_map(|&alias| match self.kind(alias) {
+                            Kind::Alias { name, .. } => Some(name.clone()),
+                            _ => None,
+                        })
+                        .collect();
                     for alias in names {
                         let Kind::Alias { name, asname } = self.kind(alias).clone() else {
                             continue;
@@ -89,8 +99,9 @@ impl Engine<'_, '_> {
                         let binding = Import { module: module.clone(), attrs: vec![name.clone()] };
                         self.add_import(&bound, binding, alias)?;
                         if module == "pynecore.types" || module.starts_with("pynecore.types.") {
-                            self.type_imports.insert(name.clone(), bound);
+                            self.type_imports.insert(name.clone(), bound.clone());
                         }
+                        self.check_found(&module, &bound, stmt, true, alias, &members)?;
                     }
                 }
                 _ => {}
@@ -99,6 +110,75 @@ impl Engine<'_, '_> {
         for stmt in statements {
             self.add_shadowed(stmt);
         }
+        Ok(())
+    }
+
+    /// Mark a name an import binds unchecked when its module cannot be found
+    /// (`_check_found`), reporting the module once, at the first import that names it.
+    ///
+    /// `spelled` is where the module name is written: the `import` alias, or the
+    /// `from` statement (`after_from`) whose module name follows the keyword.
+    fn check_found(
+        &mut self,
+        dotted: &str,
+        bound: &str,
+        spelled: NodeId,
+        after_from: bool,
+        alias: NodeId,
+        members: &[String],
+    ) -> R<()> {
+        if self.publishes_nothing(dotted)? {
+            return Ok(());
+        }
+        let found = match self.module_found.get(dotted) {
+            Some(&found) => found,
+            None => {
+                let found = self.host.module_found(dotted)?;
+                self.module_found.insert(dotted.to_string(), found);
+                found
+            }
+        };
+        if found {
+            return Ok(());
+        }
+        for member in members {
+            if member != "*" && self.module_source(&format!("{dotted}.{member}"))?.is_some() {
+                return Ok(());
+            }
+        }
+        let star = matches!(self.kind(alias), Kind::Alias { name, .. } if name == "*");
+        if !star && !self.lib_aliases.contains(bound) {
+            self.unchecked.insert(bound.to_string(), dotted.to_string());
+        }
+        let code = &pynecore_codes::TYPE_IMPORT_NOT_FOUND;
+        if self
+            .diags
+            .iter()
+            .any(|diag| diag.code == code.code && diag.args.len() == 1 && diag.args[0] == dotted)
+        {
+            return Ok(());
+        }
+        let (line, col) = pos(self.ast, spelled);
+        let keyword: &[u8] = if after_from { b"from" } else { b"" };
+        let (line, col, end_line, end_col) =
+            facts::dotted_span(&self.source, line, col, dotted, keyword)
+                .unwrap_or((line, col, 0, 0));
+        self.diags.push(Diag {
+            message: code.render(&[dotted]),
+            line,
+            col,
+            origin: Some(Unknown {
+                reason: "missing-library".into(),
+                line,
+                col,
+                detail: dotted.to_string(),
+            }),
+            fix: "put the library where the import looks for it, or correct the module path".into(),
+            end_line,
+            end_col,
+            code: code.code.to_string(),
+            args: vec![dotted.to_string()],
+        });
         Ok(())
     }
 
@@ -145,6 +225,11 @@ impl Engine<'_, '_> {
                 id.clone(),
                 Shadowed { source: source.clone(), namespace: namespace.clone() },
             );
+            if let Some(dotted) = self.unchecked.get(&library).cloned() {
+                // Which members the library takes over is not known, so none of
+                // them is the builtin's for sure
+                self.unchecked.insert(id.clone(), dotted);
+            }
             let at = pos(self.ast, target);
             self.import_positions.entry(id).or_default().insert(at);
         }
@@ -162,6 +247,7 @@ impl Engine<'_, '_> {
         let names: IndexMap<String, String> =
             own.keys().map(|name| (name.clone(), class_id(&module_key, name))).collect();
         let mut imported: IndexMap<String, ClassSig> = IndexMap::new();
+        let mut unchecked: IndexMap<String, String> = IndexMap::new();
         for (spelled, &node) in annotations {
             let parts: Vec<&str> = spelled.split('.').collect();
             if names.contains_key(spelled) || imported.contains_key(spelled) {
@@ -171,6 +257,12 @@ impl Engine<'_, '_> {
                 continue;
             }
             let Some(binding) = self.imports.get(parts[0]).cloned() else { continue };
+            if self.unchecked.contains_key(parts[0]) {
+                // A class of a library that cannot be found: what the annotation
+                // declares is UNCHECKED (`object_ty`)
+                unchecked.insert(spelled.clone(), UNCHECKED.to_string());
+                continue;
+            }
             let (hops, wanted) = if parts.len() == 1 {
                 let Some((last, init)) = binding.attrs.split_last() else { continue };
                 (init.to_vec(), last.clone())
@@ -186,13 +278,26 @@ impl Engine<'_, '_> {
         }
         let mut classes: IndexMap<String, String> =
             imported.iter().map(|(name, sig)| (name.clone(), sig.id.clone())).collect();
+        let has_unchecked = !unchecked.is_empty();
+        classes.extend(unchecked);
         for (name, cid) in &names {
             classes.insert(name.clone(), cid.clone());
         }
         self.classes_lookup = classes.iter().map(|(a, b)| (a.clone(), b.clone())).collect();
+        // The table's classes, which the later passes and a dependent read
+        // annotations with: no other pass knows UNCHECKED
+        self.checked_classes = has_unchecked.then(|| {
+            self.classes_lookup
+                .iter()
+                .filter(|(_, cid)| *cid != UNCHECKED)
+                .map(|(a, b)| (a.clone(), b.clone()))
+                .collect()
+        });
         self.class_spellings = HashMap::new();
         for (spelled, cid) in &classes {
-            self.class_spellings.insert(cid.clone(), spelled.clone());
+            if cid != UNCHECKED {
+                self.class_spellings.insert(cid.clone(), spelled.clone());
+            }
         }
         self.classes = classes;
         let enum_bases = self.imported_as(tree, "enum", "StrEnum");
@@ -496,13 +601,19 @@ impl Engine<'_, '_> {
             node,
             &ret,
             &|value| self.ty_of(value),
-            &self.classes_lookup,
+            self.checked_lookup(),
             &self.enums,
         )?;
         let positional = args_of(self.ast, node).map(|args| args.positional()).unwrap_or_default();
         let mut annotated = true;
         for arg in positional {
-            if self.annotation_type(arg_parts(self.ast, arg).1)? == UNKNOWN {
+            let declared = crate::pine_type_rules::annotation_type(
+                self.ast,
+                arg_parts(self.ast, arg).1,
+                self.checked_lookup(),
+                &self.enums,
+            )?;
+            if declared == UNKNOWN {
                 annotated = false;
                 break;
             }

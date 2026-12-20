@@ -21,10 +21,12 @@ from pynecore.transformers import module_interface
 from pynecore.transformers.module_interface import (
     build_interface, interface_from_payload, interface_payload, registered,
 )
+from pynecore.transformers.pine_type_infer import _COLOR_ATTRS
 from pynecore.transformers.pine_type_rules import (
     BOOL, FLOAT, INT, STR, UNKNOWN, VOID, array_of, class_id, get_pin, get_ty, object_ty,
 )
 from pynecore.transformers.pine_type_table import PineTypeTable
+from pynecore.types.color import Color
 
 
 @pytest.fixture(autouse=True)
@@ -919,6 +921,129 @@ r = method_call('ceil', 1.5, 2)
     _, table = _analysed(app)
 
     assert table.bindings['']['r'].ty == UNKNOWN
+
+
+#: A library exporting methods on a color: ``luma``, a name a ``Color`` object has no
+#: attribute of, and ``r``, a name it answers itself
+COLOR_METHOD_LIB = '''"""
+@pyne
+"""
+from pynecore.core.pine_export import Exported, export
+from pynecore.core.pine_method import method
+from pynecore.lib import color, script
+from pynecore.types.color import Color
+
+__all__ = ['luma', 'r']
+luma = Exported()
+r = Exported()
+
+
+@script.library(title='colors')
+def main():
+    @export
+    @method
+    def luma(this: Color) -> float:
+        return (0.299 * color.r(this) + 0.587 * color.g(this) + 0.114 * color.b(this)) / 255
+
+    @export
+    @method
+    def r(this: Color) -> float:
+        return color.r(this) / 255
+'''
+
+
+def _color_method_app(tmp_path: Path, package: Path, method: str) -> PineTypeTable:
+    """Analyse a script calling one method by name on a color, next to ``COLOR_METHOD_LIB``."""
+    _write(package, 'colorlib', COLOR_METHOD_LIB)
+    app = _write(tmp_path, 'shp_color_app', f'''"""
+@pyne
+"""
+from pynecore.core.pine_method import method_call
+from pynecore.lib import color
+import lib.shp_named.colorlib as cl
+
+c = color.rgb(10, 20, 30)
+v = method_call('{method}', c)
+''')
+    return _analysed(app)[1]
+
+
+def __test_a_named_method_on_a_color_reaches_the_library__(tmp_path, _lib_package):
+    """A ``Color`` has no attribute ``luma``, so the runtime runs the library's export"""
+    table = _color_method_app(tmp_path, _lib_package, 'luma')
+
+    assert not table.diags
+    assert table.bindings['']['v'].ty == FLOAT
+
+
+def __test_a_named_method_no_library_exports_is_reported_on_a_color__(tmp_path, _lib_package):
+    """A name neither the color nor a library answers is no method of the color"""
+    table = _color_method_app(tmp_path, _lib_package, 'nosuch')
+
+    assert [diag.code for diag in table.diags] == ['E0053']
+
+
+def __test_a_color_s_own_attribute_answers_before_the_library__(tmp_path, _lib_package):
+    """The runtime finds the ``Color``'s own ``r`` first, so the library's ``r`` never runs"""
+    table = _color_method_app(tmp_path, _lib_package, 'r')
+
+    assert [diag.code for diag in table.diags] == ['E0053']
+
+
+def __test_the_names_kept_from_the_libraries_are_a_color_s_public_attributes__():
+    """The type pass keeps from the libraries exactly the names a ``Color`` answers itself"""
+    assert _COLOR_ATTRS == {name for name in dir(Color) if not name.startswith('_')}
+
+
+#: A library exporting a method on its own class, which an na of no type reaches too
+NA_METHOD_LIB = '''"""
+@pyne
+"""
+from pynecore.core.pine_export import Exported, export
+from pynecore.core.pine_method import method
+from pynecore.core.pine_udt import udt
+from pynecore.lib import na, script
+
+__all__ = ['Slot', 'weigh']
+weigh = Exported()
+
+
+@udt
+class Slot:
+    v: float = 0.0
+
+
+@script.library(title='slots')
+def main():
+    @export
+    @method
+    def weigh(this: Slot, k: float) -> float:
+        return k * 3.0 if na(this) else this.v * k
+'''
+
+
+@pytest.mark.parametrize("method,codes,ty", [
+    pytest.param('weigh', [], FLOAT, id='exported'),
+    pytest.param('nosuch', ['E0053'], UNKNOWN, id='exported_nowhere'),
+])
+def __test_a_named_method_on_a_typeless_na_reaches_the_library__(
+        tmp_path, _lib_package, method, codes, ty):
+    """An na of no type has no class to answer, so a library's export runs with it"""
+    _write(_lib_package, 'slotlib', NA_METHOD_LIB)
+    app = _write(tmp_path, 'shp_na_app', f'''"""
+@pyne
+"""
+from pynecore.core.pine_method import method_call
+from pynecore.lib import na
+import lib.shp_named.slotlib as sl
+
+v = method_call('{method}', na, 2.0)
+''')
+
+    _, table = _analysed(app)
+
+    assert [diag.code for diag in table.diags] == codes
+    assert table.bindings['']['v'].ty == ty
 
 
 #: A second library exporting ``ceil``, answering a string where ``strlib``'s

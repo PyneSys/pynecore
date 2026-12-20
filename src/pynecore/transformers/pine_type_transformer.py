@@ -38,7 +38,7 @@ class PineTypeTransformer:
     """
 
     def __init__(self, pyne_mode: str | None = None, *, analyse: Analyser | None = None,
-                 pipeline_hash: str = '', qualify_windows: bool = False):
+                 pipeline_hash: str = '', qualify_windows: bool = False, source: str = ''):
         #: ``'lib'``, ``'edge'`` or None -- the strict gate keys off this
         self.pyne_mode = pyne_mode
         #: Answers an imported module's interface from its source path, compiling
@@ -52,6 +52,9 @@ class PineTypeTransformer:
         #: Whether the window calls get their machine decided -- for a script,
         #: never for PyneCore's own lib modules
         self.qualify_windows = qualify_windows
+        #: The module's source text, which the range of an import's diagnostic is
+        #: read from
+        self.source = source
 
     def visit(self, tree: ast.Module) -> ast.Module:
         """
@@ -63,7 +66,7 @@ class PineTypeTransformer:
         module_path = getattr(tree, '_module_file_path', '')
         table = infer_module(tree, module_path, analyse=self.analyse,
                              pipeline_hash=self.pipeline_hash,
-                             qualify_windows=self.qualify_windows)
+                             qualify_windows=self.qualify_windows, source=self.source)
         setattr(tree, TABLE_ATTR, table)
         return tree
 

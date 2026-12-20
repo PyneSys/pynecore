@@ -27,7 +27,7 @@ from .lib_registry import lib_registry
 _E = TypeVar('_E', bound=ast.expr)
 
 __all__ = [
-    'INT', 'FLOAT', 'BOOL', 'STR', 'COLOR', 'OBJECT', 'PINE_LOOP', 'VOID', 'UNKNOWN',
+    'INT', 'FLOAT', 'BOOL', 'STR', 'COLOR', 'OBJECT', 'PINE_LOOP', 'VOID', 'UNKNOWN', 'UNCHECKED',
     'NUMERIC', 'KNOWN', 'SCALARS',
     'LIB_MODULE', 'CLASS_SEP', 'class_id', 'builtin_class_id', 'object_ty',
     'array_of', 'matrix_of', 'map_of', 'tuple_of', 'head', 'is_shaped', 'is_array',
@@ -472,6 +472,15 @@ UNKNOWN: Final = '?'
 #: ``__dyn_default__`` sentinel is skipped before the check runs at all).
 TYPELESS: Final = '*'
 
+#: A value that comes from a library the analysis cannot find. Nothing is known
+#: about it, like UNKNOWN, but that is not a fault of the code that uses it: the
+#: missing library is reported once, at its import, and every expression the
+#: value reaches stays unchecked rather than reporting it again. It absorbs
+#: whatever it meets (``join``), so it travels as far as the value does. The
+#: inference hands it to no other pass: it reads as UNKNOWN once the module's
+#: walk is done.
+UNCHECKED: Final = '!'
+
 #: The types the arithmetic algebra is defined over.
 NUMERIC: Final = frozenset({INT, FLOAT})
 #: Everything the gate accepts -- UNKNOWN is the only failure, and a typeless
@@ -553,10 +562,11 @@ def object_ty(cid: str) -> str:
     """
     The type of an instance of one class.
 
-    :param cid: The class id
-    :return: The shaped type
+    :param cid: The class id, or UNCHECKED for a class of a library that
+                cannot be found
+    :return: The shaped type, UNCHECKED for such a class
     """
-    return _OBJ + cid
+    return UNCHECKED if cid == UNCHECKED else _OBJ + cid
 
 
 #: The counter object a compiled ``for`` loop iterates: ``core/pine_range``'s
@@ -574,8 +584,11 @@ def array_of(element: str) -> str:
     honestly are -- containers nothing is known about.
 
     :param element: The element type
-    :return: The shaped type, or OBJECT when the element is not known
+    :return: The shaped type, OBJECT when the element is not known, UNCHECKED
+             when it is unchecked
     """
+    if element == UNCHECKED:
+        return UNCHECKED
     return OBJECT if element in (UNKNOWN, VOID) else _ARRAY + element
 
 
@@ -584,8 +597,11 @@ def matrix_of(element: str) -> str:
     The type of a matrix over one element type.
 
     :param element: The element type
-    :return: The shaped type, or OBJECT when the element is not known
+    :return: The shaped type, OBJECT when the element is not known, UNCHECKED
+             when it is unchecked
     """
+    if element == UNCHECKED:
+        return UNCHECKED
     return OBJECT if element in (UNKNOWN, VOID) else _MATRIX + element
 
 
@@ -600,9 +616,12 @@ def map_of(key: str, value: str, enums: frozenset[str] = NO_ENUMS) -> str:
     :param key: The key type
     :param value: The value type
     :param enums: The class ids of the enums visible where the type is spelled
-    :return: The shaped type, or OBJECT when either half is not known or the key
-             is neither a scalar nor an object of one of ``enums``
+    :return: The shaped type, OBJECT when either half is not known or the key
+             is neither a scalar nor an object of one of ``enums``, UNCHECKED
+             when either half is unchecked
     """
+    if UNCHECKED in (key, value):
+        return UNCHECKED
     if value in (UNKNOWN, VOID):
         return OBJECT
     if key in SCALARS:
@@ -751,11 +770,12 @@ def element_of(ty: str) -> str:
     The element type of an array or a matrix.
 
     :param ty: Any type
-    :return: The element type, UNKNOWN when the type is neither
+    :return: The element type, UNKNOWN when the type is neither, UNCHECKED for
+             an UNCHECKED one
     """
     if ty.startswith(_ARRAY) or ty.startswith(_MATRIX):
         return ty[2:]
-    return UNKNOWN
+    return UNCHECKED if ty == UNCHECKED else UNKNOWN
 
 
 def _item_key(ty: str) -> tuple[str, int] | None:
@@ -787,10 +807,10 @@ def key_of(ty: str) -> str:
 
     :param ty: Any type
     :return: The key type -- a scalar character or an enum's object type --,
-             UNKNOWN when the type is not a map
+             UNKNOWN when the type is not a map, UNCHECKED for an UNCHECKED one
     """
     if not ty.startswith(_MAP):
-        return UNKNOWN
+        return UNCHECKED if ty == UNCHECKED else UNKNOWN
     item = _item_key(ty)
     return ty[len(_MAP)] if item is None else item[0]
 
@@ -800,10 +820,11 @@ def value_of(ty: str) -> str:
     The value type of a map.
 
     :param ty: Any type
-    :return: The value type, UNKNOWN when the type is not a map
+    :return: The value type, UNKNOWN when the type is not a map, UNCHECKED for an
+             UNCHECKED one
     """
     if not ty.startswith(_MAP):
-        return UNKNOWN
+        return UNCHECKED if ty == UNCHECKED else UNKNOWN
     item = _item_key(ty)
     return ty[len(_MAP) + 2:] if item is None else ty[item[1]:]
 
@@ -903,7 +924,8 @@ def shape_mismatch(left: str, right: str) -> bool:
     :param right: The other type
     :return: True when the two are types that cannot both be right here
     """
-    if left == right or left in (UNKNOWN, TYPELESS) or right in (UNKNOWN, TYPELESS):
+    if left == right or left in (UNKNOWN, TYPELESS, UNCHECKED) \
+            or right in (UNKNOWN, TYPELESS, UNCHECKED):
         return False
     if is_tuple(left) or is_tuple(right):
         return True
@@ -945,7 +967,7 @@ def shape_conflict(left: str, right: str) -> tuple[str, str] | None:
 #: character.
 _RENDERED: Final[dict[str, str]] = {
     INT: 'int', FLOAT: 'float', BOOL: 'bool', STR: 'string', COLOR: 'color',
-    OBJECT: 'object', VOID: 'void', UNKNOWN: 'unknown', TYPELESS: 'na',
+    OBJECT: 'object', VOID: 'void', UNKNOWN: 'unknown', TYPELESS: 'na', UNCHECKED: 'unknown',
 }
 
 
@@ -1036,8 +1058,9 @@ def join(left: str, right: str) -> str:
 
     A TYPELESS operand carries no type of its own and cannot disagree with
     anything, so it takes the other side's -- a typed ``na`` already IS the
-    shape it names and needs no rule. A TUPLE joins element by element, which
-    is the same rule one level down.
+    shape it names and needs no rule. An UNCHECKED one takes over whatever it
+    meets: the value may be anything the missing library makes it. A TUPLE
+    joins element by element, which is the same rule one level down.
 
     :param left: One type
     :param right: The other type
@@ -1045,6 +1068,8 @@ def join(left: str, right: str) -> str:
     """
     if left == right:
         return left
+    if UNCHECKED in (left, right):
+        return UNCHECKED
     if left == TYPELESS:
         return right
     if right == TYPELESS:
@@ -1758,12 +1783,15 @@ def overload_result(returns: list[str]) -> str:
     implementation neither TradingView nor the value-driven dispatch would.
 
     :param returns: Each implementation's return type, in declaration order
-    :return: The agreed type, or UNKNOWN
+    :return: The agreed type, UNCHECKED where they disagree and one of them is
+             UNCHECKED, or UNKNOWN
     """
     if not returns:
         return UNKNOWN
     first = returns[0]
-    return first if all(ret == first for ret in returns[1:]) else UNKNOWN
+    if all(ret == first for ret in returns[1:]):
+        return first
+    return UNCHECKED if UNCHECKED in returns else UNKNOWN
 
 
 #: Type character of a literal ``None`` default. It is NOT typeless: the
@@ -1810,7 +1838,7 @@ def default_fit(declared: str, default: str | None, takes_none: bool) -> str:
         return FIT_OMISSIBLE if takes_none else FIT_REQUIRED
     if default == TYPELESS:
         return FIT_OMISSIBLE
-    if default == UNKNOWN or declared == UNKNOWN:
+    if default in (UNKNOWN, UNCHECKED) or declared in (UNKNOWN, UNCHECKED):
         return FIT_UNSURE
     # Heads, not shapes: what the runtime checks a default against is an
     # ``isinstance``, which cannot see a class or an element type
@@ -2762,7 +2790,7 @@ def is_unsettled(ty: str) -> bool:
     :param ty: An argument's static type
     :return: True when the type is not known
     """
-    if ty in (UNKNOWN, OBJECT):
+    if ty in (UNKNOWN, OBJECT, UNCHECKED):
         return True
     if is_array(ty) or is_matrix(ty):
         return is_unsettled(element_of(ty))

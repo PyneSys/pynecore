@@ -182,6 +182,13 @@ pub trait Host {
         Err(Unsupported(format!("no host to find module {dotted}")))
     }
 
+    /// Whether an import of a dotted module name finds a module of any kind, found
+    /// without running a package (`module_paths.module_found(dotted)`). A host that
+    /// knows only `.py` sources answers from [`Host::module_spec_origin`].
+    fn module_found(&self, dotted: &str) -> Result<bool, Unsupported> {
+        Ok(self.module_spec_origin(dotted)?.is_some())
+    }
+
     /// The source of a module below a package directory
     /// (`module_paths.package_member(Path(directory), dotted)`).
     fn package_member(&self, directory: &str, dotted: &str) -> Result<Option<String>, Unsupported> {

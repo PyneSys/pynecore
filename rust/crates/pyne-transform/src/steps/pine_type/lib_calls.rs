@@ -7,17 +7,17 @@ use indexmap::IndexMap;
 use pyne_ast::{Kind, NodeId, Unsupported};
 
 use super::facts::{
-    self, HLINE, WIDEN_HARMLESS, bound_arg, call_arity, fits, holds_na, keyword_parts, unchecked,
+    self, HLINE, WIDEN_HARMLESS, bound_arg, call_arity, fits, holds_na, keyword_parts, no_fit_check,
 };
 use super::{Engine, R, Undecided};
 use crate::data::{self, LibEntry};
 use crate::pine_qualifier::{SERIES, SERIES_LENGTH_KEYWORD, WINDOW_CALLS, window_length};
 use crate::pine_type_rules::{
     BOOL, CONTAINER_NA_WIDENS, CallRule, FIT_REQUIRED, FLOAT, INT, ImplSig, NUMERIC, OBJECT,
-    PIN_ANY, SCALARS, STR, TYPELESS, UNKNOWN, VOID, WIDEN_ARRAY_NA, WIDEN_BOOL, WIDEN_BOOL_NA,
-    WIDEN_FLOAT, WIDEN_MAP_NA, WIDEN_NA_TEXT, WIDEN_NUMBER_NA, WIDEN_STRING_NA, array_of, class_of,
-    default_fit, element_of, get_ty, has_twin, indexed_pin, is_array, is_map, is_matrix,
-    is_na_text_param, is_na_widen, is_not_pine_string, is_unsettled, join, key_of,
+    PIN_ANY, SCALARS, STR, TYPELESS, UNCHECKED, UNKNOWN, VOID, WIDEN_ARRAY_NA, WIDEN_BOOL,
+    WIDEN_BOOL_NA, WIDEN_FLOAT, WIDEN_MAP_NA, WIDEN_NA_TEXT, WIDEN_NUMBER_NA, WIDEN_STRING_NA,
+    array_of, class_of, default_fit, element_of, get_ty, has_twin, indexed_pin, is_array, is_map,
+    is_matrix, is_na_text_param, is_na_widen, is_not_pine_string, is_unsettled, join, key_of,
     lib_type_override, matrix_of, object_ty, overload_binding, overload_candidates,
     overload_choice, overload_result, override_param_names, pin_chars, pin_for, pin_index,
     pine_choice, pine_keyword_choice, qualifier_choice, render_ty, resolve_pin, set_na_class,
@@ -126,7 +126,7 @@ fn bound_twice<'a>(
 
 /// Whether a lib parameter may take an argument (`_lib_param_takes`).
 fn lib_param_takes(declared: &str, passed: &str) -> bool {
-    if unchecked(passed) {
+    if no_fit_check(passed) {
         return true;
     }
     if SCALARS.contains(&declared) {
@@ -555,16 +555,16 @@ impl Engine<'_, '_> {
 
         let gradient = if third == TYPELESS && positional.len() > 4 {
             let fifth = self.ty_of(positional[4]);
-            if fifth != TYPELESS && unchecked(&fifth) {
+            if fifth != TYPELESS && no_fit_check(&fifth) {
                 return None;
             }
             fifth != BOOL
-        } else if third == UNKNOWN || third == OBJECT {
+        } else if third == UNKNOWN || third == UNCHECKED || third == OBJECT {
             return None;
         } else {
             NUMERIC.contains(&third.as_str())
         };
-        if gradient && unchecked(&first) {
+        if gradient && no_fit_check(&first) {
             return None;
         }
         (index == if gradient { 6 } else { 3 }).then(|| "title".to_string())
@@ -709,7 +709,7 @@ impl Engine<'_, '_> {
                     continue;
                 }
             }
-            if unchecked(&passed) || fits(&declared, &passed) {
+            if no_fit_check(&passed) || fits(&declared, &passed) {
                 continue;
             }
             self.bad_call(
@@ -799,8 +799,13 @@ impl Engine<'_, '_> {
             chosen = None;
         }
         if let Some(nid) = self.nid(node) {
+            // An argument of a missing library leaves the call undecided without a
+            // report: the library is reported at its import
+            let unchecked = shapes.iter().any(|shape| shape == UNCHECKED)
+                || kw_shapes_or.values().any(|shape| shape == UNCHECKED);
             let verdict = match chosen {
                 Some(_) => None,
+                None if unchecked => None,
                 None => Some(match shapes.iter().position(|shape| is_unsettled(shape)) {
                     Some(position) => Undecided::Position(position as i64 + 1),
                     None => kw_shapes
@@ -1339,7 +1344,7 @@ impl Engine<'_, '_> {
             if put_kind == "map" { value_of(&base) } else { element_of(&base) }.to_string();
 
         let fits_now: bool = if putting {
-            let lenient = other != UNKNOWN && unchecked(&other);
+            let lenient = other != UNKNOWN && no_fit_check(&other);
             let mut fit = if put_kind == "matrix_array" {
                 lenient
                     || (is_array(&other)
@@ -1350,7 +1355,7 @@ impl Engine<'_, '_> {
             };
             if fit && put_kind == "map" {
                 let key = self.arg_ty(args, keywords, 1, names);
-                fit = (key != UNKNOWN && unchecked(&key))
+                fit = (key != UNKNOWN && no_fit_check(&key))
                     || (key != UNKNOWN && fits(key_of(&base), &key));
                 if fit {
                     self.record_key_widen(args, keywords, names)?;
@@ -1388,6 +1393,26 @@ impl Engine<'_, '_> {
             return Ok(Some(base));
         }
         let receiver = bound_arg(self.ast, args, keywords, 0, names);
+        if other == UNCHECKED {
+            // What a missing library's value put in is not known, and the library
+            // is reported at its import: the receiver holds an UNCHECKED value from
+            // here on, and nothing is reported. The container may hold what its type
+            // does not, as after a failed merge, so the module's pins go the same
+            // way, on the library's report
+            if self.pins_suppressed.is_none() {
+                let code = pynecore_codes::TYPE_IMPORT_NOT_FOUND.code;
+                self.pins_suppressed = self.diags.iter().find(|diag| diag.code == code).cloned();
+            }
+            if let Some(receiver) = receiver
+                && matches!(self.kind(receiver), Kind::Name { .. })
+            {
+                let key = self.key(receiver);
+                if let Some(found) = self.lookup_mut(&key) {
+                    found.ty = UNCHECKED.to_string();
+                }
+            }
+            return Ok(Some(UNCHECKED.to_string()));
+        }
         let place = operand
             .or(receiver)
             .ok_or_else(|| Unsupported("a merge with neither operand nor receiver".into()))?;

@@ -720,6 +720,16 @@ pub static OVERLOAD_NOT_DECIDED: super::Code = super::Code {
     fix: None,
 };
 
+/// E0073: Library not found
+pub static TYPE_IMPORT_NOT_FOUND: super::Code = super::Code {
+    code: "E0073",
+    severity: super::Severity::Error,
+    title: "Library not found",
+    message: "The library `{module}` was not found, so nothing imported from it can be checked.",
+    params: &["module"],
+    fix: None,
+};
+
 /// I0004: Internal error
 pub static INTERNAL_ERROR: super::Code = super::Code {
     code: "I0004",
@@ -1584,6 +1594,7 @@ pub static ALL: &[&super::Code] = &[
     &CONSTRUCTOR_FIELD_TYPE,
     &OVERLOAD_ARGUMENT_UNKNOWN,
     &OVERLOAD_NOT_DECIDED,
+    &TYPE_IMPORT_NOT_FOUND,
     &INTERNAL_ERROR,
     &RESERVED_NAME_CHAR,
     &PIPELINE_NAME,

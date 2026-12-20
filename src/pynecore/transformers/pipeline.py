@@ -157,7 +157,7 @@ def _in_place(fn: Callable[[ast.Module], object]) -> Callable[[ast.Module, Pipel
 def _pine_types(tree: ast.Module, ctx: PipelineContext) -> ast.Module:
     return PineTypeTransformer(
         ctx.pyne_mode, analyse=ctx.analyse, pipeline_hash=ctx.pipeline_hash,
-        qualify_windows=ctx.user_code,
+        qualify_windows=ctx.user_code, source=ctx.source,
     ).visit(tree)
 
 

@@ -529,6 +529,13 @@ OVERLOAD_NOT_DECIDED = Code(
     'The argument types of `{function}` do not decide one overload for this call.',
     ('function',),
 )
+TYPE_IMPORT_NOT_FOUND = Code(
+    'E0073',
+    'error',
+    'Library not found',
+    'The library `{module}` was not found, so nothing imported from it can be checked.',
+    ('module',),
+)
 INTERNAL_ERROR = Code(
     'I0004',
     'error',
@@ -1707,6 +1714,14 @@ class OverloadNotDecidedError(PyneSyntaxError):
         super().__init__(function=function, location=location)
 
 
+class TypeImportNotFoundError(PyneSyntaxError):
+    """E0073: Library not found"""
+    code = TYPE_IMPORT_NOT_FOUND
+
+    def __init__(self, *, module: object, location: SyntaxLocation | None = None) -> None:
+        super().__init__(module=module, location=location)
+
+
 class InternalError(PyneError):
     """I0004: Internal error"""
     code = INTERNAL_ERROR
@@ -2367,11 +2382,11 @@ ALL: dict[str, Code] = {c.code: c for c in (
     METHOD_CALL_SHAPE, CALL_ARGUMENT_COUNT, CALL_TOO_FEW_ARGUMENTS, CALL_POSITIONAL_COUNT,
     CALL_UNKNOWN_PARAMETER, CALL_ARGUMENT_TYPE, CALL_NO_OVERLOAD, CALL_ARGUMENT_TWICE,
     CALL_MISSING_ARGUMENT, CONSTRUCTOR_FIELD_COUNT, CONSTRUCTOR_MISSING_FIELD,
-    CONSTRUCTOR_FIELD_TYPE, OVERLOAD_ARGUMENT_UNKNOWN, OVERLOAD_NOT_DECIDED, INTERNAL_ERROR,
-    RESERVED_NAME_CHAR, PIPELINE_NAME, SCRIPT_DECORATOR_NOT_ON_MAIN, DUPLICATE_SCRIPT_DECORATOR,
-    NA_BOOL_NOT_LITERAL, SERIES_OUTSIDE_FUNCTION, PERSISTENT_OUTSIDE_FUNCTION,
-    STATEFUL_CALL_AT_MODULE_LEVEL, INPUT_NOT_MAIN_DEFAULT, LIB_IMPORT_ALIAS,
-    WILDCARD_IMPORT_WITHOUT_ALL, UNKNOWN_LIB_ATTRIBUTE, MODULE_STATE_MODIFIED,
+    CONSTRUCTOR_FIELD_TYPE, OVERLOAD_ARGUMENT_UNKNOWN, OVERLOAD_NOT_DECIDED, TYPE_IMPORT_NOT_FOUND,
+    INTERNAL_ERROR, RESERVED_NAME_CHAR, PIPELINE_NAME, SCRIPT_DECORATOR_NOT_ON_MAIN,
+    DUPLICATE_SCRIPT_DECORATOR, NA_BOOL_NOT_LITERAL, SERIES_OUTSIDE_FUNCTION,
+    PERSISTENT_OUTSIDE_FUNCTION, STATEFUL_CALL_AT_MODULE_LEVEL, INPUT_NOT_MAIN_DEFAULT,
+    LIB_IMPORT_ALIAS, WILDCARD_IMPORT_WITHOUT_ALL, UNKNOWN_LIB_ATTRIBUTE, MODULE_STATE_MODIFIED,
     PLOT_CALL_CONDITIONAL, PLOT_AS_VALUE, STATEFUL_METHOD_KIND, UNPACKED_RECEIVER,
     EXPORT_CAPTURES_GLOBAL, STRATEGY_STATE_IN_SECURITY, DRAWING_IN_SECURITY,
     TOO_MANY_FUNCTION_REQUESTS, PYTHON_SYNTAX, DIVISION_BY_ZERO, NA_TO_INTEGER,
@@ -2412,26 +2427,27 @@ EXCEPTIONS: dict[str, type[PyneError]] = {c.code.code: c for c in (
     CallTooFewArgumentsError, CallPositionalCountError, CallUnknownParameterError,
     CallArgumentTypeError, CallNoOverloadError, CallArgumentTwiceError, CallMissingArgumentError,
     ConstructorFieldCountError, ConstructorMissingFieldError, ConstructorFieldTypeError,
-    OverloadArgumentUnknownError, OverloadNotDecidedError, InternalError, ReservedNameCharError,
-    PipelineNameError, ScriptDecoratorNotOnMainError, DuplicateScriptDecoratorError,
-    NaBoolNotLiteralError, SeriesOutsideFunctionError, PersistentOutsideFunctionError,
-    StatefulCallAtModuleLevelError, InputNotMainDefaultError, LibImportAliasError,
-    WildcardImportWithoutAllError, UnknownLibAttributeError, ModuleStateModifiedError,
-    PlotCallConditionalError, PlotAsValueError, StatefulMethodKindError, UnpackedReceiverError,
-    ExportCapturesGlobalError, StrategyStateInSecurityError, DrawingInSecurityError,
-    TooManyFunctionRequestsError, PythonSyntaxError, DivisionByZeroError, NaToIntegerError,
-    InfinityToIntegerError, AssertionFailedError, ScriptRuntimeError, ArgumentNotPositiveError,
-    ArgumentNegativeError, ArgumentZeroError, PercentageOutOfRangeError, IndexOutOfRangeError,
-    EmptyCollectionError, SizeMismatchError, MatrixNotSquareError, MatrixSingularError,
-    NoConvergenceError, NaObjectError, UnboundVariableError, ResourceLimitError,
-    InvalidTimeframeError, TickTimeframeError, InvalidSessionError, InvalidDateError,
-    InvalidFormatError, InvalidRegexError, UnknownTimezoneError, SecurityDataMissingError,
-    SecurityTimeframeHigherError, SecurityVariesInLoopError, StrategyValueNotFiniteError,
-    StrategyInSecurityError, LinePriceXlocError, WrongOperandTypeError, FloatRangeError,
-    DecimalInvalidError, NotAvailableError, ScriptTimeframeError, InvalidDataError,
-    InvalidDrawingArgumentError, UnknownMethodAtRunError, ArgumentOrderError, MatrixHoldsNaError,
-    InvalidOptionError, NaObjectFieldError, NaObjectCopyError, SyminfoMemberMissingError,
-    DataFileUnreadableError, ScriptNotRunnableError, MissingFileError, ProviderUnavailableError,
-    CallArgumentsError, SeriesSubscriptError, ArgumentOutOfRangeError, ExportMisuseError,
-    SecurityNotRewrittenError, LiveSecuritySymbolError, VenueClockOffsetError,
+    OverloadArgumentUnknownError, OverloadNotDecidedError, TypeImportNotFoundError, InternalError,
+    ReservedNameCharError, PipelineNameError, ScriptDecoratorNotOnMainError,
+    DuplicateScriptDecoratorError, NaBoolNotLiteralError, SeriesOutsideFunctionError,
+    PersistentOutsideFunctionError, StatefulCallAtModuleLevelError, InputNotMainDefaultError,
+    LibImportAliasError, WildcardImportWithoutAllError, UnknownLibAttributeError,
+    ModuleStateModifiedError, PlotCallConditionalError, PlotAsValueError, StatefulMethodKindError,
+    UnpackedReceiverError, ExportCapturesGlobalError, StrategyStateInSecurityError,
+    DrawingInSecurityError, TooManyFunctionRequestsError, PythonSyntaxError, DivisionByZeroError,
+    NaToIntegerError, InfinityToIntegerError, AssertionFailedError, ScriptRuntimeError,
+    ArgumentNotPositiveError, ArgumentNegativeError, ArgumentZeroError, PercentageOutOfRangeError,
+    IndexOutOfRangeError, EmptyCollectionError, SizeMismatchError, MatrixNotSquareError,
+    MatrixSingularError, NoConvergenceError, NaObjectError, UnboundVariableError,
+    ResourceLimitError, InvalidTimeframeError, TickTimeframeError, InvalidSessionError,
+    InvalidDateError, InvalidFormatError, InvalidRegexError, UnknownTimezoneError,
+    SecurityDataMissingError, SecurityTimeframeHigherError, SecurityVariesInLoopError,
+    StrategyValueNotFiniteError, StrategyInSecurityError, LinePriceXlocError,
+    WrongOperandTypeError, FloatRangeError, DecimalInvalidError, NotAvailableError,
+    ScriptTimeframeError, InvalidDataError, InvalidDrawingArgumentError, UnknownMethodAtRunError,
+    ArgumentOrderError, MatrixHoldsNaError, InvalidOptionError, NaObjectFieldError,
+    NaObjectCopyError, SyminfoMemberMissingError, DataFileUnreadableError, ScriptNotRunnableError,
+    MissingFileError, ProviderUnavailableError, CallArgumentsError, SeriesSubscriptError,
+    ArgumentOutOfRangeError, ExportMisuseError, SecurityNotRewrittenError, LiveSecuritySymbolError,
+    VenueClockOffsetError,
 )}

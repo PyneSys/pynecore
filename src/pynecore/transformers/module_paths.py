@@ -9,7 +9,7 @@ import importlib.util
 from importlib.machinery import PathFinder
 from pathlib import Path
 
-__all__ = ['module_spec_origin', 'package_member']
+__all__ = ['module_spec_origin', 'module_found', 'package_member']
 
 
 def module_spec_origin(dotted: str) -> str | None:
@@ -36,6 +36,35 @@ def module_spec_origin(dotted: str) -> str | None:
     if spec is not None and spec.origin and spec.origin.endswith('.py'):
         return spec.origin
     return None
+
+
+def module_found(dotted: str) -> bool:
+    """
+    Whether an import of a dotted module name finds a module of any kind, found
+    without executing anything.
+
+    The search is the one ``module_spec_origin`` makes, and so is the answer it
+    reads, only the kind of module does not matter: a ``.py`` source, a package,
+    a namespace package (a directory without an ``__init__.py``) and a compiled
+    extension are all found. The name is not found when its first segment has no
+    spec, a later one has none in the search locations of the package before it,
+    or the segment before it is no package -- where the import itself raises
+    ``ModuleNotFoundError``. A finder that fails answers nothing about the module,
+    which counts as found.
+
+    :param dotted: Dotted module name
+    :return: False when the import finds no module of that name, True otherwise
+    """
+    head, *rest = dotted.split('.')
+    try:
+        spec = importlib.util.find_spec(head)
+        for segment in rest:
+            if spec is None or spec.submodule_search_locations is None:
+                return False
+            spec = PathFinder.find_spec(segment, list(spec.submodule_search_locations))
+    except Exception:  # noqa: a finder that fails proves nothing missing
+        return True
+    return spec is not None
 
 
 def package_member(directory: Path, dotted: str) -> str | None:

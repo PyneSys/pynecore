@@ -5,7 +5,7 @@ use std::rc::Rc;
 use pyne_ast::walk::children;
 use pyne_ast::{Constant, Int, Kind, NodeId, Value};
 
-use super::facts::{self, call_arity, unchecked};
+use super::facts::{self, call_arity, no_fit_check};
 use super::{Engine, R};
 use crate::data;
 use crate::pine_qualifier::{
@@ -13,9 +13,9 @@ use crate::pine_qualifier::{
 };
 use crate::pine_type_rules::{
     BOOL, CallRule, DYN_DEFAULT, INT, NUMERIC, OBJECT, PINE_LOOP, SCALARS, TY_ATTR, TYPELESS,
-    UNKNOWN, VOID, builtin_name_type, class_of, compare_type, constant_type, elements_of, is_array,
-    is_map, is_matrix, is_tuple, join, lib_type_override, object_ty, render_ty,
-    ternary_takes_first, tuple_of, unaryop_type,
+    UNCHECKED, UNKNOWN, VOID, builtin_name_type, class_of, compare_type, constant_type,
+    elements_of, is_array, is_map, is_matrix, is_tuple, join, lib_type_override, object_ty,
+    render_ty, ternary_takes_first, tuple_of, unaryop_type,
 };
 use crate::pine_type_table::ClassSig;
 
@@ -93,6 +93,17 @@ impl Engine<'_, '_> {
                 UNKNOWN.to_string()
             }
         };
+        let ty = if (ty == UNKNOWN || ty == OBJECT && matches!(self.kind(node), Kind::Call { .. }))
+            && !self.unchecked.is_empty()
+            && self.reads_unchecked_value(node)
+        {
+            // What the expression could not be typed from -- or the call could not
+            // tell the class of -- is a value of a missing library, which is
+            // reported at its import already
+            UNCHECKED.to_string()
+        } else {
+            ty
+        };
         if let Some(nid) = self.nid(node) {
             let qual = self.expr_qual(node)?;
             self.q.insert(nid, qual);
@@ -100,6 +111,27 @@ impl Engine<'_, '_> {
         }
         self.join_stamp(node, &ty);
         Ok(ty)
+    }
+
+    /// Whether this walk found an `UNCHECKED` value among an expression's operands
+    /// (`_reads_unchecked_value`): a child expression, a call's callee, argument or
+    /// keyword value included.
+    fn reads_unchecked_value(&self, node: NodeId) -> bool {
+        let operands: Vec<NodeId> = match self.kind(node) {
+            Kind::Call { func, args, keywords } => {
+                let mut operands = vec![*func];
+                operands.extend(args.iter().copied());
+                operands.extend(keywords.iter().filter_map(|&keyword| match self.kind(keyword) {
+                    Kind::Keyword { value, .. } => Some(*value),
+                    _ => None,
+                }));
+                operands
+            }
+            _ => children(self.ast, node),
+        };
+        operands.into_iter().any(|child| {
+            self.nid(child).and_then(|nid| self.ty.get(&nid)).is_some_and(|ty| ty == UNCHECKED)
+        })
     }
 
     // --- qualifiers --------------------------------------------------------
@@ -238,6 +270,11 @@ impl Engine<'_, '_> {
         if id == DYN_DEFAULT {
             return Ok(TYPELESS.to_string());
         }
+        if self.reads_unchecked(id) {
+            // Before the bindings: an alias merged over a builtin namespace is
+            // bound by an assignment, and what it holds is the missing library
+            return Ok(UNCHECKED.to_string());
+        }
         if let Some(found) = self.lookup(&self.key(node)) {
             return Ok(found.ty.clone());
         }
@@ -290,6 +327,11 @@ impl Engine<'_, '_> {
             None => self.shadowed_member(node)?,
         };
         let Some(name) = name else {
+            if base == UNCHECKED {
+                // Whatever the missing library's value holds, and whatever a
+                // module of it publishes
+                return Ok(UNCHECKED.to_string());
+            }
             if self.names_class(node)?.is_some() {
                 return Ok(OBJECT.to_string());
             }
@@ -465,8 +507,9 @@ impl Engine<'_, '_> {
             let ty = self.ty_of(bound);
             if NUMERIC.contains(&ty.as_str()) {
                 result = join(&result, &ty);
-            } else if unchecked(&ty) {
-                result = UNKNOWN.to_string();
+            } else if no_fit_check(&ty) {
+                // A bound of a missing library leaves the counter unchecked
+                result = join(&result, if ty == UNCHECKED { UNCHECKED } else { UNKNOWN });
             } else {
                 self.node_diag(
                     &pynecore_codes::CALL_BOUND_NOT_NUMBER,

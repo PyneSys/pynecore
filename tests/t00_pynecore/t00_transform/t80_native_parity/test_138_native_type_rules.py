@@ -24,7 +24,7 @@ from pynecore.transformers import pine_type_rules as rules
 from .test_137_native_transform import __test_helper_inputs, __test_helper_require_native
 
 #: The scalar characters and a few class ids, a module path full of punctuation included
-__test_helper_SCALARS = ['i', 'f', 'b', 's', 'c', 'o', 'v', '?', '*']
+__test_helper_SCALARS = ['i', 'f', 'b', 's', 'c', 'o', 'v', '?', '*', '!']
 __test_helper_CLASSES = [
     'o:lib#Line', 'o:lib#PineLoop', 'o:lib#Box', 'o:lib#HLine', 'o:/x/zigzag.py#Pivot',
     'o:/Users/Ádám/a, b:c#d.py#Pivot', 'o:x', 'o:', 'o:lib#', 'o:lib#Table',

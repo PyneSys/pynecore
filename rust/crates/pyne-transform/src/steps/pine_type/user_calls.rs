@@ -8,17 +8,18 @@ use pyne_ast::{Constant, Int, Kind, NodeId, Value};
 use pynecore_codes::Code;
 
 use super::facts::{
-    self, arg_parts, arity, call_arity, every_param, fits, keyword_parts, reaches_library_methods,
-    unchecked,
+    self, arg_parts, arity, call_arity, every_param, fits, keyword_parts, no_fit_check,
+    reaches_library_methods,
 };
 use super::{Engine, R, lib_calls};
 use crate::data;
 use crate::pine_qualifier::SERIES;
 use crate::pine_type_rules::ImplSig;
 use crate::pine_type_rules::{
-    METHOD_NAMESPACES, NUMERIC, OBJECT, PINE_LOOP, TYPELESS, UNKNOWN, array_of, builtin_call_type,
-    class_of, elements_of, impl_sig, is_map, join, namespace_of, object_ty, overload_candidates,
-    overload_result, param_defaults, pin_index, render_ty, tuple_of, value_chars,
+    METHOD_NAMESPACES, NUMERIC, OBJECT, PINE_LOOP, TYPELESS, UNCHECKED, UNKNOWN, array_of,
+    builtin_call_type, class_of, elements_of, impl_sig, is_map, join, namespace_of, object_ty,
+    overload_candidates, overload_result, param_defaults, pin_index, render_ty, tuple_of,
+    value_chars,
 };
 use crate::pine_type_table::{CallSite, ClassSig, ExportSig};
 
@@ -269,7 +270,7 @@ impl Engine<'_, '_> {
             };
             let declared = sig.fields[field_name].clone();
             let given = self.ty_of(passed);
-            if declared != UNKNOWN && !unchecked(&given) && !fits(&declared, &given) {
+            if declared != UNKNOWN && !no_fit_check(&given) && !fits(&declared, &given) {
                 self.bad_call(
                     node,
                     name,
@@ -302,7 +303,8 @@ impl Engine<'_, '_> {
         let leaf = &parts[parts.len() - 1];
         if parts.len() == 1 {
             if let Some(own) = self.classes.get(leaf) {
-                return Ok(Some(own.clone()));
+                // The class of a missing library is no class this pass knows
+                return Ok((own != UNCHECKED).then(|| own.clone()));
             }
             let Some(binding) = self.imports.get(leaf).cloned() else { return Ok(None) };
             if binding.attrs.is_empty()
@@ -337,6 +339,11 @@ impl Engine<'_, '_> {
         }
         let (selector, receiver) = (all_args[0], all_args[1]);
         let args: Vec<NodeId> = all_args[1..].to_vec();
+        if self.ty_of(selector) == UNCHECKED {
+            // A method a missing library provides: what it returns is the
+            // library's business
+            return Ok(Some(UNCHECKED.to_string()));
+        }
         if matches!(self.kind(selector), Kind::Name { .. } | Kind::Attribute { .. }) {
             return self.named_method(selector, node, args);
         }
@@ -344,6 +351,10 @@ impl Engine<'_, '_> {
             return Ok(None);
         };
         let receiver_ty = self.ty_of(receiver);
+        if receiver_ty == UNCHECKED {
+            // Whatever a value of a missing library answers the name with
+            return Ok(Some(UNCHECKED.to_string()));
+        }
         if let Some(namespace) = namespace_of(&receiver_ty) {
             let callee = format!("{namespace}.{name}");
             if data::lib_entries().contains_key(&callee) {
@@ -364,10 +375,14 @@ impl Engine<'_, '_> {
         if self.resolve_func(&name, node).is_some() {
             return Ok(None);
         }
-        if reaches_library_methods(&receiver_ty, &name)
-            && let Some(published) = self.library_method(&name, node, None)?
-        {
-            return self.published_result(&published, &name, node, &args, true).map(Some);
+        if reaches_library_methods(&receiver_ty, &name) {
+            if let Some(published) = self.library_method(&name, node, None)? {
+                return self.published_result(&published, &name, node, &args, true).map(Some);
+            }
+            if self.missing_method(&name) {
+                // A missing library the search reaches may be the one that answers
+                return Ok(Some(UNCHECKED.to_string()));
+            }
         }
         let mut returns: Vec<String> = Vec::new();
         for candidate in METHOD_NAMESPACES {
@@ -529,6 +544,9 @@ impl Engine<'_, '_> {
         if receiver_ty == UNKNOWN {
             return Ok(UNKNOWN.to_string());
         }
+        if receiver_ty == UNCHECKED {
+            return Ok(UNCHECKED.to_string());
+        }
         if receiver_ty == OBJECT {
             let receiver_spelled = self.spelled(receiver)?;
             self.node_diag(
@@ -635,6 +653,9 @@ impl Engine<'_, '_> {
         let args = args.to_vec();
         let Kind::Attribute { value, attr, .. } = self.kind(func).clone() else { return Ok(None) };
         let receiver = self.ty_of(value);
+        if receiver == UNCHECKED {
+            return Ok(Some(UNCHECKED.to_string()));
+        }
         if receiver == PINE_LOOP {
             return self.loop_step(node, func).map(Some);
         }
@@ -694,7 +715,10 @@ impl Engine<'_, '_> {
         } else if !builtin && let Some((key, frame)) = self.own_export(name, node) {
             return self.own_export_result(&key, frame, name, node, args).map(Some);
         }
-        let Some(published) = self.library_method(name, node, home)? else { return Ok(None) };
+        let Some(published) = self.library_method(name, node, home)? else {
+            // A missing library the search reaches may be the one that answers
+            return Ok(self.missing_method(name).then(|| UNCHECKED.to_string()));
+        };
         self.published_result(&published, name, node, args, true).map(Some)
     }
 
@@ -1213,7 +1237,7 @@ impl Engine<'_, '_> {
                 imp,
                 &ret,
                 &|value| self.ty_of(value),
-                &self.classes_lookup,
+                self.checked_lookup(),
                 &self.enums,
             )?;
             sig.slot = slot.and_then(|slot| i64::try_from(slot).ok()).unwrap_or(-1);
@@ -1395,7 +1419,7 @@ impl Engine<'_, '_> {
             if annotated != UNKNOWN {
                 let given_node = passed.or(default).expect("passed or defaulted");
                 let given = self.ty_of(given_node);
-                if passed.is_some() && !unchecked(&given) && !fits(&annotated, &given) {
+                if passed.is_some() && !no_fit_check(&given) && !fits(&annotated, &given) {
                     if report {
                         self.bad_call(
                             node,

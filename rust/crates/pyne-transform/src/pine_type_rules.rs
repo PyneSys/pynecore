@@ -320,6 +320,11 @@ pub const VOID: &str = "v";
 pub const UNKNOWN: &str = "?";
 /// Pine's `na`: a value that carries no type of its own
 pub const TYPELESS: &str = "*";
+/// A value of a library that cannot be found: nothing is known about it, like
+/// `UNKNOWN`, but the library is reported once, at its import, and every expression
+/// the value reaches stays unchecked. It absorbs whatever it meets (`join`), and
+/// reads as `UNKNOWN` once the module's walk is done.
+pub const UNCHECKED: &str = "!";
 
 /// The types the arithmetic algebra is defined over.
 pub const NUMERIC: &[&str] = &[INT, FLOAT];
@@ -377,26 +382,33 @@ pub fn builtin_class_id(name: &str) -> String {
     class_id(LIB_MODULE, name)
 }
 
-/// The type of an instance of one class.
+/// The type of an instance of one class; `UNCHECKED` for the class of a library
+/// that cannot be found.
 pub fn object_ty(cid: &str) -> String {
-    format!("{OBJ}{cid}")
+    if cid == UNCHECKED { UNCHECKED.to_string() } else { format!("{OBJ}{cid}") }
 }
 
 /// The counter object a compiled `for` loop iterates (`core/pine_range`'s `PineLoop`).
 pub const PINE_LOOP: &str = "o:lib#PineLoop";
 
-/// The type of an array over one element type; `OBJECT` when the element is not known.
+/// The type of an array over one element type; `OBJECT` when the element is not known,
+/// `UNCHECKED` when it is unchecked.
 pub fn array_of(element: &str) -> String {
-    if element == UNKNOWN || element == VOID {
+    if element == UNCHECKED {
+        UNCHECKED.to_string()
+    } else if element == UNKNOWN || element == VOID {
         OBJECT.to_string()
     } else {
         format!("{ARRAY}{element}")
     }
 }
 
-/// The type of a matrix over one element type; `OBJECT` when the element is not known.
+/// The type of a matrix over one element type; `OBJECT` when the element is not known,
+/// `UNCHECKED` when it is unchecked.
 pub fn matrix_of(element: &str) -> String {
-    if element == UNKNOWN || element == VOID {
+    if element == UNCHECKED {
+        UNCHECKED.to_string()
+    } else if element == UNKNOWN || element == VOID {
         OBJECT.to_string()
     } else {
         format!("{MATRIX}{element}")
@@ -405,8 +417,12 @@ pub fn matrix_of(element: &str) -> String {
 
 /// The type of a map from one key type to one value type (`map_of`): a scalar key is
 /// one character, an enum key a length-prefixed item; `OBJECT` when either half is not
-/// known or the key is neither a scalar nor an object of one of `enums`.
+/// known or the key is neither a scalar nor an object of one of `enums`; `UNCHECKED`
+/// when either half is unchecked.
 pub fn map_of(key: &str, value: &str, enums: &Enums) -> String {
+    if key == UNCHECKED || value == UNCHECKED {
+        return UNCHECKED.to_string();
+    }
     if value == UNKNOWN || value == VOID {
         return OBJECT.to_string();
     }
@@ -505,9 +521,16 @@ pub fn arity(ty: &str) -> usize {
     elements_of(ty).len()
 }
 
-/// The element type of an array or a matrix, `UNKNOWN` when the type is neither.
+/// The element type of an array or a matrix, `UNKNOWN` when the type is neither,
+/// `UNCHECKED` for an `UNCHECKED` one.
 pub fn element_of(ty: &str) -> &str {
-    if ty.starts_with(ARRAY) || ty.starts_with(MATRIX) { &ty[2..] } else { UNKNOWN }
+    if ty.starts_with(ARRAY) || ty.starts_with(MATRIX) {
+        &ty[2..]
+    } else if ty == UNCHECKED {
+        UNCHECKED
+    } else {
+        UNKNOWN
+    }
 }
 
 /// The enum key of a map type and the byte index its value type starts at
@@ -536,10 +559,10 @@ fn item_key(ty: &str) -> Option<(&str, usize)> {
 }
 
 /// The key type of a map, `UNKNOWN` when the type is not a map (or has no key, where
-/// Python raises).
+/// Python raises), `UNCHECKED` for an `UNCHECKED` one.
 pub fn key_of(ty: &str) -> &str {
     if !ty.starts_with(MAP) {
-        return UNKNOWN;
+        return if ty == UNCHECKED { UNCHECKED } else { UNKNOWN };
     }
     if let Some((key, _)) = item_key(ty) {
         return key;
@@ -551,10 +574,11 @@ pub fn key_of(ty: &str) -> &str {
     }
 }
 
-/// The value type of a map, `UNKNOWN` when the type is not a map.
+/// The value type of a map, `UNKNOWN` when the type is not a map, `UNCHECKED` for an
+/// `UNCHECKED` one.
 pub fn value_of(ty: &str) -> &str {
     if !ty.starts_with(MAP) {
-        return UNKNOWN;
+        return if ty == UNCHECKED { UNCHECKED } else { UNKNOWN };
     }
     match item_key(ty) {
         Some((_, start)) => &ty[start..],
@@ -614,8 +638,8 @@ pub fn ternary_takes_first(body: &str, orelse: &str) -> bool {
 
 /// Whether two types cannot both be right where one value goes.
 pub fn shape_mismatch(left: &str, right: &str) -> bool {
-    if left == right || left == UNKNOWN || left == TYPELESS || right == UNKNOWN || right == TYPELESS
-    {
+    let unchecked = |ty: &str| ty == UNKNOWN || ty == TYPELESS || ty == UNCHECKED;
+    if left == right || unchecked(left) || unchecked(right) {
         return false;
     }
     if is_tuple(left) || is_tuple(right) {
@@ -651,6 +675,7 @@ const RENDERED: &[(&str, &str)] = &[
     (OBJECT, "object"),
     (VOID, "void"),
     (UNKNOWN, "unknown"),
+    (UNCHECKED, "unknown"),
     (TYPELESS, "na"),
 ];
 
@@ -749,10 +774,14 @@ pub fn namespace_of(ty: &str) -> Option<&'static str> {
     BUILTIN_NAMESPACES.iter().find(|&&(class, _)| class == name).map(|&(_, namespace)| namespace)
 }
 
-/// Least upper bound of two types.
+/// Least upper bound of two types. An `UNCHECKED` side takes over whatever it meets:
+/// the value may be anything the missing library makes it.
 pub fn join(left: &str, right: &str) -> String {
     if left == right || right == TYPELESS {
         return left.to_string();
+    }
+    if left == UNCHECKED || right == UNCHECKED {
+        return UNCHECKED.to_string();
     }
     if left == TYPELESS {
         return right.to_string();
@@ -1612,13 +1641,20 @@ pub fn value_chars<S: AsRef<str>>(arg_types: &[S]) -> String {
         .collect()
 }
 
-/// Type of a call to an overload group: the implementations' agreed return type.
+/// Type of a call to an overload group: the implementations' agreed return type,
+/// `UNCHECKED` where they disagree and one of them is `UNCHECKED`, else `UNKNOWN`.
 pub fn overload_result<S: AsRef<str>>(returns: &[S]) -> &str {
     let Some(first) = returns.first() else {
         return UNKNOWN;
     };
     let first = first.as_ref();
-    if returns[1..].iter().all(|ret| ret.as_ref() == first) { first } else { UNKNOWN }
+    if returns[1..].iter().all(|ret| ret.as_ref() == first) {
+        first
+    } else if returns.iter().any(|ret| ret.as_ref() == UNCHECKED) {
+        UNCHECKED
+    } else {
+        UNKNOWN
+    }
 }
 
 /// Type character of a literal `None` default.
@@ -1652,7 +1688,7 @@ pub fn default_fit(declared: &str, default: Option<&str>, takes_none: bool) -> c
     if default == TYPELESS {
         return FIT_OMISSIBLE;
     }
-    if default == UNKNOWN || declared == UNKNOWN {
+    if default == UNKNOWN || default == UNCHECKED || declared == UNKNOWN || declared == UNCHECKED {
         return FIT_UNSURE;
     }
     // Heads, not shapes: the runtime checks a default with an ``isinstance``
@@ -2217,7 +2253,7 @@ pub fn value_rival<S: AsRef<str>>(imp: &ImplSig, shapes: &[S], numbers: bool) ->
 /// Whether an argument type leaves the overload a call runs to its value
 /// (`is_unsettled`): UNKNOWN, an object whose class was lost, a container of either.
 pub fn is_unsettled(ty: &str) -> bool {
-    if ty == UNKNOWN || ty == OBJECT {
+    if ty == UNKNOWN || ty == OBJECT || ty == UNCHECKED {
         return true;
     }
     if is_array(ty) || is_matrix(ty) {

@@ -57,6 +57,13 @@ pub trait Files {
     /// package (`module_paths.module_spec_origin`).
     fn spec_origin(&self, dotted: &str) -> R<Option<String>>;
 
+    /// Whether an import of a dotted module name finds a module of any kind
+    /// (`module_paths.module_found`); a host that knows only `.py` sources answers
+    /// from [`Files::spec_origin`].
+    fn spec_found(&self, dotted: &str) -> R<bool> {
+        Ok(self.spec_origin(dotted)?.is_some())
+    }
+
     /// The `.py` source of an imported module as the enum capture finds it
     /// (`export_capture.module_origin`).
     fn module_origin(&self, name: &str, importer: &str, level: i64) -> R<Option<String>>;
@@ -570,6 +577,10 @@ impl<F: Files> Host for Resolver<F> {
         self.files.spec_origin(dotted)
     }
 
+    fn module_found(&self, dotted: &str) -> R<bool> {
+        self.files.spec_found(dotted)
+    }
+
     /// `module_paths.package_member`: `name.py` before `name/__init__.py`.
     fn package_member(&self, directory: &str, dotted: &str) -> R<Option<String>> {
         let candidates = if dotted.is_empty() {
@@ -991,6 +1002,39 @@ mod tests {
         let none = Resolver::new(Mem { data: false }, options());
         assert_eq!(none.interface(LIB).unwrap(), None);
         assert!(read_static_interface(&none, PLAIN).unwrap().is_none());
+    }
+
+    /// Files that know one module beyond `Mem`'s, by its `.py` source.
+    struct Spec;
+
+    impl Files for Spec {
+        fn python(&self) -> (u32, u32) {
+            (3, 14)
+        }
+
+        fn package(&self) -> &str {
+            "/p/pynecore"
+        }
+
+        fn spec_origin(&self, dotted: &str) -> R<Option<String>> {
+            Ok((dotted == "lib.user.tools").then(|| "/w/lib/user/tools.py".to_string()))
+        }
+
+        fn module_origin(&self, _: &str, _: &str, _: i64) -> R<Option<String>> {
+            Ok(None)
+        }
+
+        fn file(&self, _: &str) -> R<Option<File>> {
+            Ok(None)
+        }
+    }
+
+    #[test]
+    fn a_module_is_found_where_its_source_is() {
+        let resolver = Resolver::new(Spec, options());
+        assert!(resolver.module_found("lib.user.tools").unwrap());
+        assert!(!resolver.module_found("lib.user.other").unwrap());
+        assert!(!resolver.module_found("lib.user").unwrap());
     }
 
     #[test]

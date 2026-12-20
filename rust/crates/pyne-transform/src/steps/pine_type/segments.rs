@@ -7,8 +7,8 @@ use pyne_ast::walk::{children, walk};
 use pyne_ast::{Ast, Kind, NodeId};
 
 use super::facts::{
-    arg_name, args_of, def_name, scope_header, spells_persistent, spells_series, statement_lists,
-    unchecked,
+    arg_name, args_of, def_name, no_fit_check, scope_header, spells_persistent, spells_series,
+    statement_lists,
 };
 use crate::pine_type_rules::{UNKNOWN, elements_of, is_tuple, join, shape_conflict};
 
@@ -37,7 +37,7 @@ pub fn conflicting(left: &str, right: &str) -> bool {
     if shape_conflict(left, right).is_some() {
         return true;
     }
-    join(left, right) == UNKNOWN && !unchecked(left) && !unchecked(right)
+    join(left, right) == UNKNOWN && !no_fit_check(left) && !no_fit_check(right)
 }
 
 /// What the scan knows about one local name (`_SegmentedName`).

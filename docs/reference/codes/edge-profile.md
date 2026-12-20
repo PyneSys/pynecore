@@ -1205,3 +1205,25 @@ The static types of the arguments leave more than one overload of the function,
 or none the analysis can read, for this call. Which overload runs is then
 decided from the values at run time. Annotate the overloads' parameters, or pass
 arguments whose types name one overload.
+
+<a id="E0073"></a>
+
+## E0073: Library not found
+
+| Severity | PyneCore raises |
+|----------|-----------------|
+| error    | `SyntaxError`   |
+
+Message:
+
+```text
+The library `{module}` was not found, so nothing imported from it can be checked.
+```
+
+The module the import names is not where the import looks for it: one part of
+its dotted name has no source file, package or directory on the module search
+path, or the part before it is no package. Everything the import binds, and
+every value computed from those names, is left unchecked, so this is the only
+error the missing library causes. A library that is found but cannot be parsed
+or used is not this error: what it leaves unknown is reported where it is used.
+Put the library where the import looks for it, or correct the module path.

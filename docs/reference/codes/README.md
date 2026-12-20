@@ -183,3 +183,4 @@ check each name their errors by code, so the code in a message leads here.
 | [E0070](edge-profile.md#E0070) | error    | Field value of another type                 |
 | [E0071](edge-profile.md#E0071) | error    | Overload not decidable                      |
 | [E0072](edge-profile.md#E0072) | error    | Overload not decidable                      |
+| [E0073](edge-profile.md#E0073) | error    | Library not found                           |

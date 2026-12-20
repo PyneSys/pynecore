@@ -40,15 +40,15 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
 use indexmap::{IndexMap, IndexSet};
-use pyne_ast::walk::walk_statements;
+use pyne_ast::walk::{walk, walk_statements};
 use pyne_ast::{Ast, Kind, NodeId, Unsupported, Value};
 use pynecore_codes::Code;
 
 use crate::node_ids::assign_node_ids;
 use crate::pine_qualifier::{CONST, SERIES};
 use crate::pine_type_rules::{
-    Classes, Enums, FactoryFields, TY_ATTR, UNKNOWN, elements_of, is_tuple, join, render_ty,
-    set_ty, shape_conflict,
+    Classes, Enums, FactoryFields, ImplSig, TY_ATTR, UNCHECKED, UNKNOWN, elements_of, is_tuple,
+    join, render_ty, set_ty, shape_conflict, tuple_of,
 };
 use crate::pine_type_table::{
     Binding, CallSite, ClassSig, ContextKey, ContextResult, DepRecord, Diag, ExportSig, FuncSig,
@@ -57,7 +57,7 @@ use crate::pine_type_table::{
 use crate::steps::security_default::requested_functions;
 use crate::{Context, Error, Host};
 
-use facts::{BranchIndex, BranchPath, Pos, ScopeFacts, nid, unchecked};
+use facts::{BranchIndex, BranchPath, Pos, ScopeFacts, nid, no_fit_check};
 
 /// How many times a loop body is re-inferred before the types are declared stable
 /// (`_MAX_LOOP_PASSES`).
@@ -128,6 +128,9 @@ struct Engine<'a, 'h> {
     host: &'h dyn Host,
     module_path: String,
     qualify_windows: bool,
+    /// The module's source text, which the range of an import's diagnostic is read
+    /// from (`_source`)
+    source: String,
     // --- the table being built ---
     funcs: IndexMap<String, FuncSig>,
     /// Memo key -> index into `results`; `table.contexts`
@@ -215,10 +218,19 @@ struct Engine<'a, 'h> {
     loop_stack: Vec<NodeId>,
     classes: IndexMap<String, String>,
     classes_lookup: Classes,
+    /// `classes_lookup` without the classes of a missing library, `None` when it has
+    /// none: the table's classes (`table.classes`)
+    checked_classes: Option<Classes>,
     /// The class ids among `classes` that are enums (`_enums`)
     enums: Enums,
     class_spellings: HashMap<String, String>,
     type_imports: HashMap<String, String>,
+    /// Dotted module name -> whether an import of it finds a module (`_module_found`)
+    module_found: HashMap<String, bool>,
+    /// Module-level name -> the dotted module that cannot be found behind it, for
+    /// every name an import of a missing library binds and every alias merged over
+    /// one (`_unchecked`). A read of such a name is `UNCHECKED`
+    unchecked: HashMap<String, String>,
     class_sigs: HashMap<String, Rc<ClassSig>>,
     class_methods: IndexMap<String, IndexMap<String, NodeId>>,
     /// Class id -> method name -> (its key in `funcs`, the scope the class stands in),
@@ -258,6 +270,7 @@ impl<'a, 'h> Engine<'a, 'h> {
             host,
             module_path,
             qualify_windows: false,
+            source: String::new(),
             funcs: IndexMap::new(),
             contexts: IndexMap::new(),
             results: Vec::new(),
@@ -322,9 +335,12 @@ impl<'a, 'h> Engine<'a, 'h> {
             loop_stack: Vec::new(),
             classes: IndexMap::new(),
             classes_lookup: Classes::new(),
+            checked_classes: None,
             enums: Enums::new(),
             class_spellings: HashMap::new(),
             type_imports: HashMap::new(),
+            module_found: HashMap::new(),
+            unchecked: HashMap::new(),
             class_sigs,
             class_methods: IndexMap::new(),
             members: IndexMap::new(),
@@ -385,6 +401,12 @@ impl<'a, 'h> Engine<'a, 'h> {
             Some(spelled) if !spelled.is_empty() => Ok(spelled),
             _ => self.unparse(node),
         }
+    }
+
+    /// The classes the table holds, which a dependent reads a signature with: a class
+    /// of a missing library is no type it knows.
+    fn checked_lookup(&self) -> &Classes {
+        self.checked_classes.as_ref().unwrap_or(&self.classes_lookup)
     }
 
     fn annotation_type(&self, node: Option<NodeId>) -> R<String> {
@@ -688,7 +710,7 @@ impl<'a, 'h> Engine<'a, 'h> {
             }
         }
         let mut conflict = shape_conflict(left, right).map(|(a, b)| (a.to_string(), b.to_string()));
-        if conflict.is_none() && joined == UNKNOWN && !unchecked(left) && !unchecked(right) {
+        if conflict.is_none() && joined == UNKNOWN && !no_fit_check(left) && !no_fit_check(right) {
             conflict = Some((left.to_string(), right.to_string()));
         }
         let Some((first, second)) = conflict else { return Ok(joined) };
@@ -801,10 +823,11 @@ impl<'a, 'h> Engine<'a, 'h> {
                 let joined = join(existing, ty);
                 // `_restamped`: two walks whose types have no join leave a node
                 // that is typed in every instance, which one stamp cannot spell
-                if joined == UNKNOWN {
-                    if ty == UNKNOWN {
+                let lost = |ty: &str| ty == UNKNOWN || ty == UNCHECKED;
+                if lost(&joined) {
+                    if lost(ty) {
                         self.varying.remove(&node);
-                    } else if existing != UNKNOWN {
+                    } else if !lost(existing) {
                         self.varying.insert(node);
                     }
                 }
@@ -899,6 +922,62 @@ impl<'a, 'h> Engine<'a, 'h> {
         self.bindings.insert(String::new(), names);
     }
 
+    /// Turn every `UNCHECKED` the walk left behind into `UNKNOWN`
+    /// (`_demote_unchecked`), the contexts aside, which [`Engine::finish`] rebuilds.
+    ///
+    /// `UNCHECKED` exists so that a missing library is reported once instead of at
+    /// every use, which the diagnostics are done with by now. The passes that read
+    /// the stamps and the table, and the modules that read the interface built from
+    /// it, treat a value nothing is known about one way, and this is it.
+    fn demote_unchecked(&mut self, tree: NodeId, groups: &mut IndexMap<String, Vec<ImplSig>>) {
+        for node in walk(self.ast, tree) {
+            if let Some(Value::Str(ty)) = self.ast.extra(node, TY_ATTR)
+                && ty.contains(UNCHECKED)
+            {
+                let ty = demoted(ty);
+                set_ty(self.ast, node, &ty);
+            }
+        }
+        for names in self.bindings.values_mut() {
+            for binding in names.values_mut() {
+                if binding.ty == UNCHECKED && binding.unknown.is_none() {
+                    binding.unknown = Some(Unknown {
+                        reason: "missing-library".into(),
+                        line: binding.line,
+                        col: 0,
+                        detail: binding.name.clone(),
+                    });
+                }
+                binding.ty = demoted(&binding.ty);
+            }
+        }
+        for func in self.funcs.values_mut() {
+            func.params = func.params.iter().map(|ty| demoted(ty)).collect();
+            func.ret = demoted(&func.ret);
+        }
+        for call in &mut self.calls {
+            call.ty = demoted(&call.ty);
+        }
+        for sig in self.class_sigs_table.values_mut() {
+            for ty in sig.fields.values_mut() {
+                *ty = demoted(ty);
+            }
+            for export in sig.methods.values_mut().chain(sig.members.values_mut()) {
+                demote_export(export);
+            }
+        }
+        for methods in self.extensions.values_mut() {
+            for export in methods.values_mut() {
+                demote_export(export);
+            }
+        }
+        for impls in groups.values_mut() {
+            for imp in impls {
+                demote_impl(imp);
+            }
+        }
+    }
+
     /// Finish the table: the groups, the exportable names, the published methods
     /// and the import records, in the order `run` writes them.
     fn finish(mut self, tree: NodeId) -> R<PineTypeTable> {
@@ -918,11 +997,31 @@ impl<'a, 'h> Engine<'a, 'h> {
         self.publish_methods()?;
         self.record_imports(&body)?;
         self.sync_module_bindings();
-        let contexts = self
-            .contexts
-            .iter()
-            .map(|(key, &index)| (key.clone(), self.results[index].clone()))
-            .collect();
+        let contexts = if self.unchecked.is_empty() {
+            self.contexts
+                .iter()
+                .map(|(key, &index)| (key.clone(), self.results[index].clone()))
+                .collect()
+        } else {
+            self.demote_unchecked(tree, &mut groups);
+            let mut contexts: IndexMap<ContextKey, ContextResult> = IndexMap::new();
+            for (key, &index) in &self.contexts {
+                let mut result = self.results[index].clone();
+                result.params = result.params.iter().map(|ty| demoted(ty)).collect();
+                result.ret = demoted(&result.ret);
+                let key = ContextKey {
+                    params: key.params.iter().map(|ty| demoted(ty)).collect(),
+                    env: key
+                        .env
+                        .iter()
+                        .map(|(name, ty, qual)| (name.clone(), demoted(ty), *qual))
+                        .collect(),
+                    ..key.clone()
+                };
+                contexts.entry(key).or_insert(result);
+            }
+            contexts
+        };
         Ok(PineTypeTable {
             module_path: self.module_path.clone(),
             bindings: self.bindings,
@@ -932,7 +1031,7 @@ impl<'a, 'h> Engine<'a, 'h> {
             diags: self.diags,
             groups,
             deps: self.deps,
-            classes: self.classes,
+            classes: self.classes.into_iter().filter(|(_, cid)| cid != UNCHECKED).collect(),
             enums: self.enums.into_iter().collect(),
             class_sigs: self.class_sigs_table,
             extensions: self.extensions,
@@ -940,6 +1039,34 @@ impl<'a, 'h> Engine<'a, 'h> {
             exportable,
             call_pos: self.call_pos,
         })
+    }
+}
+
+/// A type with every `UNCHECKED` in it read as `UNKNOWN` (`_demoted`). Only a tuple
+/// holds one inside: every other shape over an `UNCHECKED` is `UNCHECKED` as a whole.
+fn demoted(ty: &str) -> String {
+    if ty == UNCHECKED {
+        return UNKNOWN.to_string();
+    }
+    if ty.contains(UNCHECKED) && is_tuple(ty) {
+        let elements: Vec<String> = elements_of(ty).into_iter().map(demoted).collect();
+        return tuple_of(&elements);
+    }
+    ty.to_string()
+}
+
+/// An implementation's shape with its types demoted (`_demoted_impl`).
+fn demote_impl(imp: &mut ImplSig) {
+    imp.params = imp.params.iter().map(|ty| demoted(ty)).collect();
+    imp.ret = demoted(&imp.ret);
+}
+
+/// A published signature with its types demoted (`_demoted_export`).
+fn demote_export(export: &mut ExportSig) {
+    export.params = export.params.iter().map(|ty| demoted(ty)).collect();
+    export.ret = demoted(&export.ret);
+    for imp in &mut export.impls {
+        demote_impl(imp);
     }
 }
 
@@ -961,6 +1088,7 @@ pub fn run(ast: &mut Ast, module: NodeId, ctx: &Context<'_>) -> Result<NodeId, E
     let result = (|| {
         let mut engine = Engine::new(ast, module, ctx.host, module_path);
         engine.qualify_windows = ctx.user_code;
+        engine.source = ctx.source.clone();
         engine.run(module)?;
         engine.finish(module)
     })();
