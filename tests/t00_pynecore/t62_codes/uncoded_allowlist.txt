@@ -109,6 +109,7 @@ core/script_runner.py _security_merge_group RuntimeError 1
 core/script_runner.py import_script assert 1
 core/security.py _get_confirmed_time assert 2
 core/security.py _ltf_bar_index assert 1
+core/security.py _special_session_open assert 1
 core/security.py _wait_with_liveness RuntimeError 1
 core/security.py create_chart_protocol.__sec_signal__ RuntimeError 1
 core/security.py create_chart_protocol._batch_read RuntimeError 2
@@ -138,7 +139,7 @@ lib/__init__.py _intraday_session_bounds assert 1
 lib/__init__.py _intraday_session_wall_ms assert 1
 lib/_timeframe_change.py change assert 1
 lib/strategy/__init__.py SimPosition._close_leg_trigger assert 1
-lib/strategy/__init__.py SimPosition._limit_trigger assert 1
+lib/strategy/__init__.py SimPosition._limit_level assert 1
 lib/strategy/__init__.py SimPosition._stop_trigger assert 1
 lib/strategy/__init__.py SimPosition._trigger_stop_limit assert 1
 lib/strategy/__init__.py SimPosition.process_orders_live_tick assert 1

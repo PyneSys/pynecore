@@ -5216,7 +5216,7 @@ class SimPosition(PositionBase):
     def _limit_level(self, order: Order) -> float:
         """Bid-side price a limit fills at when the path reaches its trigger."""
         limit = order.limit
-        assert limit is not None
+        assert limit is not None, "only an order with a limit reaches its limit level"
         return limit - self._trigger_shift(order, False)
 
     def _limit_trigger(self, order: Order) -> float:

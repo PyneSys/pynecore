@@ -4555,7 +4555,7 @@ def _special_session_open(open_ms: int, end_ms: int, cal: BarCalendar) -> int | 
     :param cal: The security's calendar, its corrections non-empty.
     :return: The special session's open in epoch ms, or ``None``.
     """
-    assert cal.corrections
+    assert cal.corrections, "only a calendar with corrections is searched for a special session"
     day = datetime.fromtimestamp(open_ms / 1000, tz=cal.tz).date() + timedelta(days=1)
     last = datetime.fromtimestamp((end_ms - 1) / 1000, tz=cal.tz).date()
     while day <= last:
