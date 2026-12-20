@@ -193,7 +193,7 @@ def __test_session_correction_moves_the_monthly_close__(runner):
 
 
 def __test_24_7_end_marker_235959_time_close__(runner):
-    """ 24/7 sessions spelled ``00:00-23:59:59`` (the TradingView export form) end at midnight too """
+    """ 24/7 sessions spelled ``00:00-23:59:59`` (as PyneCore's providers write them) end at midnight """
     from datetime import time as dt_time
     from pynecore.core.syminfo import SymInfoInterval, SymInfoSession
 

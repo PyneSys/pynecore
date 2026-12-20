@@ -3377,9 +3377,8 @@ def _tdc_day_end_ms(trade_date: date) -> int | None:
         tzinfo=_tdc_tz,
     ).timestamp() * 1000)
     # ``23:59:59`` is the 24/7 end-of-day marker (see security._exclusive_session_end):
-    # the day really runs to midnight. Without this the last intraday bar of a 24/7
-    # symbol closed one second early, and ``time_close == time_close("D")`` -- true on
-    # TradingView on that bar -- was never true (ORB Long-Only: day-end exits lost)
+    # the day runs to midnight, so the last intraday bar of a 24/7 symbol closes there
+    # and ``time_close == time_close("D")`` holds on it, as on TradingView
     if (end_tod.hour, end_tod.minute, end_tod.second) == (23, 59, 59):
         end_ms += 1000
     return end_ms
