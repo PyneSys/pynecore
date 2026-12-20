@@ -387,3 +387,22 @@ The function `{function}` reaches {count} `request.security` calls through the f
 Each `request.security` call a function reaches, directly or through the
 functions it calls, takes one request value of that function. Split the
 work across functions, or request a tuple of values in one call.
+
+<a id="P0022"></a>
+
+## P0022: Python syntax error
+
+| Severity | PyneCore raises |
+|----------|-----------------|
+| error    | `SyntaxError`   |
+
+Message:
+
+```text
+{error}.
+```
+
+Pyne code is Python, and Python cannot read the module at the place the
+error points at. The message says what the parser expected there: an
+unclosed bracket, a missing `:` or a line indented differently from its block
+are the usual causes.

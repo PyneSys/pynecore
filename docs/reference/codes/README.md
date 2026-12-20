@@ -105,6 +105,7 @@ check each name their errors by code, so the code in a message leads here.
 | [P0019](pyne-code-rules.md#P0019) | error    | Strategy state in a security expression        |
 | [P0020](pyne-code-rules.md#P0020) | error    | Drawing in a security expression               |
 | [P0021](pyne-code-rules.md#P0021) | error    | Too many requests in one function              |
+| [P0022](pyne-code-rules.md#P0022) | error    | Python syntax error                            |
 
 ## [Pyne Edge Profile](edge-profile.md)
 

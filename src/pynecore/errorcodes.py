@@ -694,6 +694,13 @@ TOO_MANY_FUNCTION_REQUESTS = Code(
     'calls; a function can use at most {limit} request values.',
     ('function', 'count', 'limit'),
 )
+PYTHON_SYNTAX = Code(
+    'P0022',
+    'error',
+    'Python syntax error',
+    '{error}.',
+    ('error',),
+)
 DIVISION_BY_ZERO = Code(
     'R0001',
     'error',
@@ -1882,6 +1889,14 @@ class TooManyFunctionRequestsError(PyneSyntaxError):
         super().__init__(function=function, count=count, limit=limit, location=location)
 
 
+class PythonSyntaxError(PyneSyntaxError):
+    """P0022: Python syntax error"""
+    code = PYTHON_SYNTAX
+
+    def __init__(self, *, error: object, location: SyntaxLocation | None = None) -> None:
+        super().__init__(error=error, location=location)
+
+
 class DivisionByZeroError(PyneError, ZeroDivisionError):
     """R0001: Division by zero"""
     code = DIVISION_BY_ZERO
@@ -2359,9 +2374,9 @@ ALL: dict[str, Code] = {c.code: c for c in (
     WILDCARD_IMPORT_WITHOUT_ALL, UNKNOWN_LIB_ATTRIBUTE, MODULE_STATE_MODIFIED,
     PLOT_CALL_CONDITIONAL, PLOT_AS_VALUE, STATEFUL_METHOD_KIND, UNPACKED_RECEIVER,
     EXPORT_CAPTURES_GLOBAL, STRATEGY_STATE_IN_SECURITY, DRAWING_IN_SECURITY,
-    TOO_MANY_FUNCTION_REQUESTS, DIVISION_BY_ZERO, NA_TO_INTEGER, INFINITY_TO_INTEGER,
-    ASSERTION_FAILED, RUNTIME_ERROR, ARGUMENT_NOT_POSITIVE, ARGUMENT_NEGATIVE, ARGUMENT_ZERO,
-    PERCENTAGE_OUT_OF_RANGE, INDEX_OUT_OF_RANGE, EMPTY_COLLECTION, SIZE_MISMATCH,
+    TOO_MANY_FUNCTION_REQUESTS, PYTHON_SYNTAX, DIVISION_BY_ZERO, NA_TO_INTEGER,
+    INFINITY_TO_INTEGER, ASSERTION_FAILED, RUNTIME_ERROR, ARGUMENT_NOT_POSITIVE, ARGUMENT_NEGATIVE,
+    ARGUMENT_ZERO, PERCENTAGE_OUT_OF_RANGE, INDEX_OUT_OF_RANGE, EMPTY_COLLECTION, SIZE_MISMATCH,
     MATRIX_NOT_SQUARE, MATRIX_SINGULAR, NO_CONVERGENCE, NA_OBJECT, UNBOUND_VARIABLE,
     RESOURCE_LIMIT, INVALID_TIMEFRAME, TICK_TIMEFRAME, INVALID_SESSION, INVALID_DATE,
     INVALID_FORMAT, INVALID_REGEX, UNKNOWN_TIMEZONE, SECURITY_DATA_MISSING,
@@ -2404,13 +2419,13 @@ EXCEPTIONS: dict[str, type[PyneError]] = {c.code.code: c for c in (
     WildcardImportWithoutAllError, UnknownLibAttributeError, ModuleStateModifiedError,
     PlotCallConditionalError, PlotAsValueError, StatefulMethodKindError, UnpackedReceiverError,
     ExportCapturesGlobalError, StrategyStateInSecurityError, DrawingInSecurityError,
-    TooManyFunctionRequestsError, DivisionByZeroError, NaToIntegerError, InfinityToIntegerError,
-    AssertionFailedError, ScriptRuntimeError, ArgumentNotPositiveError, ArgumentNegativeError,
-    ArgumentZeroError, PercentageOutOfRangeError, IndexOutOfRangeError, EmptyCollectionError,
-    SizeMismatchError, MatrixNotSquareError, MatrixSingularError, NoConvergenceError,
-    NaObjectError, UnboundVariableError, ResourceLimitError, InvalidTimeframeError,
-    TickTimeframeError, InvalidSessionError, InvalidDateError, InvalidFormatError,
-    InvalidRegexError, UnknownTimezoneError, SecurityDataMissingError,
+    TooManyFunctionRequestsError, PythonSyntaxError, DivisionByZeroError, NaToIntegerError,
+    InfinityToIntegerError, AssertionFailedError, ScriptRuntimeError, ArgumentNotPositiveError,
+    ArgumentNegativeError, ArgumentZeroError, PercentageOutOfRangeError, IndexOutOfRangeError,
+    EmptyCollectionError, SizeMismatchError, MatrixNotSquareError, MatrixSingularError,
+    NoConvergenceError, NaObjectError, UnboundVariableError, ResourceLimitError,
+    InvalidTimeframeError, TickTimeframeError, InvalidSessionError, InvalidDateError,
+    InvalidFormatError, InvalidRegexError, UnknownTimezoneError, SecurityDataMissingError,
     SecurityTimeframeHigherError, SecurityVariesInLoopError, StrategyValueNotFiniteError,
     StrategyInSecurityError, LinePriceXlocError, WrongOperandTypeError, FloatRangeError,
     DecimalInvalidError, NotAvailableError, ScriptTimeframeError, InvalidDataError,

@@ -940,6 +940,16 @@ pub static TOO_MANY_FUNCTION_REQUESTS: super::Code = super::Code {
     fix: None,
 };
 
+/// P0022: Python syntax error
+pub static PYTHON_SYNTAX: super::Code = super::Code {
+    code: "P0022",
+    severity: super::Severity::Error,
+    title: "Python syntax error",
+    message: "{error}.",
+    params: &["error"],
+    fix: None,
+};
+
 /// R0001: Division by zero
 pub static DIVISION_BY_ZERO: super::Code = super::Code {
     code: "R0001",
@@ -1596,6 +1606,7 @@ pub static ALL: &[&super::Code] = &[
     &STRATEGY_STATE_IN_SECURITY,
     &DRAWING_IN_SECURITY,
     &TOO_MANY_FUNCTION_REQUESTS,
+    &PYTHON_SYNTAX,
     &DIVISION_BY_ZERO,
     &NA_TO_INTEGER,
     &INFINITY_TO_INTEGER,

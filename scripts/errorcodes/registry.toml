@@ -968,6 +968,19 @@ functions it calls, takes one request value of that function. Split the
 work across functions, or request a tuple of values in one call.
 """
 
+[P0022]
+name = "python_syntax"
+severity = "error"
+title = "Python syntax error"
+message = "{error}."
+python = "SyntaxError"
+explanation = """
+Pyne code is Python, and Python cannot read the module at the place the
+error points at. The message says what the parser expected there: an
+unclosed bracket, a missing `:` or a line indented differently from its block
+are the usual causes.
+"""
+
 # The Pyne Edge profile: what a Pyne Edge script may not contain.
 
 [E0001]
