@@ -536,3 +536,34 @@ def __test_the_compiled_pine_casts_are_typed__(call: str, expected: str):
         f'value = {call}\n'
     )
     assert types['value'] == expected
+
+
+def __test_declared_type_survives_unknown_reassignment__():
+    """A declared type survives a reassignment whose type the pass cannot infer.
+
+    ``float x = 0.0`` then ``x := f()``: Pine compiled it, so the value fits the
+    declaration and the name stays ``float``. A name without a declared type
+    still becomes unknown.
+    """
+    declared = (
+        'from foo import bar\n'
+        'x: float = 0.0\n'
+        'x = bar()\n'
+    )
+    assert _types(declared)['x'] == 'f'
+    undeclared = (
+        'from foo import bar\n'
+        'x = 0.0\n'
+        'x = bar()\n'
+    )
+    assert _types(undeclared)['x'] == '?'
+    # Inside a function the reassignment opens a new segment of the name; it
+    # still continues the declared variable
+    in_function = (
+        'from foo import bar\n'
+        'def main():\n'
+        '    x: float = 0.0\n'
+        '    x = bar()\n'
+        '    y = x\n'
+    )
+    assert _types(in_function, 'main')['y'] == 'f'
