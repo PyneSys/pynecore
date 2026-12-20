@@ -50,7 +50,7 @@ impl Engine<'_, '_> {
                 }
                 let qual = self.qual(value);
                 for &target in &targets {
-                    self.store(target, &ty, value, false, None, qual, false)?;
+                    self.store(target, &ty, value, false, None, qual, false, false)?;
                     if ty == PINE_LOOP
                         && let Kind::Name { .. } = self.kind(target)
                         && let Kind::Call { func, args, .. } = self.kind(value).clone()
@@ -103,7 +103,10 @@ impl Engine<'_, '_> {
                     };
                     let series = spells_series(self.ast, Some(annotation));
                     let persistent = spells_persistent(self.ast, Some(annotation));
-                    self.store(target, &declared, source, series, unknown, qual, persistent)?;
+                    let explicit = !bare_wrapper(self.ast, annotation) && unknown.is_none();
+                    self.store(
+                        target, &declared, source, series, unknown, qual, persistent, explicit,
+                    )?;
                 } else if let Kind::Name { id, .. } = self.kind(target).clone()
                     && spells_series(self.ast, Some(annotation))
                 {
@@ -122,6 +125,7 @@ impl Engine<'_, '_> {
                     false,
                     None,
                     qual,
+                    false,
                     false,
                 )?;
             }
@@ -303,16 +307,41 @@ impl Engine<'_, '_> {
         unknown: Option<Unknown>,
         qual: u8,
         persistent: bool,
+        declared: bool,
     ) -> R<()> {
         match self.kind(target).clone() {
             Kind::Name { .. } => {
                 let id = self.key(target);
+                let mut ty = ty.to_string();
+                if ty == UNKNOWN && !declared {
+                    // ``float x = 0.0`` then ``x := f()`` with f's type unknown here:
+                    // a declared type holds through every reassignment, so the name
+                    // keeps it. An unknown would spread into every array the name is
+                    // pushed into and suppress the module's overload pins.
+                    // A reassignment inside a function opens a new segment: look the
+                    // declaration up under the segment it continues
+                    let key = self.continued_key(&id);
+                    if let Some(found) = self.declared_binding(&key)
+                        && found.declared
+                        && found.ty != UNKNOWN
+                    {
+                        ty = found.ty.clone();
+                    }
+                }
+                let ty = ty.as_str();
                 self.stamp(target, ty);
                 let unknown = match unknown {
                     None if ty == UNKNOWN => Some(self.unknown("unknown-value", source, "")),
                     other => other,
                 };
                 self.bind(&id, ty, source, unknown, series, qual, persistent)?;
+                if declared && ty != UNKNOWN {
+                    // The binding ``bind`` continued, if any
+                    let key = self.canonical(&id).into_owned();
+                    if let Some(found) = self.declared_binding_mut(&key) {
+                        found.declared = true;
+                    }
+                }
             }
             Kind::Tuple { .. } | Kind::List { .. } => {
                 self.stamp(target, if is_tuple(ty) { ty } else { OBJECT });
@@ -439,7 +468,7 @@ impl Engine<'_, '_> {
                 "unpack exactly as many names as the tuple has elements",
             );
             for name in names {
-                self.store(name, UNKNOWN, source, false, None, qual, false)?;
+                self.store(name, UNKNOWN, source, false, None, qual, false, false)?;
             }
             return Ok(());
         }
@@ -462,7 +491,7 @@ impl Engine<'_, '_> {
         for (index, name) in names.into_iter().enumerate() {
             let element =
                 if elements.is_empty() { UNKNOWN.to_string() } else { elements[index].clone() };
-            self.store(name, &element, source, false, None, qual, false)?;
+            self.store(name, &element, source, false, None, qual, false, false)?;
         }
         Ok(())
     }
@@ -528,9 +557,9 @@ impl Engine<'_, '_> {
             let element = self.element_type(indexed, &self.ty_of(indexed));
             self.stamp(target, OBJECT);
             let qual = self.qual(iter);
-            self.store(first, INT, stmt, false, None, qual, false)?;
+            self.store(first, INT, stmt, false, None, qual, false, false)?;
             let qual = self.qual(iter);
-            self.store(second, &element, stmt, false, None, qual, false)?;
+            self.store(second, &element, stmt, false, None, qual, false, false)?;
             return Ok(());
         }
         if let (Some((first, second)), Some(pairs)) = (pair, map_items(self.ast, iter)) {
@@ -538,14 +567,14 @@ impl Engine<'_, '_> {
             if is_map(&mapped) {
                 self.stamp(target, OBJECT);
                 let qual = self.qual(iter);
-                self.store(first, key_of(&mapped), stmt, false, None, qual, false)?;
+                self.store(first, key_of(&mapped), stmt, false, None, qual, false, false)?;
                 let qual = self.qual(iter);
-                self.store(second, value_of(&mapped), stmt, false, None, qual, false)?;
+                self.store(second, value_of(&mapped), stmt, false, None, qual, false, false)?;
                 return Ok(());
             }
         }
         let element = self.element_type(iter, iter_ty);
         let qual = self.qual(iter);
-        self.store(target, &element, stmt, false, None, qual, false)
+        self.store(target, &element, stmt, false, None, qual, false, false)
     }
 }

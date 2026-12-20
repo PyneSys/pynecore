@@ -477,6 +477,18 @@ impl<'a, 'h> Engine<'a, 'h> {
         None
     }
 
+    /// The binding a store of `name` writes: in the frame a `global`/`nonlocal`
+    /// declaration sends it to, else in the current frame.
+    fn declared_binding(&self, name: &str) -> Option<&Binding> {
+        let home = self.declared_home(name).unwrap_or_else(|| self.top());
+        self.frames[home].names.get(name)
+    }
+
+    fn declared_binding_mut(&mut self, name: &str) -> Option<&mut Binding> {
+        let home = self.declared_home(name).unwrap_or_else(|| self.top());
+        self.frames[home].names.get_mut(name)
+    }
+
     /// The frame and the binding a name reads (`_lookup`).
     fn lookup_at(&self, name: &str) -> Option<usize> {
         let current = &self.frames[self.top()];

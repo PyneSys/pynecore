@@ -68,6 +68,10 @@ pub struct Binding {
     /// Lowest qualifier a read of it has seen in the running walk, NOT_READ when
     /// none has read it
     pub min_read: u8,
+    /// Bound by an explicit type annotation (Pine's `float x = ...`): Pine keeps
+    /// that type through every `:=`, so a reassigned value whose type is not
+    /// known here does not erase it
+    pub declared: bool,
 }
 
 impl Binding {
@@ -84,6 +88,7 @@ impl Binding {
             persistent: false,
             decl: None,
             min_read: NOT_READ,
+            declared: false,
         }
     }
 }

@@ -52,7 +52,7 @@ impl Engine<'_, '_> {
                 let (target, value) = (*target, *value);
                 let ty = self.expr(value)?;
                 let qual = self.qual(value);
-                self.store(target, &ty, node, false, None, qual, false)?;
+                self.store(target, &ty, node, false, None, qual, false, false)?;
                 ty
             }
             Kind::Subscript { .. } => self.e_subscript(node)?,
@@ -699,7 +699,7 @@ impl Engine<'_, '_> {
             };
             let iter_ty = self.expr(iter)?;
             let element = self.element_type(iter, &iter_ty);
-            self.store(target, &element, node, false, None, SERIES, false)?;
+            self.store(target, &element, node, false, None, SERIES, false, false)?;
             for condition in ifs {
                 self.expr(condition)?;
             }

@@ -124,6 +124,7 @@ impl<'py> Classes<'py> {
             persistent: boolean(&get("persistent")?)?,
             decl: optional(&get("decl")?, int)?,
             min_read: qualifier(&get("min_read")?)?,
+            declared: boolean(&get("declared")?)?,
         })
     }
 
@@ -326,6 +327,7 @@ impl<'py> Classes<'py> {
         kwargs.set_item("persistent", binding.persistent)?;
         kwargs.set_item("decl", binding.decl)?;
         kwargs.set_item("min_read", binding.min_read)?;
+        kwargs.set_item("declared", binding.declared)?;
         self.binding.call((), Some(&kwargs))
     }
 
