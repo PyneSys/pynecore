@@ -61,14 +61,21 @@ Save the Python example below as `workdir/scripts/bands.py`.
 It enters a long position when the close crosses back above
 the lower Bollinger Band and exits when the close crosses above the moving average.
 
-<table>
-<tr><th>Pine Script® v6</th><th>Pyne (Python)</th></tr>
+<table width="100%">
+<tr><th width="1000">Pine Script® v6</th><th width="1000">Pyne (Python)</th></tr>
 <tr>
 <td valign="top">
 
 ```js
 //@version=6
-strategy("Bands", overlay=true)
+
+
+
+
+
+strategy(
+    "Bands", overlay=true
+)
 
 mid = ta.sma(close, 20)
 dev = 2 * ta.stdev(close, 20)
