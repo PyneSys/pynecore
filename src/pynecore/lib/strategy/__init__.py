@@ -5510,7 +5510,7 @@ class SimPosition(PositionBase):
         # it is carried over to the market loop instead of being re-derived there.
         gap_triggers: dict[_MarketOrderKey, Literal['stop', 'limit']] = {}
         gap_batch: list[Order] = []
-        gap_places: dict[int, tuple[float, int]] = {}
+        gap_places: dict[int, tuple[float, float, int]] = {}
         # Everything already in the dict was queued on an EARLIER bar; the scan
         # below appends this bar's gap batch behind it (see the arming point in
         # the market loop).
@@ -5531,6 +5531,17 @@ class SimPosition(PositionBase):
                 if order.detached:
                     continue
                 if order.exit_id is not None:
+                    # A leg issued against an entry order that has not filled yet
+                    # protects nothing, even while older trades share its
+                    # ``from_entry`` id (they carry legs of their own): it waits for
+                    # its own entry like the level batch's ``_leg_locked_into_batch``.
+                    # MEASURED on the wild `PercentX Trend Follower [Trendoscope]`
+                    # reference (CAPITALCOM:EURUSD 30m, 2026-09-07 21:00): a reversing
+                    # stop entry and three `ExitLong` legs gap through one level, and
+                    # only the two legs of filled entries reopen under `ExitLong`.
+                    if (order.entry_seq is None and not order.from_entry_na
+                            and order.order_id in self.entry_orders):
+                        continue
                     # Exit order gaps through — check if its bound entry still
                     # has open quantity on the ledger (the FIFO fill may have
                     # consumed its trade rows while the binding stays live)
@@ -5549,32 +5560,31 @@ class SimPosition(PositionBase):
                 gap_triggers[_market_order_key(order)] = gap_trigger
                 # The triggered leg's level is set: the gap check just read it.
                 level = (order.stop if gap_trigger == 'stop' else order.limit) or 0.0
-                # Limits the gap triggered fill nearest the open first: a sell limit
-                # at the higher level before one at a lower level, a buy limit at
-                # the lower level first. MEASURED on TradingView (CAPITALCOM:EURUSD
-                # 30m, two pyramid entries with one limit exit each, 1 or 2 ticks
-                # apart, the levels beyond the placement close, behind it or one of
-                # each): 4535/4535 bar-open fills, longs and shorts.
-                place = -level if gap_trigger == 'limit' and order.size < 0.0 else level
                 gap_places[id(order)] = (
-                    place, self.orderbook.orders_at_price.get(level, []).index(order))
+                    abs(self._market_fill_price - level), level,
+                    self.orderbook.orders_at_price.get(level, []).index(order))
                 gap_batch.append(order)
 
-        # The batch fills entries first, exits after -- MEASURED on TradingView
-        # (BINANCE:BTCUSDT 30m, 12/12 events): a stop entry that reverses the
-        # position closes the old one whatever the two levels are, above the exit
-        # stop or below it, and whichever of the two the script placed first.
-        # Inside each group the book walk orders the batch, each order at the
-        # level the gap TRIGGERED (sell limits from the highest level down, see the
-        # scan above) and in its place in that level's queue. The scan
-        # meets a two-level exit at whichever of its levels comes first, so that
-        # alone would rank it by its other leg: MEASURED on TradingView
+        # The batch fills from the level NEAREST THE OPEN outwards, an entry and an
+        # exit alike, and orders sharing a level in that level's queue order: each
+        # order at the level the gap TRIGGERED. MEASURED on TradingView, 2026-12-20:
+        # - stops: a reversing stop entry and a stop exit at two levels fill the
+        #   nearer one first, `from_entry` given or not, whichever the script placed
+        #   first, buy stops and sell stops, Pine v5 and v6 (CAPITALCOM:EURUSD 30m
+        #   weekend gaps 37/37; levels behind the placement close, BINANCE:BTCUSDT 30m
+        #   108/108 per variant, CAPITALCOM:EURUSD 30m 102/102); two stop exits at two
+        #   levels, 153/153 per variant;
+        # - at ONE level the earlier queue slot fills first, the exit too when it was
+        #   queued before the entry (weekend gaps 45/45, behind-the-close 102/102);
+        # - limits: 4535/4535 bar-open fills (CAPITALCOM:EURUSD 30m, two pyramid
+        #   entries with one limit exit each, 1 or 2 ticks apart).
+        # The scan meets a two-level exit at whichever of its levels comes first, so
+        # that alone would rank it by its other leg: MEASURED on TradingView
         # (BINANCE:BTCUSDT 240, 2022-05-26 16:00, SSL Hybrid + QQE Strategy) three
         # short exits gapping through one shared stop fill in that stop's queue
         # order, each closing its own entry under FIFO, although their limits lie
         # in the reverse order.
-        gap_batch.sort(key=lambda o: (o.order_type == _order_type_close,
-                                      gap_places[id(o)]))
+        gap_batch.sort(key=lambda o: gap_places[id(o)])
         for order in gap_batch:
             # Convert to market order
             order.is_market_order = True
