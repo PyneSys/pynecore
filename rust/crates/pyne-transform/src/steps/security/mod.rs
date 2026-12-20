@@ -302,24 +302,30 @@ impl Security {
         let sids: Vec<String> = self.all_contexts.keys().cloned().collect();
         let mut analyzer = DependencyAnalyzer::new(ast, module, &sids);
         analyzer.run()?;
-        let depends = std::mem::take(&mut analyzer.depends);
-        let late_reads = std::mem::take(&mut analyzer.late_reads);
+        let known: HashSet<&str> = sids.iter().map(String::as_str).collect();
+        let sorted_sids = |taint| {
+            let mut names: Vec<String> = analyzer
+                .sids_of(taint)
+                .filter(|dep| known.contains(dep))
+                .map(str::to_string)
+                .collect();
+            names.sort();
+            names
+        };
+        let lists: Vec<(Vec<String>, Vec<String>)> = sids
+            .iter()
+            .map(|sid| {
+                (
+                    analyzer.depends.get(sid).map(sorted_sids).unwrap_or_default(),
+                    analyzer.late_reads.get(sid).map(sorted_sids).unwrap_or_default(),
+                )
+            })
+            .collect();
         let in_loop = std::mem::take(&mut analyzer.in_loop);
-        let known: HashSet<&String> = sids.iter().collect();
-        for sid in &sids {
-            let mut deps: Vec<&String> = depends
-                .get(sid)
-                .map(|deps| deps.iter().filter(|dep| known.contains(dep)).collect())
-                .unwrap_or_default();
-            deps.sort();
+        for (sid, (deps, late)) in sids.iter().zip(lists) {
             let list = builders::str_list(ast, &deps);
             let entries = &mut self.all_contexts[sid];
             entries.insert("depends".into(), list);
-            let mut late: Vec<&String> = late_reads
-                .get(sid)
-                .map(|late| late.iter().filter(|dep| known.contains(dep)).collect())
-                .unwrap_or_default();
-            late.sort();
             if !late.is_empty() {
                 let list = builders::str_list(ast, &late);
                 self.all_contexts[sid].insert("late_reads".into(), list);

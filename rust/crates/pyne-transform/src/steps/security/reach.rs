@@ -504,12 +504,17 @@ impl Bindings {
 
 /// The identity of a frame: its function, what its parameters hold, and its
 /// enclosing frame's identity.
-#[derive(Debug, PartialEq, Eq, Hash)]
+#[derive(PartialEq, Eq, Hash)]
 struct FrameKey {
     func: NodeId,
     params: Vec<(String, Param)>,
-    parent: Option<Rc<FrameKey>>,
+    parent: Option<FrameId>,
 }
+
+/// A [`FrameKey`] as the walker interned it ([`ReachWalker::frame`]): frames with
+/// equal keys have the same id, so the id stands for the key wherever frames are
+/// compared.
+type FrameId = u32;
 
 /// One walked function: its definition, what its parameters hold, its enclosing
 /// frame (`_Frame`).
@@ -518,21 +523,7 @@ struct Frame {
     /// Per parameter, its qualifier and kind in this walk
     params: HashMap<String, Param>,
     parent: Option<Rc<Frame>>,
-    key: Rc<FrameKey>,
-}
-
-impl Frame {
-    fn new(func: NodeId, params: HashMap<String, Param>, parent: Option<Rc<Frame>>) -> Rc<Frame> {
-        let mut sorted: Vec<(String, Param)> =
-            params.iter().map(|(name, param)| (name.clone(), *param)).collect();
-        sorted.sort();
-        let key = Rc::new(FrameKey {
-            func,
-            params: sorted,
-            parent: parent.as_ref().map(|parent| parent.key.clone()),
-        });
-        Rc::new(Frame { func, params, parent, key })
-    }
+    key: FrameId,
 }
 
 /// A settled answer of [`ReachWalker::guarded`]: a qualifier or a kind.
@@ -577,9 +568,12 @@ impl Answer for ValueKind {
 /// The functions a body defines, and the frame the body belongs to (`None`: the
 /// module) (`_Scope`).
 struct Scope {
-    defs: IndexMap<String, Vec<NodeId>>,
+    defs: Rc<Defs>,
     frame: Option<Rc<Frame>>,
 }
+
+/// The functions a body defines, by name, overloads in order ([`def_lists`]).
+type Defs = IndexMap<String, Vec<NodeId>>;
 
 /// The scopes enclosing a walked body, innermost first.
 type Scopes = Vec<Rc<Scope>>;
@@ -626,13 +620,22 @@ pub(crate) struct ReachWalker<'a> {
     pub(crate) calls: HashMap<NodeId, States>,
     pub(crate) links: BTreeMap<(String, String), States>,
     bindings: HashMap<NodeId, Rc<Bindings>>,
-    visited: HashSet<(Rc<FrameKey>, u8)>,
+    /// The [`def_lists`] of the module's and each function's body, by its node
+    defs: HashMap<NodeId, Rc<Defs>>,
+    /// Per loop, `try` or `match` statement, whether a `return` / `raise` stands in
+    /// it outside nested definitions
+    exits: HashMap<NodeId, bool>,
+    /// Per function, the value of its one `return` when that is its last statement
+    single_returns: HashMap<NodeId, Option<NodeId>>,
+    /// The id of every frame key built so far, kept across [`ReachWalker::reset`]
+    frame_keys: HashMap<FrameKey, FrameId>,
+    visited: HashSet<(FrameId, u8)>,
     pending: Vec<(Rc<Frame>, Scopes, u8)>,
     /// The bindings and calls under evaluation, against a cycle: a name's qualifier
     /// (`name`), its kind (`#name`) and a call's qualifier (`""`)
-    visiting: HashSet<(Option<Rc<FrameKey>>, String)>,
+    visiting: HashSet<(Option<FrameId>, String)>,
     /// The answers of the keys evaluated with no cycle cut under them
-    settled: HashMap<(Option<Rc<FrameKey>>, String), Settled>,
+    settled: HashMap<(Option<FrameId>, String), Settled>,
     /// How many evaluations a cycle has cut so far
     cycle_cuts: usize,
 }
@@ -641,22 +644,44 @@ impl<'a> ReachWalker<'a> {
     /// A walker of `module`, before any of its functions is lowered.
     pub(crate) fn new(ast: &'a Ast, module: NodeId) -> ReachWalker<'a> {
         let Kind::Module { body, .. } = ast.kind(module) else { unreachable!("no module") };
+        let module_defs = Rc::new(def_lists(ast, body));
         ReachWalker {
             ast,
             module,
             imported: imported_names(ast, body),
             libraries: library_names(ast, module),
             module_bindings: Rc::new(Bindings::new(ast, body)),
-            module_scope: Rc::new(Scope { defs: def_lists(ast, body), frame: None }),
+            module_scope: Rc::new(Scope { defs: module_defs.clone(), frame: None }),
             calls: HashMap::new(),
             links: BTreeMap::new(),
             bindings: HashMap::new(),
+            defs: HashMap::from([(module, module_defs)]),
+            exits: HashMap::new(),
+            single_returns: HashMap::new(),
+            frame_keys: HashMap::new(),
             visited: HashSet::new(),
             pending: Vec::new(),
             visiting: HashSet::new(),
             settled: HashMap::new(),
             cycle_cuts: 0,
         }
+    }
+
+    /// The frame of `func` with `params`, enclosed in `parent`.
+    fn frame(
+        &mut self,
+        func: NodeId,
+        params: HashMap<String, Param>,
+        parent: Option<Rc<Frame>>,
+    ) -> Rc<Frame> {
+        let mut sorted: Vec<(String, Param)> =
+            params.iter().map(|(name, param)| (name.clone(), *param)).collect();
+        sorted.sort();
+        let key =
+            FrameKey { func, params: sorted, parent: parent.as_ref().map(|parent| parent.key) };
+        let next = FrameId::try_from(self.frame_keys.len()).expect("frame overflow");
+        let key = *self.frame_keys.entry(key).or_insert(next);
+        Rc::new(Frame { func, params, parent, key })
     }
 
     // --- Starts ---
@@ -702,7 +727,7 @@ impl<'a> ReachWalker<'a> {
             };
             params.insert(name.clone(), param);
         }
-        Frame::new(entry, params, None)
+        self.frame(entry, params, None)
     }
 
     /// Walk from a script entry, unguarded.
@@ -731,7 +756,7 @@ impl<'a> ReachWalker<'a> {
                 (annotation_bound(ast, *annotation), annotation_kind(ast, *annotation)),
             );
         }
-        let frame = Frame::new(root.func, params, root.parent.clone());
+        let frame = self.frame(root.func, params, root.parent.clone());
         self.walk(frame, root.outer.clone(), PLAIN);
     }
 
@@ -743,10 +768,7 @@ impl<'a> ReachWalker<'a> {
         let mut roots = Vec::new();
         for entry in self.entries() {
             let frame = self.entry_frame(entry);
-            let scope = Rc::new(Scope {
-                defs: def_lists(self.ast, function_body(self.ast, entry)),
-                frame: Some(frame.clone()),
-            });
+            let scope = Rc::new(Scope { defs: self.defs_of(entry), frame: Some(frame.clone()) });
             for &func in scope.defs.values().flatten() {
                 roots.push(Root {
                     func,
@@ -773,17 +795,26 @@ impl<'a> ReachWalker<'a> {
     fn walk(&mut self, frame: Rc<Frame>, outer: Scopes, state: u8) {
         self.pending.push((frame, outer, state));
         while let Some((current, scopes, current_state)) = self.pending.pop() {
-            if !self.visited.insert((current.key.clone(), current_state)) {
+            if !self.visited.insert((current.key, current_state)) {
                 continue;
             }
             let body = function_body(self.ast, current.func);
             let mut own = vec![Rc::new(Scope {
-                defs: def_lists(self.ast, body),
+                defs: self.defs_of(current.func),
                 frame: Some(current.clone()),
             })];
             own.extend(scopes);
             self.body(body, &current, &own, current_state);
         }
+    }
+
+    /// The [`def_lists`] of the module's body or of a function's.
+    fn defs_of(&mut self, owner: NodeId) -> Rc<Defs> {
+        let ast = self.ast;
+        self.defs
+            .entry(owner)
+            .or_insert_with(|| Rc::new(def_lists(ast, function_body(ast, owner))))
+            .clone()
     }
 
     // --- Statements ---
@@ -906,8 +937,10 @@ impl<'a> ReachWalker<'a> {
                 | Kind::Try { .. }
                 | Kind::TryStar { .. }
                 | Kind::Match { .. } => {
-                    let exits = own_nodes(ast, inner).into_iter().any(|sub| {
-                        matches!(ast.kind(sub), Kind::Return { .. } | Kind::Raise { .. })
+                    let exits = *self.exits.entry(inner).or_insert_with(|| {
+                        own_nodes(ast, inner).into_iter().any(|sub| {
+                            matches!(ast.kind(sub), Kind::Return { .. } | Kind::Raise { .. })
+                        })
                     });
                     if exits {
                         guards.push(SERIES_GUARDED);
@@ -1073,7 +1106,7 @@ impl<'a> ReachWalker<'a> {
         }
         let Some(callee) = self.bind(candidates, &args, keywords, frame) else { return };
         let params = self.params(callee, &args, keywords, Some(frame));
-        let callee_frame = Frame::new(callee, params, scope.frame.clone());
+        let callee_frame = self.frame(callee, params, scope.frame.clone());
         self.pending.push((callee_frame, scopes[depth..].to_vec(), state));
     }
 
@@ -1287,7 +1320,7 @@ impl<'a> ReachWalker<'a> {
     /// the power of its length.
     fn guarded<T: Answer>(
         &mut self,
-        key: (Option<Rc<FrameKey>>, String),
+        key: (Option<FrameId>, String),
         cycle: T,
         evaluate: impl FnOnce(&mut Self) -> T,
     ) -> T {
@@ -1370,7 +1403,7 @@ impl<'a> ReachWalker<'a> {
                 let Some(&[Some((value, _))]) = bindings.values.get(name).map(|v| &v[..]) else {
                     return SERIES;
                 };
-                let key = (owner.as_ref().map(|owner| owner.key.clone()), name.to_string());
+                let key = (owner.as_ref().map(|owner| owner.key), name.to_string());
                 self.guarded(key, SERIES, |walker| walker.qual(value, owner.as_ref()))
             }
         }
@@ -1405,32 +1438,25 @@ impl<'a> ReachWalker<'a> {
         if !bindings.defs.contains(id) {
             return SERIES;
         }
-        let scope_body = match &owner {
-            None => {
-                let Kind::Module { body, .. } = ast.kind(self.module) else { unreachable!() };
-                body
-            }
-            Some(owner) => function_body(ast, owner.func),
-        };
-        let defs = def_lists(ast, scope_body);
+        let defs = self.defs_of(owner.as_ref().map_or(self.module, |owner| owner.func));
         let callee = match defs.get(id.as_str()).map(|defs| &defs[..]) {
             Some(&[callee]) if !starred => callee,
             _ => return SERIES,
         };
-        let returns: Vec<NodeId> = own_nodes(ast, callee)
-            .into_iter()
-            .filter(|&sub| matches!(ast.kind(sub), Kind::Return { .. }))
-            .collect();
-        let body = function_body(ast, callee);
-        let [only] = returns[..] else { return SERIES };
-        let Kind::Return { value: Some(value) } = ast.kind(only) else { return SERIES };
-        if body.last() != Some(&only) {
-            return SERIES;
-        }
-        let value = *value;
+        let value = *self.single_returns.entry(callee).or_insert_with(|| {
+            let returns: Vec<NodeId> = own_nodes(ast, callee)
+                .into_iter()
+                .filter(|&sub| matches!(ast.kind(sub), Kind::Return { .. }))
+                .collect();
+            let body = function_body(ast, callee);
+            let [only] = returns[..] else { return None };
+            let Kind::Return { value: Some(value) } = ast.kind(only) else { return None };
+            (body.last() == Some(&only)).then_some(*value)
+        });
+        let Some(value) = value else { return SERIES };
         let params = self.params(callee, args, keywords, frame);
-        let inner = Frame::new(callee, params, owner);
-        let key = (Some(inner.key.clone()), String::new());
+        let inner = self.frame(callee, params, owner);
+        let key = (Some(inner.key), String::new());
         self.guarded(key, SERIES, |walker| walker.qual(value, Some(&inner)))
     }
 
@@ -1545,7 +1571,7 @@ impl<'a> ReachWalker<'a> {
             };
         }
         let [(value, _)] = entries[..] else { return None };
-        let key = (owner.as_ref().map(|owner| owner.key.clone()), format!("#{name}"));
+        let key = (owner.as_ref().map(|owner| owner.key), format!("#{name}"));
         self.guarded(key, None, |walker| walker.kind(value, owner.as_ref()))
     }
 }

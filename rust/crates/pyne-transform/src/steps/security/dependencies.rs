@@ -22,10 +22,13 @@
 //! Only producers sited earlier than a write stay in `depends`; the later-sited
 //! ones go to `late_reads`.
 //!
-//! The taint sets are ordered sets, where the Python ones iterate in hash order:
-//! the analysis only ever unions them, so no result depends on the order.
+//! A taint set is a bitset over the sids and parameter tokens the analysis interns
+//! ([`Items`]), where the Python ones are string sets iterating in hash order: the
+//! analysis only ever unions them, so no result depends on the order, and the
+//! results leave the analysis as sids sorted by name.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
+use std::ops::BitOr;
 
 use indexmap::{IndexMap, IndexSet};
 use pyne_ast::walk::{children, walk};
@@ -35,8 +38,114 @@ use super::collection::{arg_name, function_args, function_name, is_function, par
 use crate::Error;
 use crate::pine_type_rules::FactoryFields;
 
-/// A set of sids and parameter tokens.
-pub(crate) type Taint = BTreeSet<String>;
+/// A set of sids and parameter tokens: bit `i` stands for the item [`Items`]
+/// interned as `i`. The last word is never zero, so equal sets are equal vectors.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub(crate) struct Taint {
+    words: Vec<u64>,
+}
+
+impl Taint {
+    fn new() -> Taint {
+        Taint::default()
+    }
+
+    /// The set holding `item` alone.
+    fn of(item: u32) -> Taint {
+        let mut taint = Taint::new();
+        taint.insert(item);
+        taint
+    }
+
+    fn is_empty(&self) -> bool {
+        self.words.is_empty()
+    }
+
+    fn contains(&self, item: u32) -> bool {
+        self.words.get((item / 64) as usize).is_some_and(|word| word & (1 << (item % 64)) != 0)
+    }
+
+    /// Add `item`; answers whether it was new.
+    fn insert(&mut self, item: u32) -> bool {
+        let index = (item / 64) as usize;
+        if index >= self.words.len() {
+            self.words.resize(index + 1, 0);
+        }
+        let bit = 1 << (item % 64);
+        let new = self.words[index] & bit == 0;
+        self.words[index] |= bit;
+        new
+    }
+
+    /// Add every item of `other`.
+    fn extend(&mut self, other: &Taint) {
+        if other.words.len() > self.words.len() {
+            self.words.resize(other.words.len(), 0);
+        }
+        for (word, more) in self.words.iter_mut().zip(&other.words) {
+            *word |= more;
+        }
+    }
+
+    fn is_subset(&self, other: &Taint) -> bool {
+        self.words.len() <= other.words.len()
+            && self.words.iter().zip(&other.words).all(|(word, more)| word & !more == 0)
+    }
+
+    /// The items, in the order they were interned.
+    fn iter(&self) -> impl Iterator<Item = u32> + '_ {
+        self.words.iter().enumerate().flat_map(|(index, &word)| {
+            let base = index as u32 * 64;
+            let mut rest = word;
+            std::iter::from_fn(move || {
+                if rest == 0 {
+                    return None;
+                }
+                let bit = rest.trailing_zeros();
+                rest &= rest - 1;
+                Some(base + bit)
+            })
+        })
+    }
+}
+
+impl BitOr for &Taint {
+    type Output = Taint;
+
+    fn bitor(self, other: &Taint) -> Taint {
+        let mut out = self.clone();
+        out.extend(other);
+        out
+    }
+}
+
+/// Names interned once each, as small indices: the sids and parameter tokens of one
+/// analysis (the index is the item's [`Taint`] bit), and its change-tracking cells.
+#[derive(Default)]
+struct Items {
+    names: Vec<String>,
+    ids: HashMap<String, u32>,
+}
+
+impl Items {
+    fn id(&mut self, name: &str) -> u32 {
+        if let Some(&id) = self.ids.get(name) {
+            return id;
+        }
+        let id = u32::try_from(self.names.len()).expect("taint item overflow");
+        self.names.push(name.to_string());
+        self.ids.insert(name.to_string(), id);
+        id
+    }
+
+    fn name(&self, id: u32) -> &str {
+        &self.names[id as usize]
+    }
+
+    fn is_token(&self, id: u32) -> bool {
+        self.name(id).starts_with(PARAM_PREFIX)
+    }
+}
 
 /// Fixpoint safety net: the lattice is finite and monotone, so the loop always
 /// converges; the cap only guards against an unforeseen non-monotone edit.
@@ -238,28 +347,16 @@ fn is_untaintable(name: &str) -> bool {
     UNTAINTABLE_ROOTS.contains(&bare(name))
 }
 
-/// A parameter token (`_token`).
-fn token(qualified_param: &str) -> String {
-    format!("{PARAM_PREFIX}{qualified_param}")
-}
-
-/// The token standing for the control taint a call of a scope runs under
-/// (`_ctrl_token`).
-fn ctrl_token(scope_key: &str) -> String {
-    token(&format!("{scope_key}\0{CTRL_PARAM}"))
-}
-
 /// Replace a call's parameter tokens with the argument taints (`_subst`); tokens
 /// the map does not name are carried through.
-fn subst(taint: &Taint, token_map: &HashMap<String, Taint>) -> Taint {
+fn subst(taint: &Taint, token_map: &HashMap<u32, Taint>) -> Taint {
     let mut out = Taint::new();
-    for item in taint {
-        if item.starts_with(PARAM_PREFIX)
-            && let Some(mapped) = token_map.get(item)
-        {
-            out.extend(mapped.iter().cloned());
-        } else {
-            out.insert(item.clone());
+    for item in taint.iter() {
+        match token_map.get(&item) {
+            Some(mapped) => out.extend(mapped),
+            None => {
+                out.insert(item);
+            }
         }
     }
     out
@@ -364,7 +461,7 @@ pub(crate) struct Scope {
 
 /// A statement's last visit: the counter before it, the control taint in and out,
 /// the `ctrl` it left behind, and the cells it read.
-type MemoEntry = (u64, Taint, Taint, Taint, HashSet<String>);
+type MemoEntry = (u64, Taint, Taint, Taint, HashSet<u32>);
 
 /// Per loop, `name -> (occurrences, stored first)` (`_collect_loop_names`).
 type LoopNames = IndexMap<NodeId, IndexMap<String, (usize, bool)>>;
@@ -373,6 +470,7 @@ type LoopNames = IndexMap<NodeId, IndexMap<String, (usize, bool)>>;
 pub(crate) struct DependencyAnalyzer<'a> {
     ast: &'a Ast,
     module: NodeId,
+    items: Items,
     all_list: Vec<String>,
     all: Taint,
     /// Per sid, the sids whose results flow into its write and whose producers
@@ -392,8 +490,8 @@ pub(crate) struct DependencyAnalyzer<'a> {
     loop_scopes: HashSet<String>,
     ret: HashMap<String, Taint>,
     ret_alias: HashMap<String, IndexSet<String>>,
-    param_out: HashMap<String, HashMap<String, Taint>>,
-    param_in: HashMap<String, Taint>,
+    param_out: HashMap<String, HashMap<u32, Taint>>,
+    param_in: HashMap<u32, Taint>,
     escaped: Taint,
     broke: Taint,
     parent: HashMap<String, String>,
@@ -407,19 +505,29 @@ pub(crate) struct DependencyAnalyzer<'a> {
     changed: bool,
     final_round: bool,
     tick: u64,
-    stamps: HashMap<String, u64>,
-    reads: Option<HashSet<String>>,
+    /// The change-tracking cells: the alias class roots, the parameter tokens and
+    /// the summary cells
+    cells: Items,
+    /// Per cell, the counter of its last growth (`0`: never)
+    stamps: Vec<u64>,
+    reads: Option<HashSet<u32>>,
     memo: HashMap<NodeId, MemoEntry>,
     escapes: usize,
 }
 
 impl<'a> DependencyAnalyzer<'a> {
     pub(crate) fn new(ast: &'a Ast, module: NodeId, all_sids: &[String]) -> Self {
+        let mut items = Items::default();
+        let mut all = Taint::new();
+        for sid in all_sids {
+            all.insert(items.id(sid));
+        }
         DependencyAnalyzer {
             ast,
             module,
+            items,
             all_list: all_sids.to_vec(),
-            all: all_sids.iter().cloned().collect(),
+            all,
             depends: all_sids.iter().map(|sid| (sid.clone(), Taint::new())).collect(),
             in_loop: HashSet::new(),
             late_reads: HashMap::new(),
@@ -448,7 +556,8 @@ impl<'a> DependencyAnalyzer<'a> {
             changed: false,
             final_round: false,
             tick: 0,
-            stamps: HashMap::new(),
+            cells: Items::default(),
+            stamps: Vec::new(),
             reads: None,
             memo: HashMap::new(),
             escapes: 0,
@@ -638,14 +747,14 @@ impl<'a> DependencyAnalyzer<'a> {
         {
             return cell.clone();
         }
-        let mut key = scope_key.unwrap_or(&self.scope).to_string();
+        let mut key = scope_key.unwrap_or(&self.scope);
         loop {
-            let Some(scope) = self.scopes.get(&key) else { return format!("\0{name}") };
+            let Some(scope) = self.scopes.get(key) else { return format!("\0{name}") };
             if scope.globals.contains(name) {
                 return format!("\0{name}");
             }
             match &scope.parent {
-                Some(parent) if !scope.locals.contains(name) => key = parent.clone(),
+                Some(parent) if !scope.locals.contains(name) => key = parent,
                 _ => return format!("{key}\0{name}"),
             }
         }
@@ -679,24 +788,53 @@ impl<'a> DependencyAnalyzer<'a> {
     /// Record that a cell of the analysis state has just grown (`_touch`).
     fn touch(&mut self, cell: &str) {
         self.tick += 1;
-        self.stamps.insert(cell.to_string(), self.tick);
+        self.stamp(cell);
         self.changed = true;
+    }
+
+    /// Stamp a cell with the current counter.
+    fn stamp(&mut self, cell: &str) {
+        let id = self.cells.id(cell) as usize;
+        if id >= self.stamps.len() {
+            self.stamps.resize(id + 1, 0);
+        }
+        self.stamps[id] = self.tick;
     }
 
     fn read(&mut self, cell: &str) {
         if let Some(reads) = &mut self.reads {
-            reads.insert(cell.to_string());
+            reads.insert(self.cells.id(cell));
         }
+    }
+
+    /// A parameter token (`_token`).
+    fn token(&mut self, qualified_param: &str) -> u32 {
+        self.items.id(&format!("{PARAM_PREFIX}{qualified_param}"))
+    }
+
+    /// The token standing for the control taint a call of a scope runs under
+    /// (`_ctrl_token`).
+    fn ctrl_token(&mut self, scope_key: &str) -> u32 {
+        self.token(&format!("{scope_key}\0{CTRL_PARAM}"))
+    }
+
+    /// The sids of a result set, by name.
+    pub(crate) fn sids_of<'s>(&'s self, taint: &'s Taint) -> impl Iterator<Item = &'s str> {
+        taint.iter().map(|item| self.items.name(item))
     }
 
     // --- alias classes ---
 
     fn find(&mut self, name: &str) -> String {
-        let mut root = name.to_string();
-        while let Some(parent) = self.parent.get(&root)
-            && *parent != root
+        let mut root = name;
+        while let Some(parent) = self.parent.get(root)
+            && parent != root
         {
-            root = parent.clone();
+            root = parent;
+        }
+        let root = root.to_string();
+        if root == name {
+            return root;
         }
         // Path compression
         let mut current = name.to_string();
@@ -717,12 +855,12 @@ impl<'a> DependencyAnalyzer<'a> {
         }
         self.parent.insert(rb.clone(), ra.clone());
         let moved = self.taint.remove(&rb).unwrap_or_default();
-        self.taint.entry(ra.clone()).or_default().extend(moved);
+        self.taint.entry(ra.clone()).or_default().extend(&moved);
         // A merge is a change even when neither class gains taint: a later add to
         // one alias now reaches the other. A statement that read either root has
         // to look again.
         self.touch(&ra);
-        self.stamps.insert(rb, self.tick);
+        self.stamp(&rb);
     }
 
     fn get_taint(&mut self, name: &str) -> Taint {
@@ -743,7 +881,7 @@ impl<'a> DependencyAnalyzer<'a> {
         if taint.is_subset(current) {
             return;
         }
-        current.extend(taint.iter().cloned());
+        current.extend(taint);
         self.touch(&root);
     }
 
@@ -754,23 +892,26 @@ impl<'a> DependencyAnalyzer<'a> {
     /// never reached expands to every sid, in the final rounds only.
     fn resolve_tokens(&mut self, taint: Taint) -> Taint {
         let mut out = Taint::new();
-        let mut seen: HashSet<String> = HashSet::new();
-        let mut work: Vec<String> = taint.into_iter().collect();
+        let mut seen: HashSet<u32> = HashSet::new();
+        let mut work: Vec<u32> = taint.iter().collect();
         while let Some(item) = work.pop() {
-            if !item.starts_with(PARAM_PREFIX) {
+            if !self.items.is_token(item) {
                 out.insert(item);
                 continue;
             }
-            if !seen.insert(item.clone()) {
+            if !seen.insert(item) {
                 continue;
             }
-            self.read(&item);
-            if self.final_round && self.of_unreached_call(&item) {
-                out.extend(self.all.iter().cloned());
+            if self.reads.is_some() {
+                let cell = self.items.name(item).to_string();
+                self.read(&cell);
+            }
+            if self.final_round && self.of_unreached_call(self.items.name(item)) {
+                out.extend(&self.all);
                 continue;
             }
             if let Some(bound) = self.param_in.get(&item) {
-                work.extend(bound.iter().cloned());
+                work.extend(bound.iter());
             }
         }
         out
@@ -1040,8 +1181,7 @@ impl<'a> DependencyAnalyzer<'a> {
                 // Walrus assignments are injected by the lowering passes that run
                 // before this one; they behave exactly like a plain assignment.
                 let taint = self.expr_taint(Some(*value));
-                let mut assigned = taint.clone();
-                assigned.extend(self.ctrl.iter().cloned());
+                let assigned = &taint | &self.ctrl;
                 self.assign(*target, assigned, Some(*value));
                 taint
             }
@@ -1049,7 +1189,7 @@ impl<'a> DependencyAnalyzer<'a> {
                 let mut taint = Taint::new();
                 for child in children(ast, node) {
                     if ast.kind(child).class().category == pyne_ast::Category::Expr {
-                        taint.extend(self.expr_taint(Some(child)));
+                        taint.extend(&self.expr_taint(Some(child)));
                     }
                 }
                 taint
@@ -1071,7 +1211,7 @@ impl<'a> DependencyAnalyzer<'a> {
             match id.as_str() {
                 "__sec_read__" => {
                     return match sid_arg(ast, node) {
-                        Some(sid) => Taint::from([sid.to_string()]),
+                        Some(sid) => Taint::of(self.items.id(sid)),
                         None => self.all.clone(),
                     };
                 }
@@ -1079,16 +1219,17 @@ impl<'a> DependencyAnalyzer<'a> {
                     let sid = sid_arg(ast, node);
                     let value = args.get(1).copied();
                     let mut taint = self.expr_taint(value);
-                    taint.extend(self.ctrl.iter().cloned());
+                    taint.extend(&self.ctrl);
                     let mut taint = self.resolve_tokens(taint);
                     if self.fallback_scopes.contains(&self.scope) {
-                        taint.extend(self.all.iter().cloned());
+                        taint.extend(&self.all);
                     }
                     if let Some(sid) = sid {
+                        let own = self.items.id(sid);
                         let target = self.depends.entry(sid.to_string()).or_default();
                         let mut grew = false;
-                        for item in taint {
-                            if item != sid && target.insert(item) {
+                        for item in taint.iter() {
+                            if item != own && target.insert(item) {
                                 grew = true;
                             }
                         }
@@ -1125,14 +1266,14 @@ impl<'a> DependencyAnalyzer<'a> {
         match callee {
             Some(key) => {
                 let result = self.call_user_func(&key, node, &pos_taints, &kw_taints, star_from);
-                taint.extend(result);
+                taint.extend(&result);
             }
             None => {
                 // Unknown callee: every argument is assumed to reach the result.
-                for arg_taint in pos_taints {
+                for arg_taint in &pos_taints {
                     taint.extend(arg_taint);
                 }
-                for (_, arg_taint) in kw_taints {
+                for (_, arg_taint) in &kw_taints {
                     taint.extend(arg_taint);
                 }
             }
@@ -1149,8 +1290,7 @@ impl<'a> DependencyAnalyzer<'a> {
                     }
                 }
                 None => {
-                    let mut mutation = taint.clone();
-                    mutation.extend(self.ctrl.iter().cloned());
+                    let mutation = &taint | &self.ctrl;
                     if !mutation.is_empty()
                         && let Some(root) = root_name(ast, *receiver)
                     {
@@ -1173,8 +1313,7 @@ impl<'a> DependencyAnalyzer<'a> {
         let ast = self.ast;
         let Kind::Call { args, .. } = ast.kind(node) else { unreachable!() };
         let Some(root) = root_name(ast, args[0]) else { return };
-        let mut back = taint.clone();
-        back.extend(self.ctrl.iter().cloned());
+        let back = taint | &self.ctrl;
         if !back.is_empty() {
             let qualified = self.q(root, None);
             self.add_taint(&qualified, &back);
@@ -1208,12 +1347,9 @@ impl<'a> DependencyAnalyzer<'a> {
             posonlyargs.iter().chain(args).map(|&arg| arg_name(ast, arg)).collect();
         for (index, arg_taint) in pos_taints.iter().enumerate() {
             if star_from.is_some_and(|star| index >= star) || index >= positional.len() {
-                unknown.extend(arg_taint.iter().cloned());
+                unknown.extend(arg_taint);
             } else {
-                bound
-                    .entry(positional[index].to_string())
-                    .or_default()
-                    .extend(arg_taint.iter().cloned());
+                bound.entry(positional[index].to_string()).or_default().extend(arg_taint);
             }
         }
         let by_name: HashSet<&str> = positional
@@ -1224,33 +1360,31 @@ impl<'a> DependencyAnalyzer<'a> {
         for (name, arg_taint) in kw_taints {
             match name {
                 Some(name) if by_name.contains(name.as_str()) => {
-                    bound.entry(name.clone()).or_default().extend(arg_taint.iter().cloned());
+                    bound.entry(name.clone()).or_default().extend(arg_taint);
                 }
-                _ => unknown.extend(arg_taint.iter().cloned()),
+                _ => unknown.extend(arg_taint),
             }
         }
         // A spread or a leftover argument can fill any parameter, so it binds all
         // of them (the catch-alls included).
         if !unknown.is_empty() {
             for param in params(ast, function) {
-                bound
-                    .entry(arg_name(ast, param).to_string())
-                    .or_default()
-                    .extend(unknown.iter().cloned());
+                bound.entry(arg_name(ast, param).to_string()).or_default().extend(&unknown);
             }
         }
 
-        let mut token_map: HashMap<String, Taint> = bound
+        let mut token_map: HashMap<u32, Taint> = bound
             .into_iter()
-            .map(|(name, arg_taint)| (token(&format!("{key}\0{name}")), arg_taint))
+            .map(|(name, arg_taint)| (self.token(&format!("{key}\0{name}")), arg_taint))
             .collect();
-        token_map.insert(ctrl_token(key), self.ctrl.clone());
+        token_map.insert(self.ctrl_token(key), self.ctrl.clone());
         self.bound.insert(key.to_string());
-        for (token, arg_taint) in &token_map {
-            let current = self.param_in.entry(token.clone()).or_default();
+        for (&token, arg_taint) in &token_map {
+            let current = self.param_in.entry(token).or_default();
             if !arg_taint.is_subset(current) {
-                current.extend(arg_taint.iter().cloned());
-                self.touch(token);
+                current.extend(arg_taint);
+                let cell = self.items.name(token).to_string();
+                self.touch(&cell);
             }
         }
 
@@ -1260,7 +1394,7 @@ impl<'a> DependencyAnalyzer<'a> {
         if self.fallback_scopes.contains(key) {
             // An unmodelled construct in the callee: its return can carry anything,
             // and so can what it writes into its arguments.
-            result.extend(self.all.iter().cloned());
+            result.extend(&self.all);
             let all = self.all.clone();
             for &expr in arg_expr.values() {
                 if let Some(root) = root_name(ast, expr) {
@@ -1273,7 +1407,8 @@ impl<'a> DependencyAnalyzer<'a> {
 
         let outs = self.param_out.get(key).cloned().unwrap_or_default();
         for (name, &expr) in &arg_expr {
-            let out = outs.get(&token(&format!("{key}\0{name}"))).cloned().unwrap_or_default();
+            let param_token = self.token(&format!("{key}\0{name}"));
+            let out = outs.get(&param_token).cloned().unwrap_or_default();
             let back = subst(&out, &token_map);
             if back.is_empty() {
                 continue;
@@ -1358,7 +1493,7 @@ impl<'a> DependencyAnalyzer<'a> {
         if self.fallback_scopes.contains(&self.scope) {
             // The assigned value may come from an unmodelled construct whose taint
             // the analysis could not see.
-            taint.extend(self.all.iter().cloned());
+            taint.extend(&self.all);
         }
         match ast.kind(target) {
             Kind::Name { id, .. } => {
@@ -1404,7 +1539,9 @@ impl<'a> DependencyAnalyzer<'a> {
             if skip
                 && let Some((start, ctrl_in, ctrl_out, ctrl_last, cells)) = self.memo.get(&stmt)
                 && *ctrl_in == ctrl
-                && cells.iter().all(|cell| self.stamps.get(cell).copied().unwrap_or(0) <= *start)
+                && cells
+                    .iter()
+                    .all(|&cell| self.stamps.get(cell as usize).copied().unwrap_or(0) <= *start)
             {
                 // The enclosing statement's visit depends on these too
                 let (ctrl_out, ctrl_last, cells) =
@@ -1422,7 +1559,7 @@ impl<'a> DependencyAnalyzer<'a> {
             let ctrl_out = self.visit_stmt(stmt, ctrl.clone());
             let cells = self.reads.take().expect("recording");
             let mut outer = outer;
-            outer.extend(cells.iter().cloned());
+            outer.extend(cells.iter().copied());
             self.reads = Some(outer);
             // A statement holding a ``return`` / ``break`` / ``continue`` also
             // feeds the escape accumulators of its block, which the memo does not
@@ -1471,11 +1608,11 @@ impl<'a> DependencyAnalyzer<'a> {
             (returned, broke) = self.visit_block(body, widened);
         }
         let (more_returned, more_broke) = self.visit_block(orelse, inner.clone());
-        broke.extend(more_broke);
+        broke.extend(&more_broke);
         self.broke = outer_broke;
         let mut out = returned;
-        out.extend(more_returned);
-        out.extend(broke);
+        out.extend(&more_returned);
+        out.extend(&broke);
         out
     }
 
@@ -1507,7 +1644,7 @@ impl<'a> DependencyAnalyzer<'a> {
             Kind::FunctionDef { .. } | Kind::AsyncFunctionDef { .. } => ctrl,
             Kind::Assign { targets, value, .. } => {
                 let mut taint = self.expr_taint(Some(*value));
-                taint.extend(ctrl.iter().cloned());
+                taint.extend(&ctrl);
                 for &target in targets {
                     self.assign(target, taint.clone(), Some(*value));
                 }
@@ -1516,15 +1653,15 @@ impl<'a> DependencyAnalyzer<'a> {
             Kind::AnnAssign { target, value, .. } => {
                 if let Some(value) = value {
                     let mut taint = self.expr_taint(Some(*value));
-                    taint.extend(ctrl.iter().cloned());
+                    taint.extend(&ctrl);
                     self.assign(*target, taint, Some(*value));
                 }
                 ctrl
             }
             Kind::AugAssign { target, value, .. } => {
                 let mut taint = self.expr_taint(Some(*value));
-                taint.extend(self.expr_taint(Some(*target)));
-                taint.extend(ctrl.iter().cloned());
+                taint.extend(&self.expr_taint(Some(*target)));
+                taint.extend(&ctrl);
                 self.assign(*target, taint, None);
                 ctrl
             }
@@ -1537,10 +1674,10 @@ impl<'a> DependencyAnalyzer<'a> {
                 let (returned, broke) = self.visit_block(body, inner.clone());
                 let (more_returned, more_broke) = self.visit_block(orelse, inner);
                 let mut out = ctrl;
-                out.extend(returned);
-                out.extend(broke);
-                out.extend(more_returned);
-                out.extend(more_broke);
+                out.extend(&returned);
+                out.extend(&broke);
+                out.extend(&more_returned);
+                out.extend(&more_broke);
                 out
             }
             Kind::For { target, iter, body, orelse, .. }
@@ -1571,24 +1708,24 @@ impl<'a> DependencyAnalyzer<'a> {
                         case_ctrl = &inner | &self.expr_taint(Some(*guard));
                     }
                     let (returned, broke) = self.visit_block(body, case_ctrl);
-                    escaped.extend(returned);
-                    escaped.extend(broke);
+                    escaped.extend(&returned);
+                    escaped.extend(&broke);
                 }
                 &ctrl | &escaped
             }
             Kind::Return { value } => {
                 let mut taint = self.expr_taint(*value);
-                taint.extend(ctrl.iter().cloned());
+                taint.extend(&ctrl);
                 self.record_return(&taint);
                 self.record_ret_alias(*value);
-                self.escaped.extend(taint.iter().cloned());
+                self.escaped.extend(&taint);
                 self.escapes += 1;
                 &ctrl | &taint
             }
             Kind::Break | Kind::Continue => {
                 // The decision to leave the loop is itself tainted, so everything
                 // that runs after the loop is conditional on that taint.
-                self.broke.extend(ctrl.iter().cloned());
+                self.broke.extend(&ctrl);
                 self.escapes += 1;
                 ctrl
             }
@@ -1608,7 +1745,7 @@ impl<'a> DependencyAnalyzer<'a> {
         if taint.is_empty() || taint.is_subset(current) {
             return;
         }
-        current.extend(taint.iter().cloned());
+        current.extend(taint);
         let cell = format!("{RET_CELL}{}", self.scope);
         self.touch(&cell);
     }
@@ -1626,7 +1763,8 @@ impl<'a> DependencyAnalyzer<'a> {
             }
             for param in params(ast, node) {
                 let qualified = format!("{key}\0{}", arg_name(ast, param));
-                self.add_taint(&qualified, &Taint::from([token(&qualified)]));
+                let token = self.token(&qualified);
+                self.add_taint(&qualified, &Taint::of(token));
             }
         }
     }
@@ -1675,14 +1813,10 @@ impl<'a> DependencyAnalyzer<'a> {
         for param in params(ast, function) {
             let qualified = format!("{key}\0{}", arg_name(ast, param));
             let taint = self.get_taint(&qualified);
-            let current = self
-                .param_out
-                .get_mut(key)
-                .expect("set above")
-                .entry(token(&qualified))
-                .or_default();
+            let token = self.token(&qualified);
+            let current = self.param_out.get_mut(key).expect("set above").entry(token).or_default();
             if !taint.is_subset(current) {
-                current.extend(taint);
+                current.extend(&taint);
                 self.touch(&format!("{OUT_CELL}{key}"));
             }
         }
@@ -1701,10 +1835,9 @@ impl<'a> DependencyAnalyzer<'a> {
             .memo
             .iter()
             .filter(|(_, entry)| {
-                entry
-                    .4
-                    .iter()
-                    .any(|cell| cell.starts_with(PARAM_PREFIX) && self.of_unreached_call(cell))
+                entry.4.iter().any(|&cell| {
+                    self.cells.is_token(cell) && self.of_unreached_call(self.cells.name(cell))
+                })
             })
             .map(|(&stmt, _)| stmt)
             .collect();
@@ -1715,9 +1848,10 @@ impl<'a> DependencyAnalyzer<'a> {
 
     /// Whether every write already depends on every other sid (`_saturated`).
     fn saturated(&self) -> bool {
-        self.depends
-            .iter()
-            .all(|(sid, deps)| self.all.iter().all(|other| other == sid || deps.contains(other)))
+        self.depends.iter().all(|(sid, deps)| {
+            let own = self.items.ids[sid];
+            self.all.iter().all(|other| other == own || deps.contains(other))
+        })
     }
 
     pub(crate) fn run(&mut self) -> Result<(), Error> {
@@ -1728,7 +1862,7 @@ impl<'a> DependencyAnalyzer<'a> {
             }
         }
         self.build_scopes();
-        if self.all.len() < 2 {
+        if self.all_list.len() < 2 {
             // ``depends`` and ``late_reads`` only ever name ANOTHER context, so a
             // lone one has neither, whatever the taint says. ``in_loop`` needs no
             // taint at all.
@@ -1791,7 +1925,8 @@ impl<'a> DependencyAnalyzer<'a> {
                     if self.called_names.contains(function_name(ast, function)) {
                         // Everything in a called function runs under the conditions
                         // of its call sites
-                        ctrl.insert(ctrl_token(key));
+                        let token = self.ctrl_token(key);
+                        ctrl.insert(token);
                     }
                 }
                 self.visit_scope_body(key, ctrl);
@@ -1818,16 +1953,22 @@ impl<'a> DependencyAnalyzer<'a> {
         // later-sited one would deadlock the historical warmup batch. The dropped
         // edges are still reads of this write, kept apart in ``late_reads``.
         let order = &self.order;
+        let items = &self.items;
         for (sid, deps) in self.depends.iter_mut() {
             let own = order.get(sid).copied().unwrap_or(0);
-            let valid: Taint =
-                deps.iter().filter(|&dep| dep != sid && self.all.contains(dep)).cloned().collect();
-            let kept: Taint = valid
-                .iter()
-                .filter(|&dep| order.get(dep).copied().unwrap_or(own) < own)
-                .cloned()
-                .collect();
-            let late: Taint = valid.difference(&kept).cloned().collect();
+            let own_item = items.ids[sid];
+            let mut kept = Taint::new();
+            let mut late = Taint::new();
+            for dep in deps.iter() {
+                if dep == own_item || !self.all.contains(dep) {
+                    continue;
+                }
+                if order.get(items.name(dep)).copied().unwrap_or(own) < own {
+                    kept.insert(dep);
+                } else {
+                    late.insert(dep);
+                }
+            }
             *deps = kept;
             if !late.is_empty() {
                 self.late_reads.insert(sid.clone(), late);
