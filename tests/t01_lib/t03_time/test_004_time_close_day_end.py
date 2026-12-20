@@ -190,3 +190,38 @@ def __test_session_correction_moves_the_monthly_close__(runner):
             got.append(plots["tc"])
         expected = [ms(tz, 2024, 11, 29, hour)]
         assert got == expected, f"session-correction mismatch: {got} != {expected}"
+
+
+def __test_24_7_end_marker_235959_time_close__(runner):
+    """ 24/7 sessions spelled ``00:00-23:59:59`` (as PyneCore's providers write them) end at midnight """
+    from datetime import time as dt_time
+    from pynecore.core.syminfo import SymInfoInterval, SymInfoSession
+
+    override = {
+        "period": "60",
+        "type": "crypto",
+        "timezone": "Etc/UTC",
+        "opening_hours": [SymInfoInterval(day=d, start=dt_time(0, 0), end=dt_time(23, 59, 59)) for d in range(7)],
+        "session_starts": [SymInfoSession(day=d, time=dt_time(0, 0)) for d in range(7)],
+        "session_ends": [SymInfoSession(day=d, time=dt_time(23, 59, 59)) for d in range(7)],
+    }
+
+    bars = __test_helper_bars([
+        "2025-01-08T20:00:00",
+        "2025-01-08T23:00:00",
+    ])
+    tz = "Etc/UTC"
+    ms = __test_helper_ms
+    expected = {
+        "tc": [ms(tz, 2025, 1, 8, 21, 0), ms(tz, 2025, 1, 9, 0, 0)],
+        "tc240": [ms(tz, 2025, 1, 9, 0, 0), ms(tz, 2025, 1, 9, 0, 0)],
+        "tcD": [ms(tz, 2025, 1, 9, 0, 0), ms(tz, 2025, 1, 9, 0, 0)],
+        "tD": [ms(tz, 2025, 1, 8, 0, 0), ms(tz, 2025, 1, 8, 0, 0)],
+    }
+
+    results = {k: [] for k in expected}
+    for _candle, plots in runner(iter(bars), syminfo_override=override).run_iter():
+        for k in results:
+            results[k].append(plots[k])
+    # The last bar's time_close equals the day's close, as on TradingView
+    assert results == expected, f"24/7 23:59:59 mismatch: {results} != {expected}"
