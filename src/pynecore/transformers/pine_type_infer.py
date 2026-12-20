@@ -2477,12 +2477,10 @@ class _Inference:
         if isinstance(target, ast.Name):
             if ty == UNKNOWN and not declared:
                 # ``float x = 0.0`` then ``x := f()`` with f's type unknown here:
-                # Pine compiled it, so the value fits the declaration, and the
-                # declared type is what the name holds. Joining it with UNKNOWN
-                # instead erased it, and an array it was pushed into then
-                # suppressed every overload pin of the module (Template Trailing
-                # Strategy: f(int)/f(float) recursed for want of its pin)
-                # a reassignment inside a function opens a new segment: look the
+                # a declared type holds through every reassignment, so the name
+                # keeps it. An unknown would spread into every array the name is
+                # pushed into and suppress the module's overload pins.
+                # A reassignment inside a function opens a new segment: look the
                 # declaration up under the segment it continues
                 key = self._continued_key(self._key(target))
                 home = self._declared_home(key)
