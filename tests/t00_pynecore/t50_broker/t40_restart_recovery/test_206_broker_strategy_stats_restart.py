@@ -42,6 +42,7 @@ from pynecore.core.broker.storage import BrokerStore, RunContext
 from pynecore.core.broker.strategy_state import BarIndexRemap, trade_to_payload
 from pynecore.core.broker.sync_engine import OrderSyncEngine
 from pynecore.lib.strategy import Order, Trade, _order_type_close, _order_type_entry
+from pynecore.types.strategy import JOURNAL_WIRE_QTY_ANCHOR_EXTRA_KEY
 
 SYMBOL = "BTCUSDT"
 PLUGIN = "testbroker"
@@ -373,6 +374,65 @@ def __test_the_restored_open_trade_keeps_its_own_entry__(tmp_path: Path) -> None
         _warm_up(proc, t0 + 2 * BAR_MS, 3)
         assert trade.entry_bar_index == 0
         assert not proc.pos.bar_remap_pending
+        proc.ctx.close()
+
+
+@pytest.mark.parametrize("wire_unit", [False, True])
+def __test_an_unchanged_position_keeps_the_trades_the_journal_cannot_name__(
+        tmp_path: Path, wire_unit: bool) -> None:
+    """A restart into the position it left takes every stored open trade back as it was.
+
+    L3's take-profit closed the oldest trade row (L1, FIFO) while the binding
+    book settled L3, so the rows hold L2 and L3 and the journal L1 and L2; with
+    ``wire_unit`` the journal also counts in a venue wire unit, which names no
+    base quantity per entry. No restored trade is left waiting for a close.
+    """
+    t0 = _T0
+    with BrokerStore(tmp_path / "b.sqlite", plugin_name=PLUGIN) as store:
+        proc = _start(store, 0.0)
+        for index, (entry_id, price) in enumerate(
+                (("L1", 50_000.0), ("L2", 50_500.0), ("L3", 50_700.0)), start=1):
+            _enter(proc, entry_id, price, t0, index)
+        _take_profit(proc, "L3", 52_000.0, t0, 4)
+        assert [trade.entry_id for trade in proc.pos.open_trades] == ["L2", "L3"]
+        assert [binding['entry_id'] for binding in
+                proc.pos.entry_book_snapshot()['bindings']] == ["L1", "L2"]
+        if wire_unit:
+            for row in list(proc.ctx.iter_live_orders()):
+                proc.ctx.upsert_order(row.client_order_id, extras={
+                    **(row.extras or {}), JOURNAL_WIRE_QTY_ANCHOR_EXTRA_KEY: "1.0"})
+        before = _snapshot(proc.pos)
+        resting = list(proc.venue.open_orders)
+        proc.ctx.close()
+
+        proc = _start(store, 2.0, resting)
+        assert list(proc.pos.restored_held) == []
+        _warm_up(proc, t0, 4)
+        assert _snapshot(proc.pos) == before
+        proc.ctx.close()
+
+
+def __test_a_same_size_position_opened_while_down_does_not_revive_the_closed_trade__(
+        tmp_path: Path) -> None:
+    """L1 closed and L2 filled while no process ran: the venue holds the stored size, not L1.
+
+    The journal shows a fill the stored book never took in, so L1 stays
+    waiting for its close and the open trade is L2's.
+    """
+    t0 = _T0
+    with BrokerStore(tmp_path / "b.sqlite", plugin_name=PLUGIN) as store:
+        proc = _start(store, 0.0)
+        _enter(proc, "L1", 50_000.0, t0, 1)
+        _journal_take_profit(proc, "L1")
+        proc.ctx.upsert_order(
+            "coid-L2", symbol=SYMBOL, side="buy", qty=1.0, state="confirmed",
+            exchange_order_id="ent-L2", pine_entry_id="L2", filled_qty=1.0,
+            extras={"kind": "position"})
+        proc.ctx.close()
+
+        proc = _start(store, 1.0)
+        assert [trade.entry_id for trade in proc.pos.restored_held] == ["L1"]
+        assert [trade.entry_id for trade in proc.pos.open_trades] == ["L2"]
         proc.ctx.close()
 
 

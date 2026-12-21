@@ -7230,7 +7230,7 @@ class OrderSyncEngine:
         reference implementation.
 
         The startup pass resumes the binding book the previous process wrote
-        when it fits the adopted position (:meth:`_restore_entry_book`).
+        when it fits the adopted position (:meth:`_fitting_entry_book`).
         Whatever a pass changed in the book is written to the store when it
         ends (:meth:`_persist_entry_book`), however it ends. A
         manual-intervention report of the plugin ends the pass and latches its
@@ -7500,8 +7500,11 @@ class OrderSyncEngine:
                         "adopting exchange",
                         broker_signed, self._position.size,
                     )
-                self._adopt_signed_size(broker_signed, broker_entry_price, fifo_trim=True)
-                self._restore_entry_book()
+                snapshot = self._fitting_entry_book(broker_signed)
+                self._adopt_signed_size(broker_signed, broker_entry_price, fifo_trim=True,
+                                        unchanged=snapshot is not None)
+                if snapshot is not None:
+                    self._restore_entry_book(snapshot)
         elif (not is_startup and self._position.size != 0.0
               and (new_size == 0.0 or self._venue_on_opposite_side(exch_pos))):
             if self._held_reduction_fills:
@@ -7920,7 +7923,7 @@ class OrderSyncEngine:
 
     def _adopt_signed_size(
             self, broker_signed: float, broker_entry_price: float, *,
-            fifo_trim: bool = False,
+            fifo_trim: bool = False, unchanged: bool = False,
     ) -> bool:
         """Set the book to a venue-derived net size and seed its parent trades.
 
@@ -7930,10 +7933,16 @@ class OrderSyncEngine:
             no fill attributes (startup adoption): trim the ledger's entries
             oldest first instead of falling back to one parent
             (:meth:`_recover_adopted_parent_trades`).
-        :return: Whether the parent trades are exact: the size is flat, or the
-            order ledger accounts for it per entry id. ``False`` when one
-            fallback parent carries the whole size, so the ledger could not say
-            which entries still hold it.
+        :param unchanged: The stored binding book fits the size
+            (:meth:`_fitting_entry_book`): nothing happened to the position
+            since the last book write, so the open trades stored with it are
+            taken back as they were
+            (:meth:`BrokerPosition.resume_restored_trades`) and the ledger is
+            read only when they do not make up the size.
+        :return: Whether the parent trades are exact: the size is flat, the
+            stored trades make it up, or the order ledger accounts for it per
+            entry id. ``False`` when one fallback parent carries the whole
+            size, so the ledger could not say which entries still hold it.
         """
         self._position.size = broker_signed
         self._position.sign = (
@@ -7949,6 +7958,8 @@ class OrderSyncEngine:
             return True
         else:
             self._position.avg_price = broker_entry_price
+            if unchanged and self._position.resume_restored_trades(broker_signed):
+                return True
             # Adoption restores the net size, but BrokerPosition has no
             # simulator to populate the FIFO ``open_trades``. Seed one
             # synthetic parent trade so a later exit fill nets against
@@ -8040,7 +8051,7 @@ class OrderSyncEngine:
         The write follows the plugin's own journal write of the fill, so a
         crash in between leaves the stored book behind the journal; the
         restart then finds a fill it did not take in and adopts the position
-        FIFO (:meth:`_restore_entry_book`). A failed write is reported and
+        FIFO (:meth:`_fitting_entry_book`). A failed write is reported and
         retried with the next change check; while it stays failed, every sync
         that ends counts toward the storage quarantine of :meth:`sync`.
 
@@ -8499,7 +8510,7 @@ class OrderSyncEngine:
 
         Runs once, at the end of the startup reconciliation, whichever way it
         set the position. The plain adoption already judged the stored book
-        (:meth:`_restore_entry_book`). A book booked from fills the startup
+        (:meth:`_fitting_entry_book`). A book booked from fills the startup
         drained onto the empty position (``drained``: the adoption was
         skipped) is faithful only when nothing was held before them (the
         stored book is flat or missing) and it holds what the venue holds;
@@ -8632,20 +8643,18 @@ class OrderSyncEngine:
                         f"the book took in {taken}")
         return None
 
-    def _restore_entry_book(self) -> None:
-        """Resume the binding book the previous process wrote, when it holds the adopted position.
+    def _fitting_entry_book(self, size: float) -> EntryBookSnapshot | None:
+        """The binding book the previous process wrote, when it holds the position to adopt.
 
-        Runs right after the startup adoption seeded the trade rows and a
-        FIFO-attributed book (:meth:`_adopt_signed_size`). The latest stored
-        book (:data:`~pynecore.core.broker.storage.ENTRY_BOOK_EVENT_KIND`)
-        replaces that book verbatim, :attr:`~BrokerPosition.book_faithful`
-        included, when it holds the adopted position exactly and saw every
-        fill the journal shows: every binding on the position's side, the
-        bound quantities adding up to the adopted size within the book
-        invariant's float tolerance, and no journal row of the run filled
-        beyond what the book took in of its order
-        (:meth:`_unseen_journal_fill`). The trade rows stay as the adoption
-        seeded them.
+        Judged right before the startup adoption (:meth:`_adopt_signed_size`).
+        The latest stored book
+        (:data:`~pynecore.core.broker.storage.ENTRY_BOOK_EVENT_KIND`) fits
+        when it holds the position exactly and saw every fill the journal
+        shows: every binding on the position's side, the bound quantities
+        adding up to the size within the book invariant's float tolerance,
+        and no journal row of the run filled beyond what the book took in of
+        its order (:meth:`_unseen_journal_fill`). The adoption then takes the
+        trades stored with it back, and :meth:`_restore_entry_book` the book.
 
         A stored book that does not fit (the previous process stopped between
         a fill's journal write and the book's, the plugin booked executions
@@ -8654,10 +8663,12 @@ class OrderSyncEngine:
         warning; the FIFO adoption stands and the book stays unfaithful. No
         stored book (a journal of a run that never wrote one) leaves the
         adoption as it is, said at INFO. A flat adopted position needs none.
+
+        :param size: The signed size about to be adopted.
+        :return: The stored book, ``None`` when none fits.
         """
-        size = self._position.size
         if self._store_ctx is None or size == 0.0:
-            return
+            return None
         payload = self._stored_entry_book_payload()
         if payload is None:
             _blog_info(
@@ -8665,7 +8676,7 @@ class OrderSyncEngine:
                 "book is attributed FIFO from the journal and is not faithful",
                 size,
             )
-            return
+            return None
         snapshot = self._position.parse_entry_book_snapshot(payload)
         reason: str | None
         if snapshot is None:
@@ -8686,7 +8697,17 @@ class OrderSyncEngine:
                 "unfaithful, no protection is retired on its strength",
                 size, reason,
             )
-            return
+            return None
+        return snapshot
+
+    def _restore_entry_book(self, snapshot: EntryBookSnapshot) -> None:
+        """Resume the stored binding book the adopted position fits, verbatim.
+
+        Replaces the book the adoption attributed,
+        :attr:`~BrokerPosition.book_faithful` included.
+
+        :param snapshot: The book :meth:`_fitting_entry_book` returned.
+        """
         self._position.restore_entry_book(snapshot)
         book, cursors = self._entry_book_parts()
         self._entry_book_persisted = json.dumps(book, sort_keys=True)

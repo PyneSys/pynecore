@@ -321,6 +321,8 @@ class BrokerPosition(PositionBase):
         # :meth:`book_restart_held_close`), and whether the startup adoption may
         # still claim them (:meth:`reconstruct_parent_trade`):
         '_restored_held', '_restore_claims_open', '_restored_rank',
+        # The stored open trades among them (:meth:`resume_restored_trades`):
+        '_restored_open',
         # The restored trades whose bar indexes wait for the new numbering:
         'bar_remap',
         # The closed trades no longer listed in :attr:`closed_trades` that a
@@ -466,6 +468,7 @@ class BrokerPosition(PositionBase):
         self._closed_dirty_from: int | None = None
         self._restored_held: list[Trade] = []
         self._restore_claims_open: bool = False
+        self._restored_open: tuple[Trade, ...] = ()
         # id(trade) -> its place among the restored trades, oldest first.
         self._restored_rank: dict[int, int] = {}
         self.bar_remap: BarIndexRemap | None = None
@@ -2640,8 +2643,9 @@ class BrokerPosition(PositionBase):
         The fee targets come back from the trades' ``fee_refs``. The stored
         open trades, and the restored trades a previous restart still held,
         wait in :attr:`_restored_held` (oldest first) until the startup
-        adoption claims the ones the venue still holds
-        (:meth:`reconstruct_parent_trade`) or a fill an earlier process
+        adoption takes back the ones the venue still holds
+        (:meth:`resume_restored_trades`, :meth:`reconstruct_parent_trade`) or
+        a fill an earlier process
         journaled closes them (:meth:`book_restart_held_close`). Every restored
         trade waits for the bar-index remap (:attr:`bar_remap`).
 
@@ -2704,10 +2708,12 @@ class BrokerPosition(PositionBase):
             raise ValueError(f"stored closed trades end at #{kept_from + len(kept) - 1}, "
                              f"the count is {count}")
         held: list[tuple[Trade, tuple[int, int] | None]] = []
+        starts: dict[str, int] = {}
         for key in ('held_trades', 'open_trades'):
             records = payload.get(key)
             if not isinstance(records, list):
                 raise ValueError(f"the strategy state holds no {key}")
+            starts[key] = len(held)
             held.extend(restored(record, key) for record in records)
         closed_out_records = payload.get('held_closed_out')
         if not isinstance(closed_out_records, list):
@@ -2756,6 +2762,7 @@ class BrokerPosition(PositionBase):
         self._held_closed_out = closed_out
         self._restored_held = [trade for trade, _anchor in held]
         self._restored_rank = {id(trade): rank for rank, (trade, _anchor) in enumerate(held)}
+        self._restored_open = tuple(trade for trade, _anchor in held[starts['open_trades']:])
         self._restore_claims_open = True
         self._closed_dirty_from = None
         # Folded before the remap: a folded trade's two bar indexes still count
@@ -2772,6 +2779,34 @@ class BrokerPosition(PositionBase):
         self.bar_remap = None if remap.done else remap
         return (f"{count} closed trade(s), {listed} of them listed, "
                 f"{len(held)} open trade(s), net profit {self.netprofit}")
+
+    def resume_restored_trades(self, size: float) -> bool:
+        """Take the stored open trades back as they were, when they make up ``size``.
+
+        For a startup that found nothing changed since the last book write:
+        the position is then exactly the trades the earlier process held, in
+        its own order and split. They need not match the order journal per
+        entry id: the trade rows settle FIFO while the binding book settles a
+        bracket fill by its origin, so with several entries open the two may
+        hold different ids, and a journal in a venue wire unit names no
+        base quantity per entry. The binding book is left to the caller.
+
+        :param size: The adopted signed size.
+        :return: Whether the trades were taken back; ``False`` changes nothing.
+        """
+        trades = self._restored_open
+        if not self._restore_claims_open or not trades or size == 0.0:
+            return False
+        sign = 1.0 if size > 0.0 else -1.0
+        held = sum(float(trade.size) for trade in trades)
+        if (any(trade.sign != sign for trade in trades)
+                or abs(held - size) > 1e-9 * max(abs(size), 1.0)):
+            return False
+        resumed = {id(trade) for trade in trades}
+        self._restored_held = [t for t in self._restored_held if id(t) not in resumed]
+        self.open_trades[:] = trades
+        self.open_commission = float(sum(t.commission for t in trades))
+        return True
 
     def _claim_restored(self, entry_id: str, size: float) -> tuple[list[Trade], float]:
         """Take the restored trades of ``entry_id`` that hold ``size``, newest first.
@@ -2834,6 +2869,7 @@ class BrokerPosition(PositionBase):
         if not self._restore_claims_open:
             return
         self._restore_claims_open = False
+        self._restored_open = ()
         rank = self._restored_rank
         last = len(rank)
         self.open_trades.sort(key=lambda trade: rank.get(id(trade), last))
