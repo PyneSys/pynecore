@@ -1,15 +1,14 @@
 //! Splitting the locals of one function into the variables they spell (`_Segments`).
 
-use std::collections::{HashMap, HashSet};
-
 use indexmap::IndexMap;
-use pyne_ast::walk::{children, walk};
+use pyne_ast::walk::{children, stack_children, walk};
 use pyne_ast::{Ast, Kind, NodeId};
 
 use super::facts::{
-    arg_name, args_of, def_name, no_fit_check, scope_header, spells_persistent, spells_series,
-    statement_lists,
+    FreeNames, arg_parts, args_of, def_name, name_id, no_fit_check, scope_header,
+    spells_persistent, spells_series, statement_lists,
 };
+use super::maps::{HashMap, HashSet};
 use crate::pine_type_rules::{UNKNOWN, elements_of, is_tuple, join, shape_conflict};
 
 /// Separator between a local's name and its segment number in a binding key
@@ -52,12 +51,12 @@ struct SegmentedName {
 /// The scan of one definition (`_Segments`).
 pub struct Segments<'a> {
     ast: &'a Ast,
-    excluded: HashSet<String>,
-    names: IndexMap<String, SegmentedName>,
+    excluded: HashSet<&'a str>,
+    names: IndexMap<&'a str, SegmentedName>,
     blocks: usize,
-    opened: HashMap<usize, Vec<String>>,
+    opened: HashMap<usize, Vec<&'a str>>,
     /// The nested scopes the body holds: what each reads from outside itself is
-    /// not split, which the caller settles with `exclude`
+    /// not split, which the caller hands to `result`
     pub scopes: Vec<NodeId>,
 }
 
@@ -65,37 +64,36 @@ impl<'a> Segments<'a> {
     pub fn new(ast: &'a Ast, node: NodeId, body: &[NodeId]) -> Segments<'a> {
         let mut scan = Segments {
             ast,
-            excluded: HashSet::new(),
+            excluded: HashSet::default(),
             names: IndexMap::new(),
             blocks: 0,
-            opened: HashMap::new(),
+            opened: HashMap::default(),
             scopes: Vec::new(),
         };
         if let Some(args) = args_of(ast, node) {
             for &arg in args.posonlyargs.iter().chain(args.args).chain(args.kwonlyargs) {
-                scan.excluded.insert(arg_name(ast, arg));
+                scan.excluded.insert(arg_parts(ast, arg).0);
             }
             for arg in [args.vararg, args.kwarg].into_iter().flatten() {
-                scan.excluded.insert(arg_name(ast, arg));
+                scan.excluded.insert(arg_parts(ast, arg).0);
             }
         }
         scan.body(body);
         scan
     }
 
-    /// Take names out of the split.
-    pub fn exclude<'n>(&mut self, names: impl IntoIterator<Item = &'n String>) {
-        self.excluded.extend(names.into_iter().cloned());
-    }
-
     /// The binding keys of the names that split (`result`): name node -> its key
     /// for every occurrence outside the name's first segment, and key -> the key
-    /// of the segment it replaced.
-    pub fn result(self) -> (HashMap<NodeId, String>, HashMap<String, String>) {
-        let mut keys = HashMap::new();
-        let mut parents = HashMap::new();
+    /// of the segment it replaced. `free` is what each of the nested `scopes` reads
+    /// from outside itself.
+    pub fn result(self, free: &[FreeNames]) -> (HashMap<NodeId, String>, HashMap<String, String>) {
+        let mut keys = HashMap::default();
+        let mut parents = HashMap::default();
         for (name, found) in &self.names {
-            if self.excluded.contains(name) || found.parents.len() < 2 {
+            if self.excluded.contains(name)
+                || found.parents.len() < 2
+                || free.iter().any(|(lexical, _)| lexical.contains(*name))
+            {
                 continue;
             }
             for &(node, index) in &found.nodes {
@@ -112,19 +110,12 @@ impl<'a> Segments<'a> {
         (keys, parents)
     }
 
-    fn name_of(&self, node: NodeId) -> Option<String> {
-        match self.ast.kind(node) {
-            Kind::Name { id, .. } => Some(id.clone()),
-            _ => None,
-        }
-    }
-
     fn plain(&mut self, node: NodeId) {
-        let Some(name) = self.name_of(node) else { return };
-        if self.excluded.contains(&name) {
+        let Some(name) = name_id(self.ast, node) else { return };
+        if self.excluded.contains(name) {
             return;
         }
-        match self.names.get_mut(&name) {
+        match self.names.get_mut(name) {
             Some(found) if found.block.is_some() => found.nodes.push((node, found.current)),
             _ => {
                 self.excluded.insert(name);
@@ -133,11 +124,11 @@ impl<'a> Segments<'a> {
     }
 
     fn declare(&mut self, node: NodeId, block: usize) {
-        let Some(name) = self.name_of(node) else { return };
-        if self.excluded.contains(&name) {
+        let Some(name) = name_id(self.ast, node) else { return };
+        if self.excluded.contains(name) {
             return;
         }
-        let found = self.names.entry(name.clone()).or_default();
+        let found = self.names.entry(name).or_default();
         if found.block.is_some_and(|open| open != block) {
             found.nodes.push((node, found.current));
             return;
@@ -154,11 +145,8 @@ impl<'a> Segments<'a> {
     }
 
     fn exclude_under(&mut self, node: NodeId) {
-        for sub in walk(self.ast, node) {
-            if let Kind::Name { id, .. } = self.ast.kind(sub) {
-                self.excluded.insert(id.clone());
-            }
-        }
+        let ast = self.ast;
+        self.excluded.extend(walk(ast, node).into_iter().filter_map(|sub| name_id(ast, sub)));
     }
 
     fn expr(&mut self, node: NodeId) {
@@ -174,7 +162,7 @@ impl<'a> Segments<'a> {
                 | Kind::SetComp { .. }
                 | Kind::DictComp { .. }
                 | Kind::GeneratorExp { .. } => self.exclude_under(current),
-                _ => stack.extend(children(self.ast, current).into_iter().rev()),
+                kind => stack_children(kind, &mut stack),
             }
         }
     }
@@ -185,7 +173,7 @@ impl<'a> Segments<'a> {
         }
         self.scopes.push(node);
         if !matches!(self.ast.kind(node), Kind::Lambda { .. }) {
-            self.excluded.insert(def_name(self.ast, node).to_string());
+            self.excluded.insert(def_name(self.ast, node));
         }
     }
 
@@ -208,12 +196,13 @@ impl<'a> Segments<'a> {
             self.expr(target);
             return;
         }
-        let read: HashSet<String> =
-            walk(self.ast, value).into_iter().filter_map(|sub| self.name_of(sub)).collect();
-        let mut seen: HashSet<String> = HashSet::new();
+        let ast = self.ast;
+        let read: HashSet<&str> =
+            walk(ast, value).into_iter().filter_map(|sub| name_id(ast, sub)).collect();
+        let mut seen: HashSet<&str> = HashSet::default();
         for name in names {
-            let Some(id) = self.name_of(name) else { continue };
-            if read.contains(&id) || seen.contains(&id) {
+            let Some(id) = name_id(ast, name) else { continue };
+            if read.contains(id) || seen.contains(id) {
                 self.plain(name);
             } else {
                 self.declare(name, block);
@@ -227,7 +216,7 @@ impl<'a> Segments<'a> {
             self.stmt(stmt, block);
         }
         for name in self.opened.remove(&block).unwrap_or_default() {
-            if let Some(found) = self.names.get_mut(&name) {
+            if let Some(found) = self.names.get_mut(name) {
                 found.block = None;
             }
         }
@@ -244,18 +233,18 @@ impl<'a> Segments<'a> {
     }
 
     fn stmt(&mut self, stmt: NodeId, block: usize) {
-        match self.ast.kind(stmt).clone() {
-            Kind::Assign { targets, value, .. } => {
+        match self.ast.kind(stmt) {
+            &Kind::Assign { ref targets, value, .. } => {
                 self.expr(value);
                 if targets.len() == 1 {
                     self.store(targets[0], value, block);
                 } else {
-                    for target in targets {
+                    for &target in targets {
                         self.expr(target);
                     }
                 }
             }
-            Kind::AnnAssign { target, annotation, value, .. } => {
+            &Kind::AnnAssign { target, annotation, value, .. } => {
                 self.expr(annotation);
                 if let Some(value) = value {
                     self.expr(value);
@@ -271,26 +260,33 @@ impl<'a> Segments<'a> {
                     _ => self.exclude_under(target),
                 }
             }
-            Kind::For { target, iter, body, orelse, .. }
-            | Kind::AsyncFor { target, iter, body, orelse, .. } => {
+            &Kind::For { target, iter, ref body, ref orelse, .. }
+            | &Kind::AsyncFor { target, iter, ref body, ref orelse, .. } => {
                 self.expr(iter);
                 let inner = self.new_block();
                 self.store(target, iter, inner);
-                self.block(&body, inner);
-                self.body(&orelse);
+                self.block(body, inner);
+                self.body(orelse);
             }
             Kind::While { test, body, orelse } => {
-                self.expr(test);
-                self.body(&body);
-                self.body(&orelse);
+                self.expr(*test);
+                self.body(body);
+                self.body(orelse);
             }
-            Kind::If { test, body, orelse } => {
-                self.expr(test);
-                self.body(&body);
-                self.body(&orelse);
+            Kind::If { .. } => {
+                // An `elif` arm is all its `else` holds, which declares nothing itself
+                let mut arm = stmt;
+                while let Kind::If { test, body, orelse } = self.ast.kind(arm) {
+                    self.expr(*test);
+                    self.body(body);
+                    match orelse[..] {
+                        [next] if matches!(self.ast.kind(next), Kind::If { .. }) => arm = next,
+                        _ => return self.body(orelse),
+                    }
+                }
             }
             Kind::With { items, body, .. } | Kind::AsyncWith { items, body, .. } => {
-                for item in items {
+                for &item in items {
                     if let Kind::WithItem { context_expr, optional_vars } = self.ast.kind(item) {
                         let (context, vars) = (*context_expr, *optional_vars);
                         self.expr(context);
@@ -299,27 +295,29 @@ impl<'a> Segments<'a> {
                         }
                     }
                 }
-                self.body(&body);
+                self.body(body);
             }
             Kind::FunctionDef { .. } | Kind::AsyncFunctionDef { .. } | Kind::ClassDef { .. } => {
                 self.scope(stmt);
             }
             Kind::Import { names, .. } | Kind::ImportFrom { names, .. } => {
-                for alias in names {
+                for &alias in names {
                     if let Kind::Alias { name, asname } = self.ast.kind(alias) {
                         let bound = asname.as_deref().unwrap_or(name);
-                        self.excluded.insert(bound.split('.').next().unwrap_or("").to_string());
+                        self.excluded.insert(bound.split('.').next().unwrap_or(""));
                     }
                 }
             }
-            Kind::Global { names } | Kind::Nonlocal { names } => self.excluded.extend(names),
+            Kind::Global { names } | Kind::Nonlocal { names } => {
+                self.excluded.extend(names.iter().map(String::as_str));
+            }
             kind if matches!(kind, Kind::Delete { .. })
                 || !statement_lists(self.ast, stmt).is_empty() =>
             {
                 for sub in walk(self.ast, stmt) {
                     match self.ast.kind(sub) {
                         Kind::Name { id, .. } => {
-                            self.excluded.insert(id.clone());
+                            self.excluded.insert(id);
                         }
                         Kind::FunctionDef { .. }
                         | Kind::AsyncFunctionDef { .. }
@@ -328,10 +326,10 @@ impl<'a> Segments<'a> {
                         Kind::ExceptHandler { name: Some(name), .. }
                         | Kind::MatchAs { name: Some(name), .. }
                         | Kind::MatchStar { name: Some(name) } => {
-                            self.excluded.insert(name.clone());
+                            self.excluded.insert(name);
                         }
                         Kind::MatchMapping { rest: Some(rest), .. } => {
-                            self.excluded.insert(rest.clone());
+                            self.excluded.insert(rest);
                         }
                         _ => {}
                     }

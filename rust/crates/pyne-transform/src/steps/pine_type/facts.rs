@@ -2,13 +2,14 @@
 //! their positions, the branch structure of the module body, and the small pure
 //! rules of `pine_type_infer.py`'s module level.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::VecDeque;
 use std::rc::Rc;
 
 use indexmap::IndexMap;
-use pyne_ast::walk::{children, walk};
+use pyne_ast::walk::{push_children, walk};
 use pyne_ast::{Ast, Constant, ExprContext, Kind, NodeId, Operator, Unsupported};
 
+use super::maps::{HashMap, HashSet};
 use crate::data;
 use crate::node_ids::node_id;
 use crate::pine_type_rules::{
@@ -398,12 +399,26 @@ pub fn spells_series(ast: &Ast, annotation: Option<NodeId>) -> bool {
 }
 
 fn spells(ast: &Ast, annotation: Option<NodeId>, heads: &[&str]) -> bool {
-    let Some(annotation) = annotation else { return false };
-    walk(ast, annotation).into_iter().any(|sub| match ast.kind(sub) {
-        Kind::Name { id, .. } => heads.contains(&id.as_str()),
-        Kind::Attribute { attr, .. } => heads.contains(&attr.as_str()),
-        _ => false,
-    })
+    let mut next = annotation;
+    let mut stack = Vec::new();
+    while let Some(sub) = next {
+        let kind = ast.kind(sub);
+        if let Kind::Name { id: name, .. } | Kind::Attribute { attr: name, .. } = kind
+            && heads.contains(&name.as_str())
+        {
+            return true;
+        }
+        push_children(kind, &mut stack);
+        next = stack.pop();
+    }
+    false
+}
+
+/// Add a name to a set that mostly holds it already.
+fn note(names: &mut HashSet<String>, name: &str) {
+    if !names.contains(name) {
+        names.insert(name.to_string());
+    }
 }
 
 fn decorated(ast: &Ast, node: NodeId, name: &str) -> bool {
@@ -428,7 +443,7 @@ pub fn is_exported(ast: &Ast, node: NodeId) -> bool {
 /// The names a module's own statements bind an `Exported()` proxy to, with how
 /// many times each (`_export_proxies`).
 pub fn export_proxies(ast: &Ast, body: &[NodeId]) -> HashMap<String, usize> {
-    let mut stores: HashMap<String, usize> = HashMap::new();
+    let mut stores: HashMap<String, usize> = HashMap::default();
     for &stmt in body {
         let targets: Vec<NodeId> = match ast.kind(stmt) {
             Kind::Assign { targets, value, .. } if is_export_proxy(ast, Some(*value)) => {
@@ -699,7 +714,7 @@ pub fn own_calls(ast: &Ast, node: NodeId) -> Vec<NodeId> {
             }
             _ => {}
         }
-        stack.extend(children(ast, current));
+        push_children(ast.kind(current), &mut stack);
     }
     calls.sort_by_key(|&call| site_order(ast, call));
     calls
@@ -758,9 +773,9 @@ pub fn scope_facts(ast: &Ast, node: NodeId) -> ScopeFacts {
         match ast.kind(current) {
             Kind::Name { id, ctx } => {
                 if *ctx == ExprContext::Load {
-                    facts.loaded.insert(id.clone());
+                    note(&mut facts.loaded, id);
                 } else {
-                    facts.bound.insert(id.clone());
+                    note(&mut facts.bound, id);
                 }
                 continue;
             }
@@ -791,13 +806,13 @@ pub fn scope_facts(ast: &Ast, node: NodeId) -> ScopeFacts {
             }
             _ => {}
         }
-        stack.extend(children(ast, current));
+        push_children(ast.kind(current), &mut stack);
     }
     while let Some(current) = headers.pop() {
         match ast.kind(current) {
             Kind::Name { id, ctx } => {
                 if *ctx == ExprContext::Load {
-                    facts.loaded.insert(id.clone());
+                    note(&mut facts.loaded, id);
                 }
                 continue;
             }
@@ -811,7 +826,7 @@ pub fn scope_facts(ast: &Ast, node: NodeId) -> ScopeFacts {
             }
             _ => {}
         }
-        headers.extend(children(ast, current));
+        push_children(ast.kind(current), &mut headers);
     }
     facts
 }
@@ -915,7 +930,7 @@ pub fn bound_positions(ast: &Ast, body: &[NodeId]) -> IndexMap<String, Vec<Pos>>
             Kind::MatchMapping { rest: Some(rest), .. } => record(rest, current),
             _ => {}
         }
-        stack.extend(children(ast, current));
+        push_children(ast.kind(current), &mut stack);
     }
     for positions in out.values_mut() {
         positions.sort();
@@ -1126,7 +1141,7 @@ pub struct Scan {
 }
 
 pub fn scan_tree(ast: &Ast, tree: NodeId) -> Result<Scan, Unsupported> {
-    let mut scan = Scan { annotations: IndexMap::new(), writes: HashMap::new() };
+    let mut scan = Scan { annotations: IndexMap::new(), writes: HashMap::default() };
     let mut todo: VecDeque<NodeId> = VecDeque::from([tree]);
     while let Some(node) = todo.pop_front() {
         match ast.kind(node) {
@@ -1147,11 +1162,7 @@ pub fn scan_tree(ast: &Ast, tree: NodeId) -> Result<Scan, Unsupported> {
             }
             _ => {}
         }
-        for child in children(ast, node) {
-            if !matches!(ast.kind(child), Kind::Name { .. } | Kind::Constant { .. }) {
-                todo.push_back(child);
-            }
-        }
+        push_children(ast.kind(node), &mut todo);
     }
     Ok(scan)
 }

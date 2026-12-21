@@ -245,8 +245,8 @@ Requests volume footprint data for the current bar.
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | ticks_per_row | int | Number of ticks per footprint row |
-| va_percent | int | Value Area percentage (default `70`) |
-| imbalance_percent | int | Buy/sell imbalance threshold percentage (default `300`) |
+| va_percent | float | Value Area percentage (default `70`) |
+| imbalance_percent | float | Buy/sell imbalance threshold percentage (default `300`) |
 
 **Returns:** `Footprint | na`.
 

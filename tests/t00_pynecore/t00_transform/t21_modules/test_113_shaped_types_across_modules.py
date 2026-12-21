@@ -337,6 +337,56 @@ by_name = method_call('scale', p, 2)
         'E0054', ('scale', 'Pivot'), "pass the method itself: 'method_call(scale, ...)'")]
 
 
+def __test_a_library_calls_its_own_export_by_name_on_an_imported_class__(tmp_path, monkeypatch):
+    """
+    A library's own export answers a method called by name on another module's class.
+
+    The runtime asks the module of the receiver's class first and the caller's
+    globals next, so the proxy the calling library binds is found, unless the
+    class's own module exports the name too
+    """
+    monkeypatch.syspath_prepend(tmp_path)
+    _write(tmp_path, 'shp_own_base', BASE_WITH_METHOD.replace('shp_f6_base', 'shp_own_base'))
+    library = _write(tmp_path, 'shp_own_lib', '''"""
+@pyne
+"""
+from pynecore.core.pine_export import Exported, export
+from pynecore.core.pine_method import method, method_call
+from pynecore.lib import script
+import shp_own_base as base
+
+__all__ = ['area', 'fill', 'run']
+area = Exported()
+fill = Exported()
+run = Exported()
+
+
+@script.library("own")
+def main():
+    @export
+    @method
+    def fill(p: base.Pivot, by: int):
+        return p.price > by
+
+    @export
+    @method
+    def area(p: base.Pivot, by: int):
+        return "own"
+
+    @export
+    def run(p: base.Pivot):
+        filled = method_call('fill', p, 2)
+        sized = method_call('area', p, 2)
+        return filled
+''')
+
+    _, table = _analysed(library)
+
+    assert table.diags == []
+    types = {name: binding.ty for name, binding in table.bindings['main·run'].items()}
+    assert (types['filled'], types['sized']) == (BOOL, INT)
+
+
 def _method_def(name: str, ret: str, value: str, proxy: bool = True) -> str:
     """One ``@method`` on ``Pivot``, bound to an ``Exported`` proxy or left bare."""
     bound = f'{name} = Exported()\n\n\n@export\n' if proxy else '\n'

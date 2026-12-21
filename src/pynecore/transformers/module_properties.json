@@ -1085,7 +1085,13 @@
     "delta": {
       "type": "variable"
     },
+    "get_row_by_price": {
+      "type": "variable"
+    },
     "poc": {
+      "type": "variable"
+    },
+    "rows": {
       "type": "variable"
     },
     "sell_volume": {
@@ -3562,6 +3568,12 @@
       "type": "variable"
     },
     "down_price": {
+      "type": "variable"
+    },
+    "has_buy_imbalance": {
+      "type": "variable"
+    },
+    "has_sell_imbalance": {
       "type": "variable"
     },
     "sell_volume": {

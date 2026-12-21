@@ -8,7 +8,7 @@ from ..errorcodes import NotAvailableError
 class Footprint:
     """
     Stores volume footprint data for a bar, including total buy/sell volume,
-    delta, and key price level rows (VAH, VAL, POC).
+    delta, the price rows and the key rows among them (VAH, VAL, POC).
 
     Obtained via ``request.footprint()``.
     """
@@ -40,3 +40,11 @@ class Footprint:
     def poc(self) -> VolumeRow:
         """Point of Control row."""
         raise NotAvailableError(function='footprint.poc')
+
+    def rows(self) -> list[VolumeRow]:
+        """All price rows, from the lowest to the highest."""
+        raise NotAvailableError(function='footprint.rows')
+
+    def get_row_by_price(self, price: float) -> VolumeRow:
+        """The row whose price range holds ``price``."""
+        raise NotAvailableError(function='footprint.get_row_by_price')

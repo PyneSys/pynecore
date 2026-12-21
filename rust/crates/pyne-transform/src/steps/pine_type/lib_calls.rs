@@ -1,7 +1,7 @@
 //! Calls into the lib registry: their shape, their type through the measured
 //! override forms, and the overload pins and implicit conversions they decide.
 
-use std::collections::HashSet;
+use std::rc::Rc;
 
 use indexmap::IndexMap;
 use pyne_ast::{Kind, NodeId, Unsupported};
@@ -9,6 +9,8 @@ use pyne_ast::{Kind, NodeId, Unsupported};
 use super::facts::{
     self, HLINE, WIDEN_HARMLESS, bound_arg, call_arity, fits, holds_na, keyword_parts, no_fit_check,
 };
+use super::maps::{HashSet, OrderedMap};
+use super::ty::Ty;
 use super::{Engine, R, Undecided};
 use crate::data::{self, LibEntry};
 use crate::pine_qualifier::{SERIES, SERIES_LENGTH_KEYWORD, WINDOW_CALLS, window_length};
@@ -183,7 +185,7 @@ pub(super) fn lib_impl_sig(entry: &LibEntry, slot: i64, size: i64) -> ImplSig {
 
 /// Every implementation of a registry group, in registration order, each with its
 /// registration index (`_lib_impl_sigs`).
-pub(super) fn lib_impl_sigs(entry: &LibEntry) -> Vec<ImplSig> {
+fn lib_impl_sigs(entry: &LibEntry) -> Vec<ImplSig> {
     let size = i64::try_from(entry.impls.len()).unwrap_or(-1);
     entry
         .impls
@@ -401,9 +403,10 @@ impl Engine<'_, '_> {
         // Only a group that dispatches has implementations to select among: the
         // others spell the types of one function, which every context runs
         let dispatches = data::dispatchers().contains(callee);
-        let impls: Option<Vec<ImplSig>> =
-            entry.filter(|entry| dispatches && entry.kind == "overloads").map(lib_impl_sigs);
-        let pin = self.pin(node, dispatches, impls.as_deref())?;
+        let impls = entry
+            .filter(|entry| dispatches && entry.kind == "overloads")
+            .map(|entry| self.lib_impls(callee, entry));
+        let pin = self.pin(node, dispatches, impls.as_ref().map(|impls| &impls[..]))?;
         let (_, args, keywords) = facts::call_parts(self.ast, node).expect("a call");
         let (args, keywords) = (args.to_vec(), keywords.to_vec());
         let ty = self.lib_call_type(callee, &args, &keywords, argc, pin.as_deref())?;
@@ -435,6 +438,16 @@ impl Engine<'_, '_> {
         Ok(ty)
     }
 
+    /// [`lib_impl_sigs`] of one group, worked out once.
+    fn lib_impls(&mut self, callee: &str, entry: &LibEntry) -> Rc<Vec<ImplSig>> {
+        if let Some(known) = self.lib_impls.get(callee) {
+            return known.clone();
+        }
+        let impls = Rc::new(lib_impl_sigs(entry));
+        self.lib_impls.insert(callee.to_string(), impls.clone());
+        impls
+    }
+
     /// Mark the typeless `na` literals a lib call passes to its string parameters
     /// (`_record_lib_na_args`).
     pub(super) fn record_lib_na_args(
@@ -444,6 +457,11 @@ impl Engine<'_, '_> {
         args: &[NodeId],
         keywords: &[NodeId],
     ) -> R<()> {
+        let typeless = |arg: NodeId| self.ty_of(arg) == TYPELESS;
+        let values = keywords.iter().map(|&keyword| keyword_parts(self.ast, keyword).1);
+        if !args.iter().copied().chain(values).any(typeless) {
+            return Ok(());
+        }
         for (name, declared, arg) in self.lib_bound_args(callee, entry, args, keywords) {
             if self.ty_of(arg) != TYPELESS {
                 continue;
@@ -547,11 +565,11 @@ impl Engine<'_, '_> {
 
     /// The parameter a positional `fill` argument binds to (`_fill_arg_name`).
     fn fill_arg_name(&self, positional: &[NodeId], index: usize) -> Option<String> {
-        let first = positional.first().map_or(VOID.to_string(), |&arg| self.ty_of(arg));
+        let first = positional.first().map_or(VOID.into(), |&arg| self.ty_of(arg));
         if first == HLINE {
             return (index == 3).then(|| "title".to_string());
         }
-        let third = positional.get(2).map_or(VOID.to_string(), |&arg| self.ty_of(arg));
+        let third = positional.get(2).map_or(VOID.into(), |&arg| self.ty_of(arg));
 
         let gradient = if third == TYPELESS && positional.len() > 4 {
             let fifth = self.ty_of(positional[4]);
@@ -600,10 +618,9 @@ impl Engine<'_, '_> {
         let (_, own_args, keywords) = facts::call_parts(self.ast, node).expect("a call");
         let positional_args: Vec<NodeId> = args.unwrap_or(own_args).to_vec();
         let keywords = keywords.to_vec();
-        let single = [entry.clone()];
         let impls: &[LibEntry] = match entry.kind.as_str() {
             "overloads" => &entry.impls,
-            "function" => &single,
+            "function" => std::slice::from_ref(entry),
             "value"
                 if entry.ty.as_deref().is_some_and(|ty| SCALARS.contains(&ty))
                     && !entry.callable =>
@@ -678,23 +695,22 @@ impl Engine<'_, '_> {
         if entry.kind != "function" {
             return Ok(true);
         }
-        let params = entry.params.clone().unwrap_or_default();
-        let names = entry.names.clone().unwrap_or_default();
-        let mut given: Vec<(String, String, NodeId)> = Vec::new();
-        for (index, &arg) in positional_args.iter().take(params.len()).enumerate() {
-            let name = names.get(index).cloned().unwrap_or_else(|| index.to_string());
-            given.push((name, params[index].clone(), arg));
-        }
+        let params = entry.params.as_deref().unwrap_or(&[]);
+        let names = entry.names.as_deref().unwrap_or(&[]);
+        // The position of each argument's parameter, and the argument
+        let mut given: Vec<(usize, NodeId)> =
+            positional_args.iter().copied().take(params.len()).enumerate().collect();
         for &keyword in &keywords {
             let (name, value) = keyword_parts(self.ast, keyword);
             if let Some(name) = name
                 && let Some(at) = names.iter().position(|known| known == name)
             {
-                given.push((name.to_string(), params[at].clone(), value));
+                given.push((at, value));
             }
         }
-        for (pname, declared, arg) in given {
-            if !SCALARS.contains(&declared.as_str()) {
+        for (at, arg) in given {
+            let declared = params[at].as_str();
+            if !SCALARS.contains(&declared) {
                 continue;
             }
             let passed = get_ty(self.ast, arg).to_string();
@@ -709,14 +725,15 @@ impl Engine<'_, '_> {
                     continue;
                 }
             }
-            if no_fit_check(&passed) || fits(&declared, &passed) {
+            if no_fit_check(&passed) || fits(declared, &passed) {
                 continue;
             }
+            let pname = names.get(at).cloned().unwrap_or_else(|| at.to_string());
             self.bad_call(
                 node,
                 callee,
                 &pynecore_codes::CALL_ARGUMENT_TYPE,
-                &[callee, &render_ty(&declared), &pname, &render_ty(&passed)],
+                &[callee, &render_ty(declared), &pname, &render_ty(&passed)],
             );
             return Ok(false);
         }
@@ -738,7 +755,7 @@ impl Engine<'_, '_> {
             && let Some(kw_shapes) = self.keyword_shapes(keywords)
             && !args.iter().any(|&arg| facts::is_starred(self.ast, arg))
         {
-            shapes = args.iter().map(|&arg| self.ty_of(arg)).collect();
+            shapes = args.iter().map(|&arg| self.ty_of(arg).to_string()).collect();
             if let Some(impls) = impls {
                 let quals: Vec<u8> = args.iter().map(|&arg| self.qual(arg)).collect();
                 let kw_quals = self.keyword_quals(keywords);
@@ -820,7 +837,7 @@ impl Engine<'_, '_> {
             let context = self.context();
             self.undecided
                 .entry(nid)
-                .or_insert_with(|| (node, IndexMap::new()))
+                .or_insert_with(|| (node, OrderedMap::default()))
                 .1
                 .insert(context, verdict);
         }
@@ -901,7 +918,7 @@ impl Engine<'_, '_> {
     pub(super) fn history_pin(&mut self, node: NodeId) -> R<Option<String>> {
         let ty = match facts::call_parts(self.ast, node) {
             Some((_, args, _)) if !args.is_empty() => self.ty_of(args[0]),
-            _ => UNKNOWN.to_string(),
+            _ => UNKNOWN.into(),
         };
         let collection = is_array(&ty) || is_matrix(&ty) || is_map(&ty);
         self.record_pin(node, collection.then(|| COLLECTION_HISTORY.to_string()), false, false)
@@ -927,16 +944,14 @@ impl Engine<'_, '_> {
         let context = self.context();
         let seen = self.pins.entry(nid).or_default();
         seen.insert(context, pin.clone());
-        let seen = seen.clone();
         if let Some(Some(sink)) = self.pin_sink.last() {
             self.results[*sink].pins.insert(nid, pin.clone());
         }
-        let distinct: HashSet<&Option<String>> = seen.values().collect();
-        let agreed = distinct.len() == 1;
+        let agreed = seen.values().all(|other| *other == pin);
         set_pin(self.ast, node, if agreed { pin.as_deref() } else { None });
-        let pairs: Vec<(i64, Option<String>)> =
-            seen.iter().map(|(&cid, pin)| (cid, pin.clone())).collect();
-        set_pins(self.ast, node, if agreed { None } else { Some(&pairs) });
+        let pairs: Option<Vec<(i64, Option<String>)>> =
+            (!agreed).then(|| seen.iter().map(|(&cid, pin)| (cid, pin.clone())).collect());
+        set_pins(self.ast, node, pairs.as_deref());
         if diagnose {
             self.pin_reports.insert(nid, node);
             self.pin_settled.entry(nid).or_default().insert(context, settled);
@@ -1059,22 +1074,22 @@ impl Engine<'_, '_> {
         &mut self,
         declared: &str,
         value: NodeId,
-        value_ty: &str,
-    ) -> R<String> {
-        if value_ty == TYPELESS {
+        value_ty: &Ty,
+    ) -> R<Ty> {
+        if *value_ty == TYPELESS {
             let kind = facts::na_widen(declared);
             self.record_widen(value, kind.clone())?;
             return Ok(if kind.is_some() && holds_na(self.ast, value) {
-                declared.to_string()
+                declared.into()
             } else {
-                value_ty.to_string()
+                value_ty.clone()
             });
         }
         let Some((func, args, keywords)) = facts::call_parts(self.ast, value) else {
-            return Ok(value_ty.to_string());
+            return Ok(value_ty.clone());
         };
         // `map.new<K, V>()` with its template dropped builds a bare object
-        let bare_map = value_ty == OBJECT
+        let bare_map = *value_ty == OBJECT
             && is_map(declared)
             && args.is_empty()
             && keywords.is_empty()
@@ -1086,12 +1101,12 @@ impl Engine<'_, '_> {
                 || (held == TYPELESS && facts::na_widen(element).is_some());
             let same_kind = (is_array(declared) && is_array(value_ty))
                 || (is_matrix(declared) && is_matrix(value_ty));
-            if value_ty == declared || !convertible || !same_kind {
-                return Ok(value_ty.to_string());
+            if *value_ty == *declared || !convertible || !same_kind {
+                return Ok(value_ty.clone());
             }
-            let Some(callee) = self.lib_name(func) else { return Ok(value_ty.to_string()) };
+            let Some(callee) = self.lib_name(func) else { return Ok(value_ty.clone()) };
             let Some(positions) = constructor_elements(&callee) else {
-                return Ok(value_ty.to_string());
+                return Ok(value_ty.clone());
             };
             for arg in self.element_args(&callee, value, positions) {
                 let arg_ty = self.ty_of(arg);
@@ -1102,11 +1117,9 @@ impl Engine<'_, '_> {
                 }
             }
         }
-        if let Some(nid) = self.nid(value) {
-            self.ty.insert(nid, declared.to_string());
-        }
+        self.set_walked_ty(value, declared.into());
         crate::pine_type_rules::set_ty(self.ast, value, declared);
-        Ok(declared.to_string())
+        Ok(declared.into())
     }
 
     /// The arguments a container constructor places as elements (`_element_args`).
@@ -1160,7 +1173,7 @@ impl Engine<'_, '_> {
             _ => {}
         }
         let Some(argc) = argc else { return Ok(UNKNOWN.to_string()) };
-        let impls: Vec<ImplSig> = lib_impl_sigs(entry);
+        let impls = self.lib_impls(callee, entry);
         let shapes = self.shapes(args);
         let kw_shapes = self.keyword_shapes(keywords);
         if let Some(choice) = self.choice(&impls, pin, shapes.as_deref(), kw_shapes.as_ref()) {
@@ -1280,7 +1293,7 @@ impl Engine<'_, '_> {
                     return Ok(Some(array_of(element_of(&base))));
                 }
                 if is_matrix(&other) || SCALARS.contains(&other.as_str()) {
-                    return Ok(Some(base));
+                    return Ok(Some(base.to_string()));
                 }
                 Ok(None)
             }
@@ -1390,7 +1403,7 @@ impl Engine<'_, '_> {
                     if put_kind == "map" { value_of(&base) } else { VOID }.to_string(),
                 ));
             }
-            return Ok(Some(base));
+            return Ok(Some(base.to_string()));
         }
         let receiver = bound_arg(self.ast, args, keywords, 0, names);
         if other == UNCHECKED {
@@ -1404,11 +1417,10 @@ impl Engine<'_, '_> {
             }
             if let Some(receiver) = receiver
                 && matches!(self.kind(receiver), Kind::Name { .. })
+                && let Some((frame, index)) = self.lookup_node(receiver)
             {
-                let key = self.key(receiver);
-                if let Some(found) = self.lookup_mut(&key) {
-                    found.ty = UNCHECKED.to_string();
-                }
+                let qual = self.frames[frame].names[index].qual;
+                self.settle(frame, index, UNCHECKED, qual);
             }
             return Ok(Some(UNCHECKED.to_string()));
         }
@@ -1457,11 +1469,13 @@ impl Engine<'_, '_> {
         }
         if let Some(receiver) = receiver
             && let Kind::Name { .. } = self.kind(receiver)
-            && let Some(found) = self.lookup_mut(&self.key(receiver))
+            && let Some((frame, index)) = self.lookup_node(receiver)
+            && let found = &mut self.frames[frame].names[index]
             && found.ty != UNKNOWN
         {
-            found.ty = UNKNOWN.to_string();
             found.unknown = Some(unknown);
+            let qual = found.qual;
+            self.settle(frame, index, UNKNOWN, qual);
         }
         Ok(Some(UNKNOWN.to_string()))
     }
@@ -1484,10 +1498,7 @@ impl Engine<'_, '_> {
             && is_digits(index)
         {
             let at: usize = index.parse().ok()?;
-            return Some(match bound_arg(self.ast, args, keywords, at, names) {
-                None => UNKNOWN.to_string(),
-                Some(argument) => self.ty_of(argument),
-            });
+            return Some(self.arg_ty(args, keywords, at, names).to_string());
         }
         for &shape in SHAPE_FORMS {
             if let Some(index) = form.strip_prefix(shape)
@@ -1509,9 +1520,9 @@ impl Engine<'_, '_> {
         keywords: &[NodeId],
         index: usize,
         names: Option<&[String]>,
-    ) -> String {
+    ) -> Ty {
         match bound_arg(self.ast, args, keywords, index, names) {
-            None => UNKNOWN.to_string(),
+            None => UNKNOWN.into(),
             Some(argument) => self.ty_of(argument),
         }
     }
@@ -1524,11 +1535,11 @@ impl Engine<'_, '_> {
         argc: Option<i64>,
     ) -> Option<Vec<String>> {
         argc?;
-        let mut passed: Vec<String> = args.iter().map(|&arg| self.ty_of(arg)).collect();
+        let mut passed: Vec<String> = args.iter().map(|&arg| self.ty_of(arg).to_string()).collect();
         for &keyword in keywords {
             let (name, value) = keyword_parts(self.ast, keyword);
             if name.is_some() {
-                passed.push(self.ty_of(value));
+                passed.push(self.ty_of(value).to_string());
             }
         }
         Some(passed)
@@ -1539,7 +1550,7 @@ impl Engine<'_, '_> {
         if args.iter().any(|&arg| facts::is_starred(self.ast, arg)) {
             return None;
         }
-        Some(args.iter().map(|&arg| self.ty_of(arg)).collect())
+        Some(args.iter().map(|&arg| self.ty_of(arg).to_string()).collect())
     }
 
     /// The static type of each keyword argument, by parameter name (`_keyword_shapes`).
@@ -1560,7 +1571,7 @@ impl Engine<'_, '_> {
         for &keyword in keywords {
             let (name, value) = keyword_parts(self.ast, keyword);
             let name = name?;
-            out.insert(name.to_string(), self.ty_of(value));
+            out.insert(name.to_string(), self.ty_of(value).to_string());
         }
         Some(out)
     }

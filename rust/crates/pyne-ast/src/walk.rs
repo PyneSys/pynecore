@@ -32,6 +32,13 @@ pub fn push_children(kind: &Kind, out: &mut impl Extend<NodeId>) {
     }
 }
 
+/// Push the direct children of a node onto a stack that pops them in field order.
+pub fn stack_children(kind: &Kind, stack: &mut Vec<NodeId>) {
+    let start = stack.len();
+    push_children(kind, stack);
+    stack[start..].reverse();
+}
+
 /// The direct child nodes, as `ast.iter_child_nodes` yields them.
 pub fn children(ast: &Ast, id: NodeId) -> Vec<NodeId> {
     let mut out = Vec::new();
@@ -104,19 +111,13 @@ pub fn walk_statements(ast: &Ast, root: NodeId) -> Vec<NodeId> {
 /// Every descendant in pre-order, not yielding or entering nodes `stop` accepts.
 pub fn descendants(ast: &Ast, root: NodeId, stop: &dyn Fn(&Kind) -> bool) -> Vec<NodeId> {
     let mut out = Vec::new();
-    let mut stack: Vec<std::vec::IntoIter<NodeId>> = vec![children(ast, root).into_iter()];
-    while let Some(top) = stack.last_mut() {
-        match top.next() {
-            Some(child) => {
-                if stop(ast.kind(child)) {
-                    continue;
-                }
-                out.push(child);
-                stack.push(children(ast, child).into_iter());
-            }
-            None => {
-                stack.pop();
-            }
+    let mut stack = Vec::new();
+    stack_children(ast.kind(root), &mut stack);
+    while let Some(id) = stack.pop() {
+        let kind = ast.kind(id);
+        if !stop(kind) {
+            out.push(id);
+            stack_children(kind, &mut stack);
         }
     }
     out

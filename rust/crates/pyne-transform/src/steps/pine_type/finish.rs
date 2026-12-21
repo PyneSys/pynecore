@@ -1,15 +1,15 @@
 //! The stamps written once every body is walked: the window machines, the
 //! per-instance conversion sites, the instance vectors, and the pin suppression.
 
-use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use indexmap::IndexMap;
-use pyne_ast::walk::{children, copy_location, walk};
+use pyne_ast::walk::{copy_location, stack_children, walk};
 use pyne_ast::{Constant, ExprContext, Int, Kind, NodeId, Value};
 
 use super::facts::{self, WIDEN_HARMLESS, own_calls, per_context, vector_widen};
 use super::lib_calls::COLLECTION_HISTORY;
+use super::maps::{HashMap, HashSet, OrderedMap};
 use super::{Engine, R};
 use crate::pine_qualifier::{get_series_lens, set_series_len, set_series_lens};
 use crate::pine_type_rules::{
@@ -52,10 +52,10 @@ struct Vectors<'e> {
     param_kinds: HashMap<NodeId, HashMap<i64, Option<String>>>,
     memo: HashMap<(String, i64), Rc<Vec<Entry>>>,
     widens: HashMap<NodeId, Widens>,
-    series_len: &'e IndexMap<i64, IndexMap<i64, bool>>,
-    pins: &'e HashMap<i64, IndexMap<i64, Option<String>>>,
+    series_len: &'e OrderedMap<i64, OrderedMap<i64, bool>>,
+    pins: &'e HashMap<i64, OrderedMap<i64, Option<String>>>,
     callee_key: &'e HashMap<i64, String>,
-    call_ctx: &'e HashMap<i64, IndexMap<i64, i64>>,
+    call_ctx: &'e HashMap<i64, OrderedMap<i64, i64>>,
 }
 
 impl Vectors<'_> {
@@ -184,8 +184,8 @@ impl Engine<'_, '_> {
     /// Report the per-instance conversions some instance cannot be given
     /// (`_report_unhandled_widens`).
     pub(super) fn report_unhandled_widens(&mut self) -> R<()> {
-        let mut placed: HashSet<NodeId> = HashSet::new();
-        let mut varying_sites: HashSet<i64> = HashSet::new();
+        let mut placed: HashSet<NodeId> = HashSet::default();
+        let mut varying_sites: HashSet<i64> = HashSet::default();
         for definitions in self.defs.values() {
             for &definition in definitions {
                 for site in get_varying(self.ast, definition).unwrap_or_default() {
@@ -279,9 +279,9 @@ impl Engine<'_, '_> {
             .iter()
             .flat_map(|key| self.defs.get(key).cloned().unwrap_or_default())
             .collect();
-        let mut cids: HashMap<String, Vec<i64>> = HashMap::new();
-        let mut impl_cids: HashMap<i64, Vec<i64>> = HashMap::new();
-        let mut context_params: HashMap<i64, &[String]> = HashMap::new();
+        let mut cids: HashMap<String, Vec<i64>> = HashMap::default();
+        let mut impl_cids: HashMap<i64, Vec<i64>> = HashMap::default();
+        let mut context_params: HashMap<i64, &[String]> = HashMap::default();
         for (memo_key, &index) in &self.contexts {
             let result = &self.results[index];
             cids.entry(result.key.clone()).or_default().push(result.cid);
@@ -295,9 +295,9 @@ impl Engine<'_, '_> {
         // A declared series -- a parameter, then the local declarations -- whose
         // history kind differs per context: the merged type of the name answers
         // neither, so each instance is told
-        let mut param_kinds: HashMap<NodeId, HashMap<i64, Option<String>>> = HashMap::new();
-        let mut param_sites: HashMap<String, Vec<NodeId>> = HashMap::new();
-        let no_kinds = HashMap::new();
+        let mut param_kinds: HashMap<NodeId, HashMap<i64, Option<String>>> = HashMap::default();
+        let mut param_sites: HashMap<String, Vec<NodeId>> = HashMap::default();
+        let no_kinds = HashMap::default();
         for (key, &node) in &targets {
             let key_cids = cids.get(key).map(Vec::as_slice).unwrap_or(&[]);
             let mut declared: Vec<(NodeId, HashMap<i64, Option<String>>)> = Vec::new();
@@ -328,7 +328,7 @@ impl Engine<'_, '_> {
         }
         let own: IndexMap<String, Vec<NodeId>> =
             targets.iter().map(|(key, &node)| (key.clone(), own_calls(self.ast, node))).collect();
-        let mut owner: HashMap<i64, String> = HashMap::new();
+        let mut owner: HashMap<i64, String> = HashMap::default();
         for (key, calls) in &own {
             for &call in calls {
                 if let Some(nid) = facts::nid(self.ast, call) {
@@ -336,7 +336,7 @@ impl Engine<'_, '_> {
                 }
             }
         }
-        let mut impl_owner: HashMap<i64, i64> = HashMap::new();
+        let mut impl_owner: HashMap<i64, i64> = HashMap::default();
         for &imp in &impls {
             let Some(impl_nid) = facts::nid(self.ast, imp) else { continue };
             for call in own_calls(self.ast, imp) {
@@ -357,25 +357,32 @@ impl Engine<'_, '_> {
         let mut vectors = Vectors {
             varying,
             param_kinds,
-            memo: HashMap::new(),
-            widens: HashMap::new(),
+            memo: HashMap::default(),
+            widens: HashMap::default(),
             series_len: &self.series_len,
             pins: &self.pins,
             callee_key: &self.callee_key,
             call_ctx: &self.call_ctx,
         };
-        let empty = HashSet::new();
+        let empty = HashSet::default();
+        let own: IndexMap<String, Vec<(NodeId, bool)>> = own
+            .into_iter()
+            .map(|(key, calls)| {
+                let calls = calls.into_iter().map(|call| (call, per_context(ast, call)));
+                (key, calls.collect())
+            })
+            .collect();
         let mut changed = true;
         while changed {
             changed = false;
             for (key, calls) in &own {
                 let mut found: Vec<NodeId> = param_sites[key].clone();
-                for &call in calls {
-                    if per_context(ast, call) {
+                for &(call, varies) in calls {
+                    if varies {
                         found.push(call);
                         continue;
                     }
-                    let mut seen: HashSet<Entry> = HashSet::new();
+                    let mut seen: HashSet<Entry> = HashSet::default();
                     for &cid in cids.get(key).map(Vec::as_slice).unwrap_or(&[]) {
                         seen.insert(vectors.entry_of(ast, call, cid, &empty));
                     }
@@ -398,7 +405,7 @@ impl Engine<'_, '_> {
         let mut vector_stamps: Vec<(NodeId, Value)> = Vec::new();
         // The call sites that hand the instance they create a constant vector; the
         // module body's own sites are raw calls, which hand nothing
-        let mut handing: HashSet<i64> = HashSet::new();
+        let mut handing: HashSet<i64> = HashSet::default();
         if any_varying {
             let per_instance: HashSet<NodeId> =
                 vectors.varying.values().flatten().copied().collect();
@@ -444,7 +451,7 @@ impl Engine<'_, '_> {
         let delivered = if any_varying {
             self.delivered_sites(&vectors.varying, &cids, &handing)
         } else {
-            HashSet::new()
+            HashSet::default()
         };
         self.delivered = delivered;
         for (node, sites) in stamps {
@@ -474,7 +481,7 @@ impl Engine<'_, '_> {
             .filter(|&&site| is_call(site))
             .filter_map(|&site| facts::nid(ast, site))
             .collect();
-        let mut created: HashSet<i64> = HashSet::new();
+        let mut created: HashSet<i64> = HashSet::default();
         let mut undelivered: HashSet<i64> = self.unvectored.clone();
         for (site_nid, per_caller) in &self.call_ctx {
             created.extend(per_caller.values().copied());
@@ -561,9 +568,7 @@ pub(super) fn series_locals(ast: &pyne_ast::Ast, node: NodeId) -> Vec<NodeId> {
             }
             _ => {}
         }
-        let mut kids = children(ast, current);
-        kids.reverse();
-        stack.extend(kids);
+        stack_children(ast.kind(current), &mut stack);
     }
     found
 }

@@ -340,8 +340,8 @@ def seed(source=None, symbol=None, expression=None,
 
 # Order-flow data is unavailable: the parameters are Pine signature parity only
 # noinspection PyUnusedParameter
-def footprint(ticks_per_row: int, va_percent: int = 70,
-              imbalance_percent: int = 300) -> Footprint | NA[Footprint]:
+def footprint(ticks_per_row: int, va_percent: float = 70,
+              imbalance_percent: float = 300) -> Footprint | NA[Footprint]:
     """
     Request volume footprint data for the current bar.
 

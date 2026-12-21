@@ -2218,13 +2218,7 @@ fn keyword_bound<S: AsRef<str>>(
         filled.push(position);
         bound.push((declared_at(position), given.clone()));
     }
-    if imp
-        .fits
-        .chars()
-        .take(imp.params.len())
-        .enumerate()
-        .any(|(position, fit)| fit == FIT_REQUIRED && !filled.contains(&position))
-    {
+    if (0..imp.required).any(|position| !filled.contains(&position)) {
         return None;
     }
     Some(bound)

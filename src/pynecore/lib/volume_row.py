@@ -65,3 +65,27 @@ def total_volume(id: VolumeRow) -> float:
     :return: Total volume
     """
     return id.total_volume()
+
+
+# noinspection PyShadowingBuiltins
+def has_buy_imbalance(id: VolumeRow) -> bool:
+    """
+    Whether the row has a buy imbalance: its buy volume exceeds the sell volume
+    of the row below by the imbalance percentage of ``request.footprint()``.
+
+    :param id: VolumeRow object
+    :return: True if the row has a buy imbalance
+    """
+    return id.has_buy_imbalance()
+
+
+# noinspection PyShadowingBuiltins
+def has_sell_imbalance(id: VolumeRow) -> bool:
+    """
+    Whether the row has a sell imbalance: its sell volume exceeds the buy volume
+    of the row above by the imbalance percentage of ``request.footprint()``.
+
+    :param id: VolumeRow object
+    :return: True if the row has a sell imbalance
+    """
+    return id.has_sell_imbalance()

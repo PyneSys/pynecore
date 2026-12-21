@@ -1,12 +1,13 @@
 //! Statements, stores and the loop fixpoint.
 
-use indexmap::IndexMap;
 use pyne_ast::walk::children;
 use pyne_ast::{Kind, NodeId};
 
 use super::facts::{
     self, enumerated, is_export_proxy, map_items, no_fit_check, spells_persistent, spells_series,
 };
+use super::maps::HashSet;
+use super::ty::Ty;
 use super::{Engine, Frame, R};
 use crate::pine_qualifier::{CONST, SERIES};
 use crate::pine_type_rules::{
@@ -35,16 +36,17 @@ impl Engine<'_, '_> {
     }
 
     fn stmt(&mut self, stmt: NodeId) -> R<()> {
-        match self.kind(stmt).clone() {
+        match self.kind(stmt) {
             Kind::FunctionDef { .. } | Kind::AsyncFunctionDef { .. } => self.definition(stmt)?,
-            Kind::Assign { targets, value, .. } => {
+            &Kind::Assign { ref targets, value, .. } => {
+                let targets = targets.clone();
                 let mut ty = self.expr(value)?;
                 if targets.len() == 1 {
                     ty = self.leading(targets[0], ty, value);
                 }
                 if targets.len() == 1
                     && let Kind::Name { .. } = self.kind(targets[0])
-                    && let Some(found) = self.lookup(&self.continued_key(&self.key(targets[0])))
+                    && let Some(found) = self.lookup(&self.continued_key(self.key(targets[0])))
                 {
                     let declared = found.ty.clone();
                     ty = self.declared_constructor(&declared, value, &ty)?;
@@ -56,7 +58,7 @@ impl Engine<'_, '_> {
                         && let Kind::Name { .. } = self.kind(target)
                         && let Kind::Call { func, args, .. } = self.kind(value).clone()
                     {
-                        let id = self.key(target);
+                        let id = self.key(target).to_string();
                         let what = match self.kind(func) {
                             Kind::Name { id, .. } => id.clone(),
                             _ => "pine_loop".to_string(),
@@ -67,8 +69,8 @@ impl Engine<'_, '_> {
                     }
                 }
             }
-            Kind::AnnAssign { target, annotation, value, .. } => {
-                let mut declared = Some(self.annotation_type(Some(annotation))?);
+            &Kind::AnnAssign { target, annotation, value, .. } => {
+                let mut declared: Option<Ty> = Some(self.annotation_type(Some(annotation))?.into());
                 let mut value_ty = match value {
                     Some(value) => Some(self.expr(value)?),
                     None => None,
@@ -94,7 +96,7 @@ impl Engine<'_, '_> {
                         &format!("declare it {}, or assign {}", render_ty(ty), render_ty(was)),
                     );
                     unknown = Some(self.unknown("type-mismatch", target, &spelled));
-                    declared = Some(UNKNOWN.to_string());
+                    declared = Some(UNKNOWN.into());
                 }
                 if let Some(declared) = declared {
                     let source = value.unwrap_or(stmt);
@@ -115,7 +117,7 @@ impl Engine<'_, '_> {
                     self.frames[top].declared_series.insert(id);
                 }
             }
-            Kind::AugAssign { target, op, value } => {
+            &Kind::AugAssign { target, op, value } => {
                 let value_ty = self.expr(value)?;
                 let current = self.target_type(target)?;
                 let qual = self.target_qual(target).max(self.qual(value));
@@ -125,27 +127,27 @@ impl Engine<'_, '_> {
                 }
                 self.store(target, &result, stmt, false, None, qual, false, false)?;
             }
-            Kind::Return { value } => {
+            &Kind::Return { value } => {
                 let mut qual = CONST;
                 if let Some(value) = value {
                     self.expr(value)?;
                     qual = self.qual(value);
                 }
-                if let Some(nid) = self.nid(stmt) {
+                if self.nid(stmt).is_some() {
                     let enclosing = self.conds.iter().max().copied().unwrap_or(CONST);
-                    self.q.insert(nid, qual.max(enclosing));
+                    self.q[stmt.0 as usize] = Some(qual.max(enclosing));
                 }
             }
-            Kind::If { test, body, orelse } => {
-                self.expr(test)?;
-                self.conds.push(self.qual(test));
-                let walked = self.body(&body).and_then(|_| self.body(&orelse));
-                self.conds.pop();
+            Kind::If { .. } => {
+                let outer = self.conds.len();
+                let walked = self.arms(stmt);
+                self.conds.truncate(outer);
                 walked?;
             }
             Kind::While { .. } => self.run_loop(stmt, LoopPass::While(stmt))?,
-            Kind::For { target: _, iter, body, orelse, .. }
-            | Kind::AsyncFor { target: _, iter, body, orelse, .. } => {
+            &Kind::For { iter, ref body, ref orelse, .. }
+            | &Kind::AsyncFor { iter, ref body, ref orelse, .. } => {
+                let (body, orelse) = (body.clone(), orelse.clone());
                 let mut iter_ty = self.expr(iter)?;
                 if SCALARS.contains(&iter_ty.as_str()) {
                     let spelled = self.unparse_prefix(iter, 40)?;
@@ -158,7 +160,7 @@ impl Engine<'_, '_> {
                         &rendered,
                         "loop over range(...) or an array",
                     );
-                    iter_ty = UNKNOWN.to_string();
+                    iter_ty = UNKNOWN.into();
                 }
                 self.store_iteration(stmt, &iter_ty)?;
                 self.conds.push(self.qual(iter));
@@ -167,33 +169,38 @@ impl Engine<'_, '_> {
                 walked?;
                 self.body(&orelse)?;
             }
-            Kind::Expr { value } => {
+            &Kind::Expr { value } => {
                 self.expr(value)?;
             }
             Kind::With { items, body, .. } | Kind::AsyncWith { items, body, .. } => {
+                let (items, body) = (items.clone(), body.clone());
                 for item in items {
-                    if let Kind::WithItem { context_expr, .. } = self.kind(item).clone() {
+                    if let &Kind::WithItem { context_expr, .. } = self.kind(item) {
                         self.expr(context_expr)?;
                     }
                 }
                 self.body(&body)?;
             }
             Kind::Try { body, handlers, orelse, finalbody } => {
+                let (body, handlers) = (body.clone(), handlers.clone());
+                let (orelse, finalbody) = (orelse.clone(), finalbody.clone());
                 self.body(&body)?;
                 for handler in handlers {
-                    if let Kind::ExceptHandler { body, .. } = self.kind(handler).clone() {
-                        self.body(&body)?;
+                    if let Kind::ExceptHandler { body, .. } = self.kind(handler) {
+                        self.body(&body.clone())?;
                     }
                 }
                 self.body(&orelse)?;
                 self.body(&finalbody)?;
             }
-            Kind::Match { subject, cases } => {
+            &Kind::Match { subject, ref cases } => {
+                let cases = cases.clone();
                 self.expr(subject)?;
                 for case in cases {
-                    let Kind::MatchCase { guard, body, .. } = self.kind(case).clone() else {
+                    let &Kind::MatchCase { guard, ref body, .. } = self.kind(case) else {
                         continue;
                     };
+                    let body = body.clone();
                     let mut condition = self.qual(subject);
                     if let Some(guard) = guard {
                         self.expr(guard)?;
@@ -218,13 +225,31 @@ impl Engine<'_, '_> {
         Ok(())
     }
 
+    /// Walk an `if` and the chain of `elif` arms in its `else`, each arm under the
+    /// conditions before it; the caller takes the conditions back.
+    fn arms(&mut self, stmt: NodeId) -> R<()> {
+        let mut arm = stmt;
+        while let &Kind::If { test, ref body, ref orelse } = self.kind(arm) {
+            let (body, orelse) = (body.clone(), orelse.clone());
+            self.expr(test)?;
+            self.conds.push(self.qual(test));
+            self.body(&body)?;
+            match orelse[..] {
+                [next] => arm = next,
+                _ => return self.body(&orelse),
+            }
+        }
+        self.stmt(arm)
+    }
+
     /// One pass of a loop.
     fn loop_pass(&mut self, pass: LoopPass<'_>) -> R<()> {
         match pass {
             LoopPass::While(stmt) => {
-                let Kind::While { test, body, .. } = self.kind(stmt).clone() else {
+                let &Kind::While { test, ref body, .. } = self.kind(stmt) else {
                     return Ok(());
                 };
+                let body = body.clone();
                 self.expr(test)?;
                 self.conds.push(self.qual(test));
                 let walked = self.body(&body);
@@ -265,31 +290,32 @@ impl Engine<'_, '_> {
         self.loop_stack.push(stmt);
         let mut outcome = Ok(());
         for _ in 0..super::MAX_LOOP_PASSES {
-            let before = self.snapshot();
-            if let Err(err) = self.loop_pass(pass) {
-                outcome = Err(err);
-                break;
-            }
-            if self.snapshot() == before {
+            let start = self.changed.len();
+            outcome = self.loop_pass(pass);
+            if outcome.is_err() || !self.moved_since(start) {
                 break;
             }
         }
         self.loop_stack.pop();
+        if self.loop_stack.is_empty() {
+            self.changed.clear();
+        }
         outcome
     }
 
-    /// The bindings every live scope holds right now, type and qualifier (`_snapshot`).
-    fn snapshot(&self) -> Vec<IndexMap<String, (String, u8)>> {
-        self.stack
-            .iter()
-            .map(|&frame| {
-                self.frames[frame]
-                    .names
-                    .iter()
-                    .map(|(name, binding)| (name.clone(), (binding.ty.clone(), binding.qual)))
-                    .collect()
-            })
-            .collect()
+    /// Whether a binding of a live scope has another type or qualifier than it had when
+    /// [`Engine::changed`] was `start` long (two `_snapshot`s that differ).
+    fn moved_since(&self, start: usize) -> bool {
+        // The first change of a binding holds what it had at the start
+        let mut seen = HashSet::default();
+        self.changed[start..].iter().any(|(frame, index, was)| {
+            self.stack.contains(frame)
+                && seen.insert((frame, index))
+                && was.as_ref().is_none_or(|(ty, qual)| {
+                    let now = &self.frames[*frame].names[*index];
+                    now.ty != *ty || now.qual != *qual
+                })
+        })
     }
 
     /// Bind an assignment target, recursing into tuple and list targets (`_store`).
@@ -305,9 +331,9 @@ impl Engine<'_, '_> {
         persistent: bool,
         declared: bool,
     ) -> R<()> {
-        match self.kind(target).clone() {
+        match self.kind(target) {
             Kind::Name { .. } => {
-                let id = self.key(target);
+                let id = self.key(target).to_string();
                 let mut ty = ty.to_string();
                 if (ty == UNKNOWN || ty == UNCHECKED) && !declared {
                     // ``float x = 0.0`` then ``x := f()`` with f's type unknown here:
@@ -343,13 +369,13 @@ impl Engine<'_, '_> {
                 self.stamp(target, if is_tuple(ty) { ty } else { OBJECT });
                 self.distribute(target, ty, source, qual)?;
             }
-            Kind::Attribute { value, .. } => {
+            &Kind::Attribute { value, .. } => {
                 let base = self.expr(value)?;
                 let stored = if self.is_expr(source) { Some(source) } else { None };
                 self.field_store(&base, target, ty, stored)?;
                 self.stamp(target, ty);
             }
-            Kind::Subscript { value, .. } => {
+            &Kind::Subscript { value, .. } => {
                 self.expr(value)?;
                 self.stamp(target, ty);
             }
@@ -363,7 +389,7 @@ impl Engine<'_, '_> {
         let Kind::Attribute { value: receiver, attr, .. } = self.kind(node).clone() else {
             return Ok(());
         };
-        let mut ty = ty.to_string();
+        let mut ty = Ty::from(ty);
         if let Some(cid) = class_of(base) {
             let Some(sig) = self.class_sig(cid, node)? else { return Ok(()) };
             let found = sig.fields.get(&attr).cloned();
@@ -424,7 +450,7 @@ impl Engine<'_, '_> {
     /// into fewer names than the tuple gives takes its leading values, as on TradingView, also
     /// through a function whose every `return` gives the read. Any other arity mismatch stays
     /// one.
-    fn leading(&self, target: NodeId, ty: String, value: NodeId) -> String {
+    fn leading(&self, target: NodeId, ty: Ty, value: NodeId) -> Ty {
         let names = match self.kind(target) {
             Kind::Tuple { elts, .. } | Kind::List { elts, .. } => {
                 if elts.iter().any(|&elt| matches!(self.kind(elt), Kind::Starred { .. })) {
@@ -438,7 +464,7 @@ impl Engine<'_, '_> {
         if elements.len() <= names || !is_requested(self.ast, Some(value), &self.requested) {
             return ty;
         }
-        tuple_of(&elements[..names])
+        tuple_of(&elements[..names]).into()
     }
 
     /// Bind the names of an unpack, one element type each (`_distribute`).
@@ -497,47 +523,47 @@ impl Engine<'_, '_> {
     /// Current qualifier of an augmented-assignment target (`_target_qual`).
     fn target_qual(&self, target: NodeId) -> u8 {
         match self.kind(target) {
-            Kind::Name { .. } => self.lookup(&self.key(target)).map_or(SERIES, |found| found.qual),
+            Kind::Name { .. } => self.lookup(self.key(target)).map_or(SERIES, |found| found.qual),
             _ => SERIES,
         }
     }
 
     /// Current type of an augmented-assignment target (`_target_type`).
-    fn target_type(&mut self, target: NodeId) -> R<String> {
-        match self.kind(target).clone() {
+    fn target_type(&mut self, target: NodeId) -> R<Ty> {
+        match self.kind(target) {
             Kind::Name { .. } => {
-                let id = self.key(target);
-                Ok(self.lookup(&id).map_or(UNKNOWN.to_string(), |found| found.ty.clone()))
+                let found = self.lookup(self.key(target));
+                Ok(found.map_or(UNKNOWN, |found| &found.ty).into())
             }
             Kind::Attribute { .. } => self.e_attribute(target),
-            _ => Ok(UNKNOWN.to_string()),
+            _ => Ok(UNKNOWN.into()),
         }
     }
 
     /// Type of a `for` loop variable (`_element_type`).
-    pub(super) fn element_type(&self, iter_node: NodeId, iter_ty: &str) -> String {
+    pub(super) fn element_type(&self, iter_node: NodeId, iter_ty: &str) -> Ty {
         if let Kind::Call { func, args, .. } = self.kind(iter_node) {
             let callee = self.dotted(*func);
             if matches!(callee.as_deref(), Some("range" | "pine_range" | "lib.pine_range")) {
-                let bounds: Vec<String> = args.iter().map(|&arg| self.ty_of(arg)).collect();
+                let bounds: Vec<Ty> = args.iter().map(|&arg| self.ty_of(arg)).collect();
                 if !bounds.is_empty()
                     && bounds.iter().all(|bound| NUMERIC.contains(&bound.as_str()))
                 {
                     // MEASURED: the counter has the type of `from` alone
                     let from_int = bounds.len() == 1 || bounds[0] == INT;
-                    return if from_int { INT } else { FLOAT }.to_string();
+                    return if from_int { INT } else { FLOAT }.into();
                 }
                 let unchecked = bounds.iter().any(|bound| bound == UNCHECKED);
-                return if unchecked { UNCHECKED } else { UNKNOWN }.to_string();
+                return if unchecked { UNCHECKED } else { UNKNOWN }.into();
             }
         }
         if iter_ty == UNCHECKED {
-            return UNCHECKED.to_string();
+            return UNCHECKED.into();
         }
         if is_matrix(iter_ty) {
-            return array_of(element_of(iter_ty));
+            return array_of(element_of(iter_ty)).into();
         }
-        element_of(iter_ty).to_string()
+        element_of(iter_ty).into()
     }
 
     /// Bind what one pass of a `for` puts under its target (`_store_iteration`).

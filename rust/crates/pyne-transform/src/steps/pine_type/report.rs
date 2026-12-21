@@ -1,11 +1,12 @@
 //! Where a module's types run out, reported once each (`pine_type_report.py`).
 
-use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
-use pyne_ast::walk::{children, walk};
+use pyne_ast::walk::{children, stack_children, walk};
 use pyne_ast::{Constant, ExprContext, Kind, NodeId};
 use pynecore_codes::Code;
 
+use super::maps::{HashMap, HashSet};
 use super::{Engine, R};
 use crate::pine_type_rules::{TY_ATTR, UNKNOWN, dotted, get_ty, render_ty};
 use crate::pine_type_table::{Binding, Diag, Unknown, qualify};
@@ -71,7 +72,7 @@ fn untyped(ast: &pyne_ast::Ast, node: NodeId) -> bool {
 struct Report<'e, 'a, 'h> {
     engine: &'e Engine<'a, 'h>,
     parent_of: HashMap<NodeId, Option<NodeId>>,
-    scope_of: HashMap<NodeId, String>,
+    scope_of: HashMap<NodeId, Rc<str>>,
     skip: HashSet<NodeId>,
     attr_bases: HashSet<NodeId>,
     statement_values: HashSet<NodeId>,
@@ -87,11 +88,11 @@ struct Report<'e, 'a, 'h> {
 pub(super) fn unknown_diags(engine: &Engine<'_, '_>, tree: NodeId) -> R<Vec<Diag>> {
     let mut report = Report {
         engine,
-        parent_of: HashMap::new(),
-        scope_of: HashMap::new(),
-        skip: HashSet::new(),
-        attr_bases: HashSet::new(),
-        statement_values: HashSet::new(),
+        parent_of: HashMap::default(),
+        scope_of: HashMap::default(),
+        skip: HashSet::default(),
+        attr_bases: HashSet::default(),
+        statement_values: HashSet::default(),
         untyped: Vec::new(),
         at: None,
         seen: engine
@@ -101,7 +102,7 @@ pub(super) fn unknown_diags(engine: &Engine<'_, '_>, tree: NodeId) -> R<Vec<Diag
             .map(|origin| (origin.reason.clone(), origin.line, origin.col, origin.detail.clone()))
             .collect(),
         reported_at: engine.diags.iter().map(|diag| (diag.line, diag.col)).collect(),
-        following: HashSet::new(),
+        following: HashSet::default(),
         diags: Vec::new(),
     };
     report.run(tree)?;
@@ -154,8 +155,9 @@ impl<'e> Report<'e, '_, '_> {
     fn index(&mut self, tree: NodeId) -> Vec<NodeId> {
         let ast = self.tree();
         let mut position = 0usize;
-        let mut stack: Vec<(NodeId, Option<NodeId>, String, usize)> =
-            vec![(tree, None, String::new(), 0)];
+        let mut stack: Vec<(NodeId, Option<NodeId>, Rc<str>, usize)> =
+            vec![(tree, None, "".into(), 0)];
+        let mut below: Vec<NodeId> = Vec::new();
         while let Some((node, parent, mut scope, mut depth)) = stack.pop() {
             position += 1;
             if is_expr(ast, node) {
@@ -187,9 +189,8 @@ impl<'e> Report<'e, '_, '_> {
                 }
                 continue;
             }
-            for child in children(ast, node).into_iter().rev() {
-                stack.push((child, Some(node), scope.clone(), depth));
-            }
+            stack_children(ast.kind(node), &mut below);
+            stack.extend(below.drain(..).map(|child| (child, Some(node), scope.clone(), depth)));
         }
         let mut entries = self.untyped.clone();
         entries.sort_by_key(|&(depth, position, _)| (depth, position));
@@ -201,7 +202,7 @@ impl<'e> Report<'e, '_, '_> {
     }
 
     /// What under one node is not a value position (`_mark`).
-    fn mark(&mut self, node: NodeId, scope: String) -> String {
+    fn mark(&mut self, node: NodeId, scope: Rc<str>) -> Rc<str> {
         let ast = self.tree();
         let mut scope = scope;
         match ast.kind(node) {
@@ -229,7 +230,7 @@ impl<'e> Report<'e, '_, '_> {
                 if let Some(returns) = returns {
                     self.skip_subtree(*returns);
                 }
-                scope = qualify(&scope, name);
+                scope = qualify(&scope, name).into();
             }
             Kind::ClassDef { bases, decorator_list, .. } => {
                 for &decorator in decorator_list {
@@ -294,7 +295,7 @@ impl<'e> Report<'e, '_, '_> {
     fn positions(&mut self) -> &HashMap<(i64, i64), Vec<NodeId>> {
         if self.at.is_none() {
             let ast = self.tree();
-            let mut at: HashMap<(i64, i64), Vec<NodeId>> = HashMap::new();
+            let mut at: HashMap<(i64, i64), Vec<NodeId>> = HashMap::default();
             for &(_, _, node) in &self.untyped {
                 let loc = ast[node].loc;
                 if let Some(line) = loc.lineno {
@@ -374,29 +375,29 @@ impl<'e> Report<'e, '_, '_> {
     /// The binding a name reads, in its scope or any enclosing one (`_binding`).
     fn binding(&self, name: NodeId) -> Option<&Binding> {
         let Kind::Name { id, .. } = self.ast().kind(name) else { return None };
-        let mut scope = self.scope_of.get(&name).cloned().unwrap_or_default();
+        let mut scope = self.scope_of.get(&name).map_or("", |scope| &**scope);
         loop {
-            if let Some(found) = self.engine.bindings.get(&scope).and_then(|names| names.get(id)) {
+            if let Some(found) = self.engine.bindings.get(scope).and_then(|names| names.get(id)) {
                 return Some(found);
             }
             if scope.is_empty() {
                 return None;
             }
-            scope = scope.rsplit_once('·').map_or(String::new(), |(head, _)| head.to_string());
+            scope = scope.rsplit_once('·').map_or("", |(head, _)| head);
         }
     }
 
     /// Whether a bare callee names a function this module defines (`_is_user_function`).
     fn is_user_function(&self, callee: &str, node: NodeId) -> bool {
-        let mut scope = self.scope_of.get(&node).cloned().unwrap_or_default();
+        let mut scope = self.scope_of.get(&node).map_or("", |scope| &**scope);
         loop {
-            if self.engine.funcs.contains_key(&qualify(&scope, callee)) {
+            if self.engine.funcs.contains_key(&qualify(scope, callee)) {
                 return true;
             }
             if scope.is_empty() {
                 return false;
             }
-            scope = scope.rsplit_once('·').map_or(String::new(), |(head, _)| head.to_string());
+            scope = scope.rsplit_once('·').map_or("", |(head, _)| head);
         }
     }
 

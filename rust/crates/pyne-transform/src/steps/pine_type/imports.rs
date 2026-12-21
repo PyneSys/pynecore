@@ -122,7 +122,10 @@ impl Engine<'_, '_> {
     /// The lib name a read through an alias that merges a library over a
     /// builtin namespace reaches, when the builtin half answers it
     /// (`_shadowed_member`).
-    pub(super) fn shadowed_member(&mut self, node: NodeId) -> R<Option<String>> {
+    pub(super) fn shadowed_member(&mut self, node: NodeId) -> R<Option<Rc<str>>> {
+        if self.shadowed.is_empty() {
+            return Ok(None);
+        }
         let Kind::Attribute { value, attr, .. } = self.kind(node).clone() else {
             return Ok(None);
         };
@@ -147,7 +150,7 @@ impl Engine<'_, '_> {
             return Ok(None);
         }
         let name = format!("{}.{attr}", shadow.namespace);
-        Ok(data::lib_entries().contains_key(name.as_str()).then_some(name))
+        Ok(data::lib_entries().contains_key(name.as_str()).then(|| name.into()))
     }
 
     /// Type one call against the signature its module publishes (`_export_call`).
@@ -358,7 +361,7 @@ impl Engine<'_, '_> {
                     }
                 }
                 for sig in interface.classes.values() {
-                    self.class_sigs.entry(sig.id.clone()).or_insert_with(|| Rc::new(sig.clone()));
+                    self.know_class(sig);
                 }
                 self.record_dep(&interface);
             }

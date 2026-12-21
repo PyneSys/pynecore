@@ -1,13 +1,12 @@
 //! Definitions and their per-call-site contexts.
 
-use std::collections::HashMap;
 use std::rc::Rc;
 
-use indexmap::IndexMap;
 use pyne_ast::walk::child_statements;
 use pyne_ast::{Kind, NodeId, Unsupported};
 
 use super::facts::{self, arg_parts, every_param, spells_series};
+use super::maps::{HashMap, HashSet, OrderedMap};
 use super::segments::Segments;
 use super::{Anchor, Engine, Frame, R};
 use crate::pine_qualifier::{CONST, NOT_READ, SERIES};
@@ -67,7 +66,7 @@ impl Engine<'_, '_> {
     /// Walk the definitions of this scope no call site ever typed (`_flush_pending`).
     pub(super) fn flush_pending(&mut self) -> R<()> {
         let waiting = std::mem::take(self.pending.last_mut().expect("a pending list"));
-        let mut remaining: Vec<(String, NodeId, Rc<std::collections::HashSet<String>>)> =
+        let mut remaining: Vec<(String, NodeId, Rc<HashSet<String>>)> =
             waiting.into_iter().map(|(key, node)| (key, node, self.called_names(node))).collect();
         let mut callers: Vec<i64> = remaining
             .iter()
@@ -132,7 +131,7 @@ impl Engine<'_, '_> {
             let mut ty = self.annotation_type(annotation)?;
             if ty == UNKNOWN {
                 let default = defaults.iter().find(|(known, _)| known == name).map(|(_, d)| *d);
-                ty = default.map_or(UNKNOWN.to_string(), |default| self.ty_of(default));
+                ty = default.map_or(UNKNOWN.to_string(), |default| self.ty_of(default).to_string());
             }
             out.push(ty);
         }
@@ -320,11 +319,9 @@ impl Engine<'_, '_> {
     fn function_body(&mut self, body: &[NodeId]) -> R<()> {
         let frame = self.top();
         loop {
-            let before: HashMap<String, u8> = self.frames[frame]
-                .names
-                .iter()
-                .map(|(name, binding)| (name.clone(), binding.qual))
-                .collect();
+            // A walk only adds names behind the ones the frame has
+            let before: Vec<u8> =
+                self.frames[frame].names.values().map(|binding| binding.qual).collect();
             for binding in self.frames[frame].names.values_mut() {
                 binding.min_read = NOT_READ;
             }
@@ -333,7 +330,7 @@ impl Engine<'_, '_> {
             if names.values().all(|binding| binding.min_read >= binding.qual) {
                 return Ok(());
             }
-            if names.iter().all(|(name, binding)| before.get(name) == Some(&binding.qual)) {
+            if names.values().map(|binding| binding.qual).eq(before) {
                 return Ok(());
             }
         }
@@ -423,29 +420,21 @@ impl Engine<'_, '_> {
         if let Some(found) = self.segments_memo.get(&node) {
             return found.clone();
         }
-        let body = facts::def_body(self.ast, node).to_vec();
-        let scopes = Segments::new(self.ast, node, &body).scopes;
-        let mut free: Vec<facts::FreeNames> = Vec::new();
-        let mut memo = std::mem::take(&mut self.scope_free_memo);
-        {
-            let ast: &pyne_ast::Ast = self.ast;
-            let facts_memo = &mut self.facts_memo;
-            let mut facts_of = |scope: NodeId| -> Rc<facts::ScopeFacts> {
-                facts_memo
-                    .entry(scope)
-                    .or_insert_with(|| Rc::new(facts::scope_facts(ast, scope)))
-                    .clone()
-            };
-            for scope in scopes {
-                free.push(facts::scope_free(ast, scope, &mut memo, &mut facts_of));
-            }
-        }
-        self.scope_free_memo = memo;
-        let mut scan = Segments::new(self.ast, node, &body);
-        for (lexical, _) in &free {
-            scan.exclude(lexical.iter());
-        }
-        let (keys, parents) = scan.result();
+        let ast: &pyne_ast::Ast = self.ast;
+        let scan = Segments::new(ast, node, facts::def_body(ast, node));
+        let facts_memo = &mut self.facts_memo;
+        let mut facts_of = |scope: NodeId| -> Rc<facts::ScopeFacts> {
+            facts_memo
+                .entry(scope)
+                .or_insert_with(|| Rc::new(facts::scope_facts(ast, scope)))
+                .clone()
+        };
+        let free: Vec<facts::FreeNames> = scan
+            .scopes
+            .iter()
+            .map(|&scope| facts::scope_free(ast, scope, &mut self.scope_free_memo, &mut facts_of))
+            .collect();
+        let (keys, parents) = scan.result(&free);
         self.segment_keys.extend(keys);
         let parents = Rc::new(parents);
         self.segments_memo.insert(node, parents.clone());
@@ -464,7 +453,7 @@ impl Engine<'_, '_> {
     }
 
     /// Every bare name a definition calls, computed once (`_called_names`).
-    fn called_names(&mut self, node: NodeId) -> Rc<std::collections::HashSet<String>> {
+    fn called_names(&mut self, node: NodeId) -> Rc<HashSet<String>> {
         if let Some(found) = self.called_memo.get(&node) {
             return found.clone();
         }
@@ -517,7 +506,7 @@ impl Engine<'_, '_> {
 
     /// Fold a finished context's bindings into the scope's public view
     /// (`_merge_bindings`).
-    fn merge_bindings(&mut self, scope: &str, names: &IndexMap<String, Binding>) {
+    fn merge_bindings(&mut self, scope: &str, names: &OrderedMap<String, Binding>) {
         let target = self.bindings.entry(scope.to_string()).or_default();
         for (name, binding) in names {
             match target.get_mut(name) {
@@ -596,7 +585,7 @@ impl Engine<'_, '_> {
         let mut result: Option<String> = None;
         for stmt in self.returns(node).iter().copied().collect::<Vec<_>>() {
             let ty = match self.kind(stmt) {
-                Kind::Return { value: Some(value) } => self.ty_of(*value),
+                Kind::Return { value: Some(value) } => self.ty_of(*value).to_string(),
                 _ => VOID.to_string(),
             };
             result = Some(match result {

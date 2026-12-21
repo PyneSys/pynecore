@@ -5780,7 +5780,8 @@ class _Inference:
             home = self._interface_at(source, source, node)
             if home is None:
                 return None
-        elif not builtin:
+        if home is None or name not in home.proxies:
+            # A library exports methods on the classes of another module too
             own = self._own_export(name, node)
             if own is not None:
                 return self._own_export_result(own[0], own[1], name, node, args)
@@ -5799,7 +5800,9 @@ class _Inference:
         the runtime asks, and what it holds under the name is the proxy, bound
         to the ``@export`` definition of that name. A receiver of no class --
         an array, a map, a matrix, a scalar -- reaches the same proxy, as the
-        caller's global of the name, before any library the caller imports.
+        caller's global of the name, before any library the caller imports,
+        and so does an object of another module's class that exports no such
+        method itself.
         The answer is claimed only where nothing but a proxy is stored under
         the name at module scope (an overloaded export has one per signature)
         and the name resolves, from the call, to definitions that are all

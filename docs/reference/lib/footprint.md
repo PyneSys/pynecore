@@ -5,7 +5,7 @@ title: "footprint"
 description: "Review PyneCore volume footprint accessors for buy/sell volume, delta and value-area rows. Understand why these return na when footprint data is unavailable."
 icon: "stacked_bar_chart"
 date: "2026-10-25"
-lastmod: "2026-10-25"
+lastmod: "2026-12-21"
 draft: false
 toc: true
 categories: ["Reference"]
@@ -17,8 +17,9 @@ tags: ["footprint", "volume_row", "request", "order-flow"]
 
 The `footprint` namespace reads a bar's volume footprint: the buy and sell volume split by
 aggressor side, the delta between them, and the Point of Control, Value Area High and Value Area
-Low rows. A footprint object comes from [`request.footprint()`](request.md#footprint), and the
-three row functions return [`volume_row`](volume_row.md) objects.
+Low rows, and every price row of the bar. A footprint object comes from
+[`request.footprint()`](request.md#footprint), and the row functions return
+[`volume_row`](volume_row.md) objects.
 
 PyneCore has no footprint data. A footprint is built from tick-level bid/ask order flow, and
 PyneCore works from OHLCV bars only, so `request.footprint()` always returns `na`. Guard every
@@ -55,7 +56,8 @@ the current bar. In PyneCore it returns `na` of type `Footprint` on every bar. S
 
 ## Functions
 
-Every function takes the footprint object as its only argument.
+Every function takes the footprint object as its first argument, and all but
+[`get_row_by_price()`](#get_row_by_price) take no other.
 
 | Parameter | Type        | Description                                   |
 |-----------|-------------|-----------------------------------------------|
@@ -100,6 +102,19 @@ The Value Area High row: the upper boundary row of the value area.
 ### val()
 
 The Value Area Low row: the lower boundary row of the value area.
+
+**Returns:** [`VolumeRow`](volume_row.md)
+
+### rows()
+
+All price rows of the bar, from the lowest to the highest.
+
+**Returns:** array of [`VolumeRow`](volume_row.md)
+
+### get_row_by_price()
+
+The row whose price range holds a price. It is `na` when no row of the bar holds it. This function
+takes a second argument, `price` (`float`): the price to find the row of.
 
 **Returns:** [`VolumeRow`](volume_row.md)
 

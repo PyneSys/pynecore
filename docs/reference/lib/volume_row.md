@@ -5,7 +5,7 @@ title: "volume_row"
 description: "Review PyneCore volume_row accessors for footprint price boundaries and buy/sell volume. Understand the na results when the runtime has no footprint data."
 icon: "table_rows"
 date: "2026-10-25"
-lastmod: "2026-10-25"
+lastmod: "2026-12-21"
 draft: false
 toc: true
 categories: ["Reference"]
@@ -17,7 +17,9 @@ tags: ["volume_row", "footprint", "order-flow"]
 
 The `volume_row` namespace reads one price row of a volume footprint: its price boundaries and the
 buy and sell volume traded inside them. A row comes from [`footprint.poc()`](footprint.md#poc),
-[`footprint.vah()`](footprint.md#vah) or [`footprint.val()`](footprint.md#val).
+[`footprint.vah()`](footprint.md#vah), [`footprint.val()`](footprint.md#val),
+[`footprint.get_row_by_price()`](footprint.md#get_row_by_price) or the array of
+[`footprint.rows()`](footprint.md#rows).
 
 PyneCore has no footprint data: [`request.footprint()`](request.md#footprint) always returns
 `na`, so every row derived from it is `na` too. Guard the footprint with `na()` before reading its
@@ -49,9 +51,9 @@ def main():
 
 Every function takes the row object as its only argument.
 
-| Parameter | Type        | Description                                                          |
-|-----------|-------------|----------------------------------------------------------------------|
-| `id`      | `VolumeRow` | A row from `footprint.poc()`, `footprint.vah()` or `footprint.val()` |
+| Parameter | Type        | Description                            |
+|-----------|-------------|----------------------------------------|
+| `id`      | `VolumeRow` | A row of a [`footprint`](footprint.md) |
 
 ### up_price()
 
@@ -88,6 +90,20 @@ Volume delta of the row: buy volume minus sell volume.
 Total volume traded in the row.
 
 **Returns:** `float`
+
+### has_buy_imbalance()
+
+Whether the row's buy volume exceeds the sell volume of the row below it by the
+`imbalance_percent` of `request.footprint()`.
+
+**Returns:** `bool`
+
+### has_sell_imbalance()
+
+Whether the row's sell volume exceeds the buy volume of the row above it by the
+`imbalance_percent` of `request.footprint()`.
+
+**Returns:** `bool`
 
 ```python
 poc = footprint.poc(fp)

@@ -2371,6 +2371,19 @@
    ],
    "ret": "f"
   },
+  "footprint.get_row_by_price": {
+   "defaults": 0,
+   "kind": "function",
+   "names": [
+    "id",
+    "price"
+   ],
+   "params": [
+    "o:lib#Footprint",
+    "f"
+   ],
+   "ret": "o:lib#VolumeRow"
+  },
   "footprint.poc": {
    "defaults": 0,
    "kind": "function",
@@ -2381,6 +2394,17 @@
     "o:lib#Footprint"
    ],
    "ret": "o:lib#VolumeRow"
+  },
+  "footprint.rows": {
+   "defaults": 0,
+   "kind": "function",
+   "names": [
+    "id"
+   ],
+   "params": [
+    "o:lib#Footprint"
+   ],
+   "ret": "a:o:lib#VolumeRow"
   },
   "footprint.sell_volume": {
    "defaults": 0,
@@ -5650,8 +5674,8 @@
    ],
    "params": [
     "i",
-    "i",
-    "i"
+    "f",
+    "f"
    ],
    "ret": "o:lib#Footprint"
   },
@@ -9411,6 +9435,28 @@
     "o:lib#VolumeRow"
    ],
    "ret": "f"
+  },
+  "volume_row.has_buy_imbalance": {
+   "defaults": 0,
+   "kind": "function",
+   "names": [
+    "id"
+   ],
+   "params": [
+    "o:lib#VolumeRow"
+   ],
+   "ret": "b"
+  },
+  "volume_row.has_sell_imbalance": {
+   "defaults": 0,
+   "kind": "function",
+   "names": [
+    "id"
+   ],
+   "params": [
+    "o:lib#VolumeRow"
+   ],
+   "ret": "b"
   },
   "volume_row.sell_volume": {
    "defaults": 0,

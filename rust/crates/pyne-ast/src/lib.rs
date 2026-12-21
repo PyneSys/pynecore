@@ -229,7 +229,13 @@ impl Ast {
     }
 
     pub fn set_extra(&mut self, id: NodeId, name: &str, value: Value) {
-        self[id].extra.insert(name.to_string(), value);
+        let extra = &mut self[id].extra;
+        match extra.get_mut(name) {
+            Some(slot) => *slot = value,
+            None => {
+                extra.insert(name.to_string(), value);
+            }
+        }
     }
 
     /// The class name of a node.

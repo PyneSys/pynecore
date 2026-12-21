@@ -77,3 +77,26 @@ def poc(id: Footprint) -> VolumeRow:
     :return: VolumeRow for POC
     """
     return id.poc()
+
+
+# noinspection PyShadowingBuiltins
+def rows(id: Footprint) -> list[VolumeRow]:
+    """
+    All price rows of the footprint, from the lowest to the highest.
+
+    :param id: Footprint object
+    :return: Array of VolumeRow objects
+    """
+    return id.rows()
+
+
+# noinspection PyShadowingBuiltins
+def get_row_by_price(id: Footprint, price: float) -> VolumeRow:
+    """
+    The row whose price range holds a price.
+
+    :param id: Footprint object
+    :param price: The price to find the row of
+    :return: VolumeRow of the price, ``na`` when no row holds it
+    """
+    return id.get_row_by_price(price)

@@ -2,7 +2,7 @@
 //! module's imports and classes, every definition with its annotated signature,
 //! and, once every body is walked, the methods the classes publish.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::OnceLock;
 
@@ -11,6 +11,7 @@ use pyne_ast::walk::{copy_location, walk, walk_statements};
 use pyne_ast::{Constant, ExprContext, Kind, NodeId};
 
 use super::facts::{self, arg_parts, args_of, every_param, is_method, is_overload, pos};
+use super::maps::{HashMap, HashSet};
 use super::{Engine, Import, R, Shadowed};
 use crate::data;
 use crate::pine_type_rules::{
@@ -234,7 +235,7 @@ impl Engine<'_, '_> {
         let named = alias_name != "*" && !self.lib_aliases.contains(bound);
         if rejection.as_ref().is_none_or(|rejection| !rejection.raises) {
             if self.loaded_names.is_none() {
-                let mut names = HashSet::new();
+                let mut names = HashSet::default();
                 if let Some(tree) = self.module_tree {
                     for node in walk(self.ast, tree) {
                         if let Kind::Name { id, ctx: ExprContext::Load } = self.kind(node) {
@@ -351,7 +352,7 @@ impl Engine<'_, '_> {
             }
             self.shadowed.insert(
                 id.clone(),
-                Shadowed { source: source.clone(), namespace: namespace.clone() },
+                Shadowed { source: source.clone(), namespace: namespace.to_string() },
             );
             if let Some(dotted) = self.unchecked.get(&library).cloned() {
                 // Which members the library takes over is not known, so none of
@@ -421,7 +422,7 @@ impl Engine<'_, '_> {
                 .map(|(a, b)| (a.clone(), b.clone()))
                 .collect()
         });
-        self.class_spellings = HashMap::new();
+        self.class_spellings = HashMap::default();
         for (spelled, cid) in &classes {
             if cid != UNCHECKED {
                 self.class_spellings.insert(cid.clone(), spelled.clone());
@@ -438,7 +439,7 @@ impl Engine<'_, '_> {
         }
         self.enums = enums;
         for sig in imported.into_values() {
-            self.class_sigs.entry(sig.id.clone()).or_insert_with(|| Rc::new(sig));
+            self.know_class(&sig);
         }
         self.declare_classes(tree, &own, &names)
     }
@@ -682,7 +683,7 @@ impl Engine<'_, '_> {
     /// Give every class the signatures of the methods declared on it
     /// (`_publish_methods`).
     pub(super) fn publish_methods(&mut self) -> R<()> {
-        let mut keys: HashMap<NodeId, String> = HashMap::new();
+        let mut keys: HashMap<NodeId, String> = HashMap::default();
         for (key, defs) in &self.defs {
             for &node in defs {
                 keys.insert(node, key.clone());
@@ -728,7 +729,7 @@ impl Engine<'_, '_> {
             self.ast,
             node,
             &ret,
-            &|value| self.ty_of(value),
+            &|value| self.ty_of(value).to_string(),
             self.checked_lookup(),
             &self.enums,
         )?;

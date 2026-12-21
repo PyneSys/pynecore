@@ -337,7 +337,10 @@ NON_TRANSFORMABLE_FUNCTIONS = {
     # Footprint and volume rows
     'lib.footprint.buy_volume', 'lib.footprint.sell_volume', 'lib.footprint.delta',
     'lib.footprint.total_volume', 'lib.footprint.poc', 'lib.footprint.vah', 'lib.footprint.val',
-    'lib.volume_row.up_price', 'lib.volume_row.down_price',
+    'lib.footprint.rows', 'lib.footprint.get_row_by_price',
+    'lib.volume_row.up_price', 'lib.volume_row.down_price', 'lib.volume_row.buy_volume',
+    'lib.volume_row.sell_volume', 'lib.volume_row.delta', 'lib.volume_row.total_volume',
+    'lib.volume_row.has_buy_imbalance', 'lib.volume_row.has_sell_imbalance',
 
     'lib.runtime.error', 'lib.color.t', 'lib.plotbar',
 

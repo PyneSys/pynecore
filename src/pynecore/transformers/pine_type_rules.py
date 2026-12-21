@@ -2744,8 +2744,7 @@ def _keyword_bound(impl: ImplSig, shapes: Sequence[str],
             return None
         filled.add(position)
         bound.append((UNKNOWN if _is_bare(impl, position) else impl.params[position], given))
-    if any(fit == FIT_REQUIRED and position not in filled
-           for position, fit in enumerate(impl.fits[:len(impl.params)])):
+    if any(position not in filled for position in range(impl.required)):
         return None
     return bound
 

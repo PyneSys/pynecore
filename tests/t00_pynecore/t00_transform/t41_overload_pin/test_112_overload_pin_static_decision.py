@@ -339,6 +339,28 @@ def main(r: int):
     assert ns['main'](state, 14) == (1.0, 2.0)
 
 
+def __test_a_keyword_call_may_omit_a_float_parameter_with_an_int_default__():
+    """ An omitted ``sigma: float = 6`` leaves the call decided, as it does for a positional call """
+    ns, dump = _transform('''
+from pynecore.core.overload import overload
+
+@overload
+def g(length: int, sigma: float = 6) -> str:
+    return 'short'
+
+@overload
+def g(source: float, length: int, sigma: float = 6) -> str:
+    return 'long'
+
+def main(r: int):
+    return g(source=r * 1.0, length=r), g(length=r)
+''', 'pin_mod_keyword_int_default')
+    assert "__bind_any·__(__state__, 0, g, '=1')" in dump
+    assert "__bind_any·__(__state__, 1, g, '=0')" in dump
+    state = _make_state(ns['__pyne_slot_layout__']['main'])
+    assert ns['main'](state, 14) == ('long', 'short')
+
+
 def __test_a_keyword_after_positions_is_pinned_with_them__():
     """ The pin's characters are the positional ones; the index covers the keyword """
     ns, dump = _transform('''

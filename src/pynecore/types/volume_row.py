@@ -10,7 +10,7 @@ class VolumeRow:
     for a specific price level, including buy/sell volume and price boundaries.
 
     Returned by footprint methods such as ``footprint.vah()``, ``footprint.val()``,
-    and ``footprint.poc()``.
+    ``footprint.poc()`` and ``footprint.rows()``.
     """
 
     def up_price(self) -> float:
@@ -36,3 +36,11 @@ class VolumeRow:
     def total_volume(self) -> float:
         """Total volume for this row."""
         raise NotAvailableError(function='volume_row.total_volume')
+
+    def has_buy_imbalance(self) -> bool:
+        """Whether the row has a buy imbalance."""
+        raise NotAvailableError(function='volume_row.has_buy_imbalance')
+
+    def has_sell_imbalance(self) -> bool:
+        """Whether the row has a sell imbalance."""
+        raise NotAvailableError(function='volume_row.has_sell_imbalance')
