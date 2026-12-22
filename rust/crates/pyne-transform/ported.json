@@ -81,7 +81,7 @@
   },
   "PineType": {
     "module": "pine_type_transformer",
-    "digest": "7556a491125c33dd01807155aba470883178d6833942350dedc3f3756c0efc92"
+    "digest": "586dc6e905ac35a9722e116b373292866924b3e52048851aaa8d63a869d021ad"
   },
   "ImplicitConversion": {
     "module": "implicit_conversion",

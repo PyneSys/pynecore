@@ -486,7 +486,8 @@ impl Engine<'_, '_> {
             .find_map(|&frame| self.frames[frame].loop_counters.get(key).cloned())
     }
 
-    /// Join a loop counter with the bounds one call passes (`_loop_bound`).
+    /// Check the bounds one call passes against a loop's counter, which has the type
+    /// of `from` alone (`_loop_bound`).
     pub(super) fn loop_bound(
         &mut self,
         node: NodeId,
@@ -494,11 +495,14 @@ impl Engine<'_, '_> {
         bounds: &[NodeId],
         counter: Option<String>,
     ) -> R<String> {
+        let building = counter.is_none();
         let mut result = counter.unwrap_or_else(|| INT.into());
-        for &bound in bounds {
+        for (index, &bound) in bounds.iter().enumerate() {
             let ty = self.ty_of(bound);
             if NUMERIC.contains(&ty.as_str()) {
-                result = join(&result, &ty);
+                if building && index == 0 {
+                    result = ty.to_string();
+                }
             } else if no_fit_check(&ty) {
                 // A bound of a missing library leaves the counter unchecked
                 result = join(&result, if ty == UNCHECKED { UNCHECKED } else { UNKNOWN });
@@ -540,7 +544,7 @@ impl Engine<'_, '_> {
                 );
                 return Ok(VOID.into());
             }
-            self.widen_loop_counter(node, value, "enter", &args)?;
+            self.check_loop_bounds(node, value, "enter", &args)?;
             return Ok(VOID.into());
         }
         if attr != "step" {
@@ -562,13 +566,13 @@ impl Engine<'_, '_> {
             );
             return Ok(BOOL.into());
         }
-        self.widen_loop_counter(node, value, "step", &args)?;
+        self.check_loop_bounds(node, value, "step", &args)?;
         Ok(BOOL.into())
     }
 
-    /// Join the counter recorded for a loop object with the bounds a call passes
-    /// (`_widen_loop_counter`).
-    fn widen_loop_counter(
+    /// Check the bounds a call passes against the counter recorded for a loop object
+    /// (`_check_loop_bounds`).
+    fn check_loop_bounds(
         &mut self,
         node: NodeId,
         receiver: NodeId,
@@ -578,11 +582,11 @@ impl Engine<'_, '_> {
         let counter = self.loop_counter(receiver);
         if let (Some(counter), Kind::Name { .. }) = (counter, self.kind(receiver).clone()) {
             let id = self.key(receiver).to_string();
-            let joined = self.loop_bound(node, what, args, Some(counter))?;
+            let checked = self.loop_bound(node, what, args, Some(counter))?;
             for index in (0..self.stack.len()).rev() {
                 let frame = self.stack[index];
                 if self.frames[frame].loop_counters.contains_key(&id) {
-                    self.frames[frame].loop_counters.insert(id.clone(), joined);
+                    self.frames[frame].loop_counters.insert(id.clone(), checked);
                     break;
                 }
             }

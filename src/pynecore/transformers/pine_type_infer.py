@@ -3392,10 +3392,10 @@ class _Inference:
         ``i = __loop_1__.value`` is what a Pine ``for`` with a re-read bound
         compiles to (an ``entry=True`` loop takes ``by`` through
         ``__loop_1__.enter(1)`` once ``__loop_1__.entering`` says so), and ``i``
-        has to be typed the way the ``for`` variable is: from the bounds. The
+        has to be typed the way the ``for`` variable is: from ``from``. The
         object has exactly the ``value`` and ``entering`` fields and the ``step``
         and ``enter`` methods; ``value`` is the counter type recorded for the
-        name, joined with every bound ``step`` and ``enter`` were given so far.
+        name, which is the type of the ``from`` it was built with.
 
         :param node: The attribute node
         :return: The counter type for ``value``, BOOL for ``entering``, OBJECT
@@ -3437,24 +3437,26 @@ class _Inference:
     def _loop_bound(self, node: ast.Call, what: str, bounds: Sequence[ast.expr],
                     counter: str | None) -> str:
         """
-        Join a loop counter with the bounds one call passes.
+        Check the bounds one call passes against a loop's counter.
 
-        A Pine ``for`` variable is an int when every bound is, a float when
-        any is; a bound that is not a number is not a bound at all and is
-        reported at the call. An unknown bound leaves the counter unknown,
-        with its own cause reported where it was lost.
+        The counter has the type of ``from`` alone, the first bound the object
+        is built with: a float ``to`` leaves an int counter an int (see
+        :meth:`_element_type`). A bound that is not a number is not a bound at
+        all and is reported at the call. An unknown bound leaves the counter
+        unknown, with its own cause reported where it was lost.
 
         :param node: The call passing the bounds
         :param what: The callee, for the message
         :param bounds: The bound expressions
         :param counter: The counter so far, or None when the object is built
-        :return: The joined counter type
+        :return: The counter type
         """
         result = counter if counter is not None else INT
-        for bound in bounds:
+        for index, bound in enumerate(bounds):
             ty = self._ty_of(bound)
             if ty in NUMERIC:
-                result = join(result, ty)
+                if counter is None and index == 0:
+                    result = ty
             elif ty in _NO_FIT_CHECK:
                 # A bound of a missing library leaves the counter unchecked
                 result = join(result, UNKNOWN if ty != UNCHECKED else ty)
@@ -3468,9 +3470,8 @@ class _Inference:
     def _loop_step(self, node: ast.Call, func: ast.Attribute) -> str:
         """
         Type a ``loop.step(to)`` call: it advances the counter and says whether
-        the loop goes on, so it is a bool, and the bound it passes widens the
-        counter the way the ``for`` variable widens with every bound. A
-        ``loop.enter(by)`` call widens it the same way and returns nothing.
+        the loop goes on, so it is a bool, and the bound it passes has to be a
+        number. A ``loop.enter(by)`` call takes one too and returns nothing.
 
         :param node: The call node
         :param func: Its ``loop.step`` or ``loop.enter`` callee
@@ -3481,7 +3482,7 @@ class _Inference:
                 self._node_diag(LOOP_ENTER_ARITY, (str(_call_arity(node)),),
                                 node, 'bad-call', 'PineLoop.enter', fix="pass the step: 'enter(by)'")
                 return VOID
-            self._widen_loop_counter(node, func, 'enter')
+            self._check_loop_bounds(node, func, 'enter')
             return VOID
         if func.attr != 'step':
             return UNKNOWN
@@ -3489,12 +3490,12 @@ class _Inference:
             self._node_diag(LOOP_STEP_ARITY, (str(_call_arity(node)),), node,
                             'bad-call', 'PineLoop.step', fix="pass the bound: 'step(to)'")
             return BOOL
-        self._widen_loop_counter(node, func, 'step')
+        self._check_loop_bounds(node, func, 'step')
         return BOOL
 
-    def _widen_loop_counter(self, node: ast.Call, func: ast.Attribute, what: str) -> None:
+    def _check_loop_bounds(self, node: ast.Call, func: ast.Attribute, what: str) -> None:
         """
-        Join the counter recorded for a loop object with the bounds a call passes.
+        Check the bounds a call passes against the counter recorded for a loop object.
 
         :param node: The ``step`` or ``enter`` call
         :param func: Its callee attribute
@@ -3502,11 +3503,11 @@ class _Inference:
         """
         counter = self._loop_counter(func.value)
         if counter is not None and isinstance(func.value, ast.Name):
-            joined = self._loop_bound(node, what, node.args, counter)
+            checked = self._loop_bound(node, what, node.args, counter)
             key = self._key(func.value)
             for frame in reversed(self._frames):
                 if key in frame.loop_counters:
-                    frame.loop_counters[key] = joined
+                    frame.loop_counters[key] = checked
                     break
 
     def _is_reference(self, node: ast.expr) -> bool:

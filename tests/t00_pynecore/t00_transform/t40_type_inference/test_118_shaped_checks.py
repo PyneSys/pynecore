@@ -582,16 +582,19 @@ def __test_the_compiled_loop_and_history_forms_are_typed__():
     """The compiled ``inline_series`` and ``pine_loop`` forms are typed like their Pine source.
 
     ``inline_series(expr, n)`` is ``expr[n]``; ``pine_loop`` is the counter object,
-    whose ``value`` is typed from the bounds like a ``for`` variable and whose
-    ``step`` is the loop test
+    whose ``value`` has the type of ``from`` like a ``for`` variable and whose
+    ``step`` is the loop test. MEASURED on TradingView (v6): over a float ``to`` the
+    counter of an int ``from`` indexes an array, and that of a float ``from`` is
+    no int
     """
     tree, table = _infer(UDT_SETUP + '''
 from pynecore.core.series import inline_series
 from pynecore import pine_loop
-from pynecore.lib import close
+from pynecore.lib import array, close
 
 
 def main(length: int):
+    values = array.new_float(3)
     h = inline_series(close, 1)
     k = inline_series(length, 2)
     __loop_1__ = pine_loop(1, 2)
@@ -600,16 +603,20 @@ def main(length: int):
     __loop_2__ = pine_loop(0, 1)
     while __loop_2__.step(2.5):
         j = __loop_2__.value
-    return h + k + i + j
+        read = array.get(values, j)
+    __loop_3__ = pine_loop(0.5, 1)
+    while __loop_3__.step(length):
+        m = __loop_3__.value
+    return h + k + i + j + m
 ''')
     assert not table.diags
     types = {name: binding.ty for name, binding in table.bindings['main'].items()}
     assert types['h'] == FLOAT and types['k'] == INT
     assert types['__loop_1__'] == PINE_LOOP and types['__loop_2__'] == PINE_LOOP
-    assert types['i'] == INT and types['j'] == FLOAT
+    assert types['i'] == INT and types['j'] == INT and types['m'] == FLOAT
     steps = [node for node in ast.walk(tree) if isinstance(node, ast.Call)
              and isinstance(node.func, ast.Attribute) and node.func.attr == 'step']
-    assert len(steps) == 2 and all(get_ty(step) == BOOL for step in steps)
+    assert len(steps) == 3 and all(get_ty(step) == BOOL for step in steps)
 
 
 def __test_a_loop_bound_that_is_not_a_number_is_reported__():
@@ -633,8 +640,8 @@ def __test_the_entry_form_of_the_compiled_loop_is_typed__():
     """The entry form of ``pine_loop`` types its counter, entry test and ``enter`` call.
 
     ``pine_loop(from, entry=True)`` takes ``by`` through ``enter``: the counter
-    is typed from the bounds it was built, stepped and entered with, ``entering``
-    is the entry test and ``enter`` returns nothing
+    has the type of the ``from`` it was built with, ``entering`` is the entry test
+    and ``enter`` returns nothing
     """
     tree, table = _infer('''
 from pynecore import pine_loop
@@ -647,14 +654,14 @@ def main(length: int):
             __loop_1__.enter(2)
             continue
         i = __loop_1__.value
-    __loop_2__ = pine_loop(0, entry=True)
+    __loop_2__ = pine_loop(0.5, entry=True)
     while __loop_2__.step(3):
         if __loop_2__.entering:
-            __loop_2__.enter(0.5)
+            __loop_2__.enter(1)
             continue
         j = __loop_2__.value
     __loop_3__ = pine_loop(0, entry=True)
-    while __loop_3__.step(length):
+    while __loop_3__.step(2.5):
         if __loop_3__.entering:
             __loop_3__.enter()
             continue
