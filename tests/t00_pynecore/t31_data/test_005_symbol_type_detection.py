@@ -94,6 +94,17 @@ def __test_detect_symbol_type_crypto__():
     assert currency == "USDC"
     assert base == "SOL"
 
+    # Nano (XNO), concatenated and cross pairs
+    symbol_type, currency, base = dc.guess_symbol_type("XNOUSDT")
+    assert symbol_type == "crypto"
+    assert currency == "USDT"
+    assert base == "XNO"
+
+    symbol_type, currency, base = dc.guess_symbol_type("XNOBTC")
+    assert symbol_type == "crypto"
+    assert currency == "BTC"
+    assert base == "XNO"
+
 
 def __test_detect_symbol_type_other__():
     """Test that unknown symbols default to 'other' type"""
