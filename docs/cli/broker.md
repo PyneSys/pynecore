@@ -54,7 +54,8 @@ the stop, delete the take-profit to ride a move, or close by hand.
 The quarantine is stored in the broker store
 (`workdir/output/logs/broker.sqlite`). An `external_intervention`
 quarantine survives every restart: a crash, a deploy, a server reboot or a
-move to another node starts the bot in quarantine again. An `entry_block`
+move to another node starts the bot in quarantine again. It still reads the
+position it holds, so the strategy and the log show it. An `entry_block`
 quarantine ends when the run restarts, and the running bot ends it by itself
 (see below).
 
@@ -381,6 +382,11 @@ What comes back:
   fee can still reach it.
 - The open trades with their own entry prices, times, commissions and entry
   ids, for the part of the position the venue still holds.
+
+A fill the previous process never got to book (a crash right after the order
+executed) becomes a trade at its own price, time and fee once the broker
+plugin delivers it, even if the venue closed that trade again before the
+restart.
 
 A trade the venue closed while no bot ran is booked with its close's own
 price and fee once the broker plugin delivers that close, whether the plugin

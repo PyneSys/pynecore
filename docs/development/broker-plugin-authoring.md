@@ -547,8 +547,9 @@ How to deliver a fill again safely:
   `OrderEvent.journaled_before_restart=True`, and drop the record once
   `fill_delivered` turns `True`. The engine gives such a fill its receipt
   and moves no position, because the startup already holds it; it books
-  only what the restored strategy statistics lack: the fee of an entry
-  fill, the profit of an exit-leg fill (see 2a).
+  only what the restored strategy statistics lack: the trade of an entry
+  fill, the profit of an exit-leg fill (see 2a). Deliver such fills in the
+  order the venue executed them, an entry before the close of its trade.
 - A fill your journal does **not** hold yet (the dead process never wrote
   its row or its netting, e.g. a close whose retirement it never
   committed) is a new fill to this process: journal it and yield it as an
@@ -605,9 +606,12 @@ totals, the closed trades and the open trades; see
 and that write holds exactly the fills whose receipts it wrote, so a fill
 without a booked receipt is missing from them:
 
-- An **entry** fill: its fee (its `fee`, less what a fee event of it
-  already accounted) is booked onto the open trades of its entry by size,
-  through the fee channel above.
+- An **entry** fill opens its trade at its own `fill_price`, `timestamp` and
+  fee (less what a fee event of it already accounted), in place of what the
+  startup could only take over at the venue's average price. When the venue
+  closed that exposure again before the restart, the trade waits for its
+  close, so deliver both. A fill against a restored trade of the other side
+  closes that one first, like any entry that turns the position around.
 - An **exit-leg** fill (a close, TP, SL or trailing stop) closes the
   restored trades the venue no longer holds: those of its `from_entry` (of
   its `pine_id` for a bracket leg labelled with the parent's own id), any

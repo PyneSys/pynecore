@@ -45,6 +45,7 @@ from pynecore.lib.strategy import PositionBase, Trade
 # noinspection PyProtectedMember
 from pynecore.lib.strategy import _EntryBinding
 from pynecore.types.na import na_float
+from pynecore.types.strategy import ADOPTED_STARTUP_ENTRY_ID
 
 if TYPE_CHECKING:
     from pynecore.lib.strategy import direction
@@ -2919,29 +2920,9 @@ class BrokerPosition(PositionBase):
                       and (entry_id is None or t.entry_id == entry_id)]
         if not candidates and entry_id is not None:
             candidates = [t for t in self._restored_held if t.sign == closed_sign]
-        remaining = fill_qty
-        profit = 0.0
         target = _FeeTarget()
-        exit_bar = _bar_index_at(int(event.timestamp * 1000.0))
-        for trade in candidates:
-            if remaining <= 1e-12 * max(1.0, fill_qty):
-                break
-            held = abs(trade.size)
-            if held <= remaining + 1e-12 * max(1.0, remaining):
-                self._restored_held.remove(trade)
-                piece, part = trade, held
-            else:
-                piece, part = self._split_restored(trade, remaining), remaining
-                if self.bar_remap is not None:
-                    self.bar_remap.forget(piece)
-            self._close_trade(piece, fill_price, event, fee_share=fee * (part / fill_qty),
-                              exit_bar_index=exit_bar)
-            target.trades.append((piece, part / fill_qty, False))
-            profit += piece.profit
-            remaining -= part
+        remaining = self._close_held(candidates, event, fee, target)
         if target.trades:
-            self._count_close_profit(profit, 1)
-            target.close_profit = profit
             self._note_fee_target(event, target)
         repriced = 0.0
         if remaining > 1e-12 * max(1.0, fill_qty) and self._held_closed_out:
@@ -2967,6 +2948,164 @@ class BrokerPosition(PositionBase):
                 "booked", event.fill_id, fill_qty, fill_qty - remaining,
             )
         return True
+
+    def _close_held(self, candidates: list[Trade], event: 'OrderEvent', fee: float,
+                    target: _FeeTarget) -> float:
+        """Close restored trades the venue no longer holds with a fill, in the given order.
+
+        :param candidates: Trades of :attr:`~BrokerPosition._restored_held` the fill closed.
+        :param event: The fill; its ``fill_qty`` and ``fill_price`` are positive.
+        :param fee: The fill's commission, shared by quantity.
+        :param target: Takes the closed trades and their profit.
+        :return: The fill's quantity the trades do not cover.
+        """
+        fill_qty = event.fill_qty or 0.0
+        remaining = fill_qty
+        profit = 0.0
+        exit_bar = _bar_index_at(int(event.timestamp * 1000.0))
+        for trade in candidates:
+            if remaining <= 1e-12 * max(1.0, fill_qty):
+                break
+            held = abs(trade.size)
+            if held <= remaining + 1e-12 * max(1.0, remaining):
+                self._restored_held.remove(trade)
+                piece, part = trade, held
+            else:
+                piece, part = self._split_restored(trade, remaining), remaining
+                if self.bar_remap is not None:
+                    self.bar_remap.forget(piece)
+            self._close_trade(piece, event.fill_price or 0.0, event,
+                              fee_share=fee * (part / fill_qty), exit_bar_index=exit_bar)
+            target.trades.append((piece, part / fill_qty, False))
+            profit += piece.profit
+            remaining -= part
+        if target.trades:
+            self._count_close_profit(profit, 1)
+            target.close_profit = profit
+        return remaining
+
+    def book_restart_held_entry(self, event: 'OrderEvent', fee: float) -> None:
+        """Make the trade of an entry fill an earlier process journaled but never booked.
+
+        The fill (:attr:`~OrderEvent.journaled_before_restart`)
+        is in the position this process started with, or was in it until a
+        later fill closed it, so nothing of the position, the binding book or
+        the fill cursors moves. No stored trade holds it: the stored
+        statistics hold exactly the fills with a receipt.
+
+        A fill against restored trades of the other side the venue no longer
+        holds closed them first, like any entry that turns the position
+        around. The rest opened a trade at the fill's own price and time:
+
+        - Before the startup adoption claimed the restored trades, it joins
+          them (:attr:`~BrokerPosition._restored_held`) as the newest one, and the adoption or
+          a closing fill takes it from there like the others.
+        - Afterwards the adoption has already made a trade at the venue's
+          average price for what it could not explain: the fill's trade takes
+          its place. What is not among those the venue has closed since. It
+          closed the oldest trades of the entry first, so the fill's trade
+          takes the place of older open ones, and those (without any, the
+          fill's own rest) wait in :attr:`~BrokerPosition._restored_held` for the close.
+
+        Only the fee is booked when this process closed an adopted trade of
+        the entry before the fill arrived.
+
+        :param event: The entry fill, with a positive quantity and price.
+        :param fee: The part of the fill's commission not accounted yet.
+        """
+        fill_qty = event.fill_qty or 0.0
+        dust = 1e-12 * max(1.0, fill_qty)
+        sign = 1.0 if event.order.side == 'buy' else -1.0
+        time_ms = int(event.timestamp * 1000.0)
+        if any(t.entry_id == event.pine_id and t.entry_time == 0 and t.exit_time >= time_ms
+               for t in self.closed_trades):
+            # This process closed the adopted trade before the fill came: the fill
+            # may be in it, and only its fee is certainly missing.
+            self.book_fill_fee(event.fill_id or '', fee, entry_id=event.pine_id, opening=True)
+            return
+        target = _FeeTarget()
+        left = self._close_held([t for t in self._restored_held if t.sign != sign],
+                                event, fee, target)
+        opened = left
+
+        def fill_trade(qty: float, carried: float = 0.0) -> Trade:
+            bar = _bar_index_at(time_ms)
+            made = Trade(
+                size=sign * qty, entry_id=event.pine_id,
+                entry_bar_index=int(getattr(lib, 'bar_index', 0)) if bar is None else bar,
+                entry_time=time_ms, entry_price=event.fill_price or 0.0,
+                commission=carried + fee * (qty / fill_qty), entry_equity=0.0,
+            )
+            made.init_size = sign * opened
+            if self.bar_remap is not None:
+                self.bar_remap.add_timed(made)
+            target.trades.append((made, qty / fill_qty, True))
+            return made
+
+        if left > dust and not self._restore_claims_open:
+            left = self._place_restart_held_entry(event.pine_id, sign, time_ms, left, fill_trade)
+        if left > dust:
+            self._restored_held.append(fill_trade(left))
+        self._note_fee_target(event, target)
+        self.open_commission = float(sum(t.commission for t in self.open_trades))
+
+    def _place_restart_held_entry(self, entry_id: str | None, sign: float, time_ms: int,
+                                  qty: float, fill_trade: Callable[[float, float], Trade],
+                                  ) -> float:
+        """Put the trade of a journaled entry fill among the adopted open ones.
+
+        :param entry_id: The fill's entry id.
+        :param sign: The fill's side.
+        :param time_ms: The fill's time.
+        :param qty: The quantity the fill opened.
+        :param fill_trade: Makes the fill's trade of a quantity and a commission it
+            carries over.
+        :return: The quantity the venue holds no more: the rest of the fill.
+        """
+        dust = 1e-12 * max(1.0, qty)
+        # A trade the adoption could not explain has no entry time.
+        guessed = [t for t in self.open_trades if t.sign == sign and t.entry_time == 0
+                   and id(t) not in self._restored_rank
+                   and t.entry_id in (entry_id, ADOPTED_STARTUP_ENTRY_ID)]
+        left = qty
+        at: int | None = None
+        carried = 0.0
+        for trade in guessed:
+            if left <= dust:
+                break
+            held = abs(trade.size)
+            index = next(i for i, t in enumerate(self.open_trades) if t is trade)
+            at = index if at is None else at
+            if held <= left + dust:
+                del self.open_trades[index]
+                carried += trade.commission
+                left -= held
+                continue
+            share = trade.commission * (left / held)
+            trade.size -= sign * left
+            trade.init_size = trade.size
+            trade.commission -= share
+            carried += share
+            left = 0.0
+        if left > dust:
+            for trade in [t for t in self.open_trades if t.sign == sign
+                          and t.entry_id == entry_id and 0 < t.entry_time <= time_ms]:
+                if left <= dust:
+                    break
+                held = abs(trade.size)
+                if held <= left + dust:
+                    self.open_trades[:] = [t for t in self.open_trades if t is not trade]
+                    closed = trade
+                else:
+                    closed = self._split_restored(trade, left)
+                self._restored_held.append(closed)
+                left -= abs(closed.size)
+        placed = qty - max(0.0, left)
+        if placed > dust:
+            if at is None:
+                at = sum(1 for t in self.open_trades if t.entry_time <= time_ms)
+            self.open_trades.insert(at, fill_trade(placed, carried))
+        return max(0.0, left)
 
     def close_out_restored_held(self, timestamp: float) -> list[Trade]:
         """Close out the restored trades the venue no longer holds that no close consumed.

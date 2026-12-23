@@ -108,6 +108,7 @@ Test files whose module docstring starts with `@pyne` are Pyne code, and an exte
 - a category directory is misnamed or has no heading;
 - a test file is not `test_NNN_<topic>.py` or reuses a number of its directory;
 - a test file has no title or a wrapped one;
-- a test has no docstring or a wrapped summary.
+- a test has no docstring or a wrapped summary;
+- a broker test file that constructs a `ScriptRunner` binds a stand-in as `lib._script`: the runner binds the script itself, and a stand-in hides a start that needs it too early.
 
 `tests/conftest.py` fails a parametrized case at setup when its id is escaped text (a newline or a non-ASCII character in a string value), is longer than 90 characters, numbers a value (`args0`), takes a blank string value as its label, or is a bare test file name (`test_001_name`).

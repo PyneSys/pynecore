@@ -399,9 +399,11 @@ class OrderEvent:
     records its receipt and moves no position (a fill whose receipt exists
     is ignored either way). It books only what the strategy statistics the
     restart restored lack, since they hold exactly the receipted fills: an
-    entry fill's ``fee`` (less what a fee event of it already accounted)
-    goes to the open trades of its entry by size, like a fee event of a
-    fill this process did not book; an exit-leg fill closes the restored
+    entry fill opens its trade at its own ``fill_price``, ``timestamp`` and
+    ``fee`` (less what a fee event of it already accounted), in place of
+    what the startup took over at the venue's average price, also when a
+    later fill closed it before the restart (deliver them in the order the
+    venue executed them); an exit-leg fill closes the restored
     trades the venue no longer holds (its ``from_entry``'s first) at its
     ``fill_price`` with that fee, on the bar its ``timestamp`` falls in,
     booking the realized profit. Nothing is booked when the restored

@@ -1,6 +1,9 @@
 """
 Deferred stop requests (:mod:`pynecore.core.broker.interrupt_guard`).
 """
+from pathlib import Path
+from types import SimpleNamespace
+
 import pytest
 
 from pynecore.core.broker import interrupt_guard
@@ -9,6 +12,9 @@ from pynecore.core.broker.interrupt_guard import (
     interrupt_pending,
     request_interrupt,
 )
+from pynecore.core.broker.position import BrokerPosition
+from pynecore.core.csv_file import CSVWriter
+from pynecore.core.script_runner import ScriptRunner
 
 
 @pytest.fixture(autouse=True)
@@ -96,3 +102,33 @@ def __test_section_error_is_not_masked_and_stop_stays_pending__():
     with pytest.raises(KeyboardInterrupt):
         next_sync()
     assert not interrupt_pending()
+
+
+def __test_a_stop_during_the_live_statistics_write_leaves_a_whole_file__(tmp_path: Path):
+    """The per-bar statistics write ends before the stop, so the run's last write still works."""
+
+    class _StoppedWhileClosing(CSVWriter):
+        def close(self, timeout=None):
+            request_interrupt()
+            super().close(timeout)
+
+    path = tmp_path / "stats.csv"
+    headers = ("Metric", *(f"column {i}" for i in range(6)))
+    position = BrokerPosition()
+
+    def write(writer: CSVWriter) -> None:
+        runner = SimpleNamespace(
+            strat_writer=writer, first_price=100.0, last_price=101.0,
+            script=SimpleNamespace(initial_capital=1_000.0, risk_free_rate=2.0))
+        ScriptRunner._write_live_strategy_stats(runner, position)  # type: ignore[arg-type]
+
+    write(CSVWriter(path, headers=headers))
+    whole = path.read_text()
+    assert len(whole.splitlines()) > 10
+    path.unlink()
+
+    stopped = _StoppedWhileClosing(path, headers=headers)
+    with pytest.raises(KeyboardInterrupt):
+        write(stopped)
+    assert path.read_text() == whole
+    CSVWriter.close(stopped)

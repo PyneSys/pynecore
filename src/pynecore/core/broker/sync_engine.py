@@ -7247,9 +7247,14 @@ class OrderSyncEngine:
         """The reconciliation pass of :meth:`reconcile`, without the book write."""
         if self.venue_writes_blocked:
             # External-intervention quarantine: book what the venue reports,
-            # adopt and repair nothing. The operator resume restarts the run,
-            # which re-syncs through the startup reconcile.
+            # repair nothing. A start under it still learns what the run holds,
+            # like a run that entered it while live.
+            size_before = self._position.size
             self._drain_events()
+            if self._sync_count == 0 and not self._entry_book_judged:
+                self._adopt_at_startup(
+                    self._read_exchange_position(),
+                    drained=self._position.size != size_before, judge_reduction=False)
             return
         # Drain queued broker events before any pending-close bookkeeping.
         # Startup ``reconcile`` (called from ``start_broker``) runs after
@@ -7354,12 +7359,7 @@ class OrderSyncEngine:
         if deferred:
             return
 
-        exch_pos = self._run_async_read(self._broker.get_position(self._symbol))
-        self._exchange_position = exch_pos
-        if exch_pos is not None:
-            self._position.openprofit = float(exch_pos.unrealized_pnl)
-        elif self._position.size == 0.0:
-            self._position.openprofit = 0.0
+        exch_pos = self._read_exchange_position()
         # The exchange is the single source of truth for position state.
         # ``get_position`` returns ``None`` when no row exists for the symbol,
         # which is functionally a flat position — fold both branches into one
@@ -7377,135 +7377,13 @@ class OrderSyncEngine:
         # not double-enter on the first bar.
         is_startup = self._sync_count == 0
 
-        # Skip startup adoption when queued fills mutated the position
-        # during the pre-drain above OR when the post-restart replay
-        # pre-arming has detected an ambiguous broker snapshot that the
-        # marker's persisted ``pre_close_position_size`` cannot
-        # disambiguate.
-        # In the first case the in-memory size is fresher than the
-        # ``/positions`` snapshot the broker just returned (the FILL beat
-        # the REST refresh); adopting ``new_size`` would clobber the fill.
-        # For the replayed defensive close case we adopt the broker view
-        # below — see :meth:`_adopt_size_with_replayed_close` — and only
-        # skip when the snapshot cannot be matched against either the
-        # marker's stored pre-close size or its post-close expectation
-        # (which would risk a double-apply through the no-FIFO settle
-        # branch).
-        replayed_markers_to_consider = [
-            m for m in self._pending_defensive_close.values()
-            if m.entry_id in self._replayed_defensive_close_entry_ids
-        ]
         self._settle_unbooked_exit_fills(exch_pos)
         self._close_out_restored_held(exch_pos)
         self._settle_held_reduction_fills(exch_pos)
         self._settle_startup_reduction_recovery(exch_pos)
-        if is_startup and drained_mutated_position:
-            _blog_info(
-                "skipping startup size adoption (exchange=%s, internal=%s) "
-                "— queued fills mutated position during pre-drain",
-                new_size, self._position.size,
-            )
-        elif (is_startup and replayed_markers_to_consider
-              and new_size != 0.0):
-            self._adopt_size_with_replayed_close(
-                new_size, exch_pos, replayed_markers_to_consider,
-            )
-        elif is_startup:
-            # ``ExchangePosition.size`` is the unsigned magnitude with the
-            # direction carried by ``side`` (same convention decoded in
-            # :meth:`_adopt_size_with_replayed_close`). Comparing/adopting
-            # ``new_size`` raw would adopt every short as a long.
-            broker_signed = 0.0
-            broker_entry_price = 0.0
-            adopt_known = True
-            if exch_pos is not None:
-                broker_abs = float(exch_pos.size)
-                broker_side = (exch_pos.side or "").lower()
-                broker_entry_price = float(exch_pos.entry_price)
-                if broker_abs == 0.0 or broker_side == "flat":
-                    broker_signed = 0.0
-                elif broker_side == "long":
-                    broker_signed = broker_abs
-                elif broker_side == "short":
-                    broker_signed = -broker_abs
-                else:
-                    # Non-zero size with an unrecognised side label — refuse
-                    # to guess the direction rather than adopt the wrong sign.
-                    adopt_known = False
-                    _blog_warning(
-                        "skipping startup size adoption (exchange=%s, "
-                        "internal=%s) — broker snapshot carries an "
-                        "unrecognised side label %r",
-                        new_size, self._position.size, exch_pos.side,
-                    )
-            # Run-ownership isolation: on a one-way (netting) venue the
-            # exchange net folds every run's exposure on this
-            # account+symbol into one number. Adopt only the slice THIS run
-            # can attribute to its own durable order history — otherwise a
-            # fresh run started while another run holds a position would
-            # copy the other run's exposure into ``_position.size`` (and
-            # later mis-report the other run's close as its own external
-            # close). A genuine single-run restart owns the whole net, so
-            # the clamp is a no-op there. Only applies when the durable
-            # journal is available; the store-less unit path keeps the raw
-            # unconditional adoption.
-            # Every warm restart of a run holding a position reaches this
-            # branch with an empty book, so adopting exposure this run's own
-            # journal accounts for is the resume protocol, not an anomaly:
-            # logged at INFO. A venue reduction against the journal and a
-            # clamp to the run-owned slice are reported on their own lines.
-            run_owned = False
-            if adopt_known and self._store_ctx is not None:
-                owned_signed = self._durable_owned_signed_size()
-                self._report_startup_reduction(broker_signed, owned_signed)
-                adoptable = self._adoptable_owned_size(
-                    owned_signed, broker_entry_price, broker_signed)
-                run_owned = adoptable is not None
-                if (adoptable is not None and not _sizes_match(broker_signed, adoptable)
-                        and getattr(self._broker, 'position_port', None) is not None
-                        and self._one_way_emulator.netting_in_flight()):
-                    # A fill-time netting closes the two sides one close at a
-                    # time, so the venue's net is off until both have landed;
-                    # the journal's net is what the netting ends at (its
-                    # closes are net-neutral on the rows as well).
-                    _blog_info(
-                        "startup: a netting of the hedging account's two sides is in "
-                        "flight — the book takes this run's journal-owned %s, not the "
-                        "venue's %s", adoptable, broker_signed,
-                    )
-                    broker_signed = adoptable
-                clamped = (broker_signed if adoptable is None
-                           else self._clamp_adoption_to_owned(broker_signed, adoptable))
-                if clamped != broker_signed:
-                    _blog_warning(
-                        "startup adoption limited to run-owned exposure "
-                        "(exchange=%s, owned=%s, internal=%s) — the "
-                        "remaining venue net is not this run's (another "
-                        "run's or party's exposure on this account+symbol)",
-                        broker_signed, adoptable, self._position.size,
-                    )
-                    broker_signed = clamped
-                    if broker_signed == 0.0:
-                        broker_entry_price = 0.0
-            if adopt_known and broker_signed != self._position.size:
-                if run_owned and self._position.size == 0.0:
-                    _blog_info(
-                        "startup: resuming this run's open position from the "
-                        "exchange (%s, entry %s)",
-                        broker_signed, broker_entry_price,
-                    )
-                else:
-                    _blog_warning(
-                        "position size mismatch (exchange=%s, internal=%s) — "
-                        "adopting exchange",
-                        broker_signed, self._position.size,
-                    )
-                snapshot = self._fitting_entry_book(broker_signed)
-                self._adopt_signed_size(broker_signed, broker_entry_price, fifo_trim=True,
-                                        unchanged=snapshot is not None)
-                if snapshot is not None:
-                    self._restore_entry_book(snapshot)
-        elif (not is_startup and self._position.size != 0.0
+        if is_startup:
+            self._adopt_at_startup(exch_pos, drained=drained_mutated_position)
+        elif (self._position.size != 0.0
               and (new_size == 0.0 or self._venue_on_opposite_side(exch_pos))):
             if self._held_reduction_fills:
                 # A held exit fill of ours may be what took the venue flat or
@@ -7623,8 +7501,7 @@ class OrderSyncEngine:
             for entry_id in cleared_entry_ids:
                 self._external_flatten_cleared_entry_ids.add(entry_id)
                 self._cleanup_position_tracking(entry_id)
-        elif (not is_startup and exch_pos is not None
-              and self._external_shrink_delta(exch_pos) > 0.0):
+        elif exch_pos is not None and self._external_shrink_delta(exch_pos) > 0.0:
             self._flat_observed_since = 0.0
             self._adopt_external_shrink(exch_pos)
         else:
@@ -7632,19 +7509,167 @@ class OrderSyncEngine:
             # flat or shrink observation is obsolete.
             self._flat_observed_since = 0.0
             self._shrink_observed = None
-            if not is_startup:
-                self._carry_unattributed_view_over(exch_pos)
-        # The startup above set the position: from now on the book this
-        # process keeps is the one the store holds.
-        if is_startup and not self._entry_book_judged:
-            self._judge_entry_book_at_startup(
-                exch_pos, drained=drained_mutated_position,
-                replayed_close=(not drained_mutated_position
-                                and bool(replayed_markers_to_consider) and new_size != 0.0),
-            )
-        if is_startup:
-            self._position.finish_restore_claims()
+            self._carry_unattributed_view_over(exch_pos)
         self._enforce_reduce_coverage_invariant(exch_pos)
+
+    def _read_exchange_position(self) -> ExchangePosition | None:
+        """Read the venue position and take over its open profit."""
+        exch_pos = self._run_async_read(self._broker.get_position(self._symbol))
+        self._exchange_position = exch_pos
+        if exch_pos is not None:
+            self._position.openprofit = float(exch_pos.unrealized_pnl)
+        elif self._position.size == 0.0:
+            self._position.openprofit = 0.0
+        return exch_pos
+
+    def _adopt_at_startup(self, exch_pos: ExchangePosition | None, *, drained: bool,
+                          judge_reduction: bool = True) -> None:
+        """Take over the position the venue holds for this run, once per process.
+
+        Reads the venue and the journal and changes the book only, so a start
+        under an external-intervention quarantine runs it too: the strategy
+        and the log then show the position the bot still has.
+
+        :param exch_pos: The venue position the startup read.
+        :param drained: The startup booked queued fills onto the empty position.
+        :param judge_reduction: Whether a venue position below the run's journal
+            is reported (:meth:`_report_startup_reduction`). A quarantined start
+            leaves that to the start the operator resume leads to.
+        """
+        new_size = exch_pos.size if exch_pos is not None else 0.0
+        # Skip startup adoption when queued fills mutated the position
+        # during the pre-drain above OR when the post-restart replay
+        # pre-arming has detected an ambiguous broker snapshot that the
+        # marker's persisted ``pre_close_position_size`` cannot
+        # disambiguate.
+        # In the first case the in-memory size is fresher than the
+        # ``/positions`` snapshot the broker just returned (the FILL beat
+        # the REST refresh); adopting ``new_size`` would clobber the fill.
+        # For the replayed defensive close case we adopt the broker view
+        # below — see :meth:`_adopt_size_with_replayed_close` — and only
+        # skip when the snapshot cannot be matched against either the
+        # marker's stored pre-close size or its post-close expectation
+        # (which would risk a double-apply through the no-FIFO settle
+        # branch).
+        replayed_markers_to_consider = [
+            m for m in self._pending_defensive_close.values()
+            if m.entry_id in self._replayed_defensive_close_entry_ids
+        ]
+        if drained:
+            _blog_info(
+                "skipping startup size adoption (exchange=%s, internal=%s) "
+                "— queued fills mutated position during pre-drain",
+                new_size, self._position.size,
+            )
+        elif replayed_markers_to_consider and new_size != 0.0:
+            self._adopt_size_with_replayed_close(
+                new_size, exch_pos, replayed_markers_to_consider,
+            )
+        else:
+            # ``ExchangePosition.size`` is the unsigned magnitude with the
+            # direction carried by ``side`` (same convention decoded in
+            # :meth:`_adopt_size_with_replayed_close`). Comparing/adopting
+            # ``new_size`` raw would adopt every short as a long.
+            broker_signed = 0.0
+            broker_entry_price = 0.0
+            adopt_known = True
+            if exch_pos is not None:
+                broker_abs = float(exch_pos.size)
+                broker_side = (exch_pos.side or "").lower()
+                broker_entry_price = float(exch_pos.entry_price)
+                if broker_abs == 0.0 or broker_side == "flat":
+                    broker_signed = 0.0
+                elif broker_side == "long":
+                    broker_signed = broker_abs
+                elif broker_side == "short":
+                    broker_signed = -broker_abs
+                else:
+                    # Non-zero size with an unrecognised side label — refuse
+                    # to guess the direction rather than adopt the wrong sign.
+                    adopt_known = False
+                    _blog_warning(
+                        "skipping startup size adoption (exchange=%s, "
+                        "internal=%s) — broker snapshot carries an "
+                        "unrecognised side label %r",
+                        new_size, self._position.size, exch_pos.side,
+                    )
+            # Run-ownership isolation: on a one-way (netting) venue the
+            # exchange net folds every run's exposure on this
+            # account+symbol into one number. Adopt only the slice THIS run
+            # can attribute to its own durable order history — otherwise a
+            # fresh run started while another run holds a position would
+            # copy the other run's exposure into ``_position.size`` (and
+            # later mis-report the other run's close as its own external
+            # close). A genuine single-run restart owns the whole net, so
+            # the clamp is a no-op there. Only applies when the durable
+            # journal is available; the store-less unit path keeps the raw
+            # unconditional adoption.
+            # Every warm restart of a run holding a position reaches this
+            # branch with an empty book, so adopting exposure this run's own
+            # journal accounts for is the resume protocol, not an anomaly:
+            # logged at INFO. A venue reduction against the journal and a
+            # clamp to the run-owned slice are reported on their own lines.
+            run_owned = False
+            if adopt_known and self._store_ctx is not None:
+                owned_signed = self._durable_owned_signed_size()
+                if judge_reduction:
+                    self._report_startup_reduction(broker_signed, owned_signed)
+                adoptable = self._adoptable_owned_size(
+                    owned_signed, broker_entry_price, broker_signed)
+                run_owned = adoptable is not None
+                if (adoptable is not None and not _sizes_match(broker_signed, adoptable)
+                        and getattr(self._broker, 'position_port', None) is not None
+                        and self._one_way_emulator.netting_in_flight()):
+                    # A fill-time netting closes the two sides one close at a
+                    # time, so the venue's net is off until both have landed;
+                    # the journal's net is what the netting ends at (its
+                    # closes are net-neutral on the rows as well).
+                    _blog_info(
+                        "startup: a netting of the hedging account's two sides is in "
+                        "flight — the book takes this run's journal-owned %s, not the "
+                        "venue's %s", adoptable, broker_signed,
+                    )
+                    broker_signed = adoptable
+                clamped = (broker_signed if adoptable is None
+                           else self._clamp_adoption_to_owned(broker_signed, adoptable))
+                if clamped != broker_signed:
+                    _blog_warning(
+                        "startup adoption limited to run-owned exposure "
+                        "(exchange=%s, owned=%s, internal=%s) — the "
+                        "remaining venue net is not this run's (another "
+                        "run's or party's exposure on this account+symbol)",
+                        broker_signed, adoptable, self._position.size,
+                    )
+                    broker_signed = clamped
+                    if broker_signed == 0.0:
+                        broker_entry_price = 0.0
+            if adopt_known and broker_signed != self._position.size:
+                if run_owned and self._position.size == 0.0:
+                    _blog_info(
+                        "startup: resuming this run's open position from the "
+                        "exchange (%s, entry %s)",
+                        broker_signed, broker_entry_price,
+                    )
+                else:
+                    _blog_warning(
+                        "position size mismatch (exchange=%s, internal=%s) — "
+                        "adopting exchange",
+                        broker_signed, self._position.size,
+                    )
+                snapshot = self._fitting_entry_book(broker_signed)
+                self._adopt_signed_size(broker_signed, broker_entry_price, fifo_trim=True,
+                                        unchanged=snapshot is not None)
+                if snapshot is not None:
+                    self._restore_entry_book(snapshot)
+        # The position is set: from now on the book this process keeps is the
+        # one the store holds.
+        if not self._entry_book_judged:
+            self._judge_entry_book_at_startup(
+                exch_pos, drained=drained,
+                replayed_close=(not drained and bool(replayed_markers_to_consider)
+                                and new_size != 0.0),
+            )
+        self._position.finish_restore_claims()
 
     def _note_unbooked_exit_fill(self, event: OrderEvent) -> None:
         """Hold an exit fill the book does not take until the venue settles it.
@@ -10778,10 +10803,9 @@ class OrderSyncEngine:
         - A fill delivered with
           :attr:`~OrderEvent.journaled_before_restart`
           and no receipt is in the position this process started with: it is
-          given its receipt and routed no further; the fee of an entry fill
-          is booked onto the entry's adopted open trades, and an exit-leg
-          fill closes the restored trades it closed, with its price and fee
-          (:meth:`_book_restart_held_fill_fee`).
+          given its receipt and routed no further; an entry fill makes its
+          trade, and an exit-leg fill closes the restored trades it closed,
+          each with its own price and fee (:meth:`_book_restart_held_fill`).
         - Any other fill is routed, with its fee less the commission a fee
           event already accounted for it, and gets its receipt once its
           routing ends, the receipt waiting for the venue's verdict when the
@@ -10840,15 +10864,15 @@ class OrderSyncEngine:
                 # The position this process started with holds the netting
                 # close as well: it is counted, never booked.
                 self._note_netting_absorption(fill_id, event, netting)
-            fee_booked = self._book_restart_held_fill_fee(event, receipt)
+            booked = self._book_restart_held_fill(event, receipt)
             self._pending_fill_receipts[fill_id] = taken
             _blog_info(
                 "%s of order %s (fill_id=%s, pine=%r) was journaled before the restart: "
                 "the position this process started with holds it — receipt recorded, "
                 "%s",
                 event.event_type, event.order.id, fill_id, event.pine_id,
-                ("nothing booked" if not fee_booked
-                 else "its fee booked onto the entry's open trades"
+                ("nothing booked" if not booked
+                 else "the entry's trade booked with its price and fee"
                  if event.leg_type is LegType.ENTRY
                  else "the restored trades it closed booked with its price and fee"),
             )
@@ -11130,8 +11154,7 @@ class OrderSyncEngine:
             else:
                 self._pending_fill_receipts[fill_id] = taken
 
-    def _book_restart_held_fill_fee(self, event: OrderEvent,
-                                    receipt: FillReceipt | None) -> bool:
+    def _book_restart_held_fill(self, event: OrderEvent, receipt: FillReceipt | None) -> bool:
         """Book what a fill an earlier process journaled adds to the strategy statistics.
 
         The position this process started with holds the fill
@@ -11140,14 +11163,15 @@ class OrderSyncEngine:
         accounted (its receipt's :attr:`~FillReceipt.fee`), is the part of its
         commission not accounted yet.
 
-        - An **entry** fill: the trades the startup adopted for it carry the
-          commission of the receipted entry fills only
-          (:meth:`_adopted_entry_commissions`, or the restored trades'
-          own), and a fill delivered so has no booked receipt, so its fee is
-          not in them. It goes to the open trades of its entry by size, the
-          way the fee channel books a fee of a fill this process did not book
-          (:meth:`BrokerPosition.book_fill_fee`). Nothing is booked when the
-          entry has no open trade.
+        - An **entry** fill: no stored trade holds it, and the startup knew
+          its exposure from the venue's net and average price only. It makes
+          its trade at its own price, time and fee
+          (:meth:`BrokerPosition.book_restart_held_entry`), also when the
+          venue closed it again since: the close, delivered after it, then
+          finds the trade. Only its fee is booked
+          (:meth:`BrokerPosition.book_fill_fee`) when the startup judged
+          nothing yet and restored no statistics either: the trades it is
+          about to adopt could not be told from the fill's.
         - An **exit-leg** fill (a close, TP, SL or trailing stop) closed
           trades the earlier process held: the restored trades the venue no
           longer holds (:meth:`BrokerPosition.book_restart_held_close`). They
@@ -11175,7 +11199,10 @@ class OrderSyncEngine:
                 "trade: its profit and fee are not booked", event.fill_id, event.pine_id,
             )
             return False
-        if not math.isfinite(amount) or abs(amount) <= 1e-12 * max(1.0, abs(fee_total)):
+        if self._position.restore_claims_open or self._entry_book_judged:
+            self._position.book_restart_held_entry(event, amount)
+            return True
+        if abs(amount) <= 1e-12 * max(1.0, abs(fee_total)):
             return False
         if not any(trade.entry_id == event.pine_id for trade in self._position.open_trades):
             _blog_warning(
@@ -21709,7 +21736,7 @@ class OrderSyncEngine:
         A fill whose receipt the store lacks (its process stopped before the
         book write) adds nothing here: the plugin delivers it again flagged
         :attr:`~OrderEvent.journaled_before_restart`, and its fee, less what
-        a receipt accounted, is booked then (:meth:`_book_restart_held_fill_fee`).
+        a receipt accounted, is booked then (:meth:`_book_restart_held_fill`).
 
         :param kept: The rows the adopted trades are built from, each with the
             quantity of it they hold.

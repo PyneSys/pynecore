@@ -26,7 +26,6 @@ from typing import cast
 
 import pytest
 
-from pynecore import lib
 from pynecore.core.broker.models import (
     CancelIntent,
     CapabilityLevel,
@@ -381,7 +380,7 @@ class _EquityReadingStartupPlugin(MockBrokerPlugin):
         return self.startup_position
 
 
-def __test_the_startup_reconcile_reads_the_strategy_equity__(tmp_path, monkeypatch):
+def __test_the_startup_reconcile_reads_the_strategy_equity__(tmp_path):
     """The startup reconcile runs with the script bound, so its bookkeeping reads the equity.
 
     A close that ran on the venue while no process ran reaches the run during
@@ -391,7 +390,6 @@ def __test_the_startup_reconcile_reads_the_strategy_equity__(tmp_path, monkeypat
     start died before its first bar on the close it could not book
     (capitalcom cycles 584-587).
     """
-    monkeypatch.setattr(lib, "_script", None)
     plugin = _EquityReadingStartupPlugin(capabilities=ExchangeCapabilities())
     script_path = __test_helper_write_script(tmp_path, _MARKET_ENTRY_SCRIPT)
     runner = ScriptRunner(

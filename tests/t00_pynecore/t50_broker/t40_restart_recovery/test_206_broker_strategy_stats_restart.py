@@ -35,6 +35,7 @@ from pynecore.core.broker.models import (
     OrderEvent,
     OrderStatus,
     OrderType,
+    QuarantineKind,
 )
 from pynecore.core.broker.position import BrokerPosition
 from pynecore.core.broker.run_identity import RunIdentity
@@ -498,6 +499,217 @@ def __test_a_journaled_close_books_its_profit_once__(
         _deliver(proc, event)
         assert proc.pos.closed_trades_count == 1
         assert proc.pos.netprofit == pytest.approx(990.0)
+        proc.ctx.close()
+
+
+def _dead_before_storing(store: BrokerStore, monkeypatch: pytest.MonkeyPatch, entry_id: str,
+                         price: float) -> None:
+    """A process books L1 at 50 000 and dies before it stored the fill of ``entry_id``."""
+    proc = _start(store, 0.0)
+    _enter(proc, "L1", 50_000.0, _T0, 1)
+
+    def fail(*_args: Any, **_kwargs: Any) -> None:
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(proc.ctx, 'write_strategy_state', fail)
+    _enter(proc, entry_id, price, _T0, 2)
+    monkeypatch.undo()
+    proc.ctx.close()
+
+
+def _journaled_entry(entry_id: str, price: float) -> OrderEvent:
+    """The fill :func:`_dead_before_storing` lost, delivered again."""
+    return replace(
+        _fill('buy', 1.0, price, pine_id=entry_id, order_id=f"ent-{entry_id}",
+              fill_id=f"f-{entry_id}", ts_ms=_T0 + 2 * BAR_MS + 1_000, fee=5.0),
+        journaled_before_restart=True)
+
+
+def _deliver_after_restart(proc: _Process, events: list[OrderEvent], at_startup: bool) -> None:
+    """Deliver ``events`` twice each, before or after the warm-up, then complete a sync."""
+    if at_startup:
+        for event in events:
+            _deliver(proc, event)
+    _warm_up(proc, _T0, 3)
+    for event in [*events, *events]:
+        _deliver(proc, event)
+    proc.engine.sync(_T0 + 3 * BAR_MS)
+
+
+@pytest.mark.parametrize("at_startup", [False, True], ids=["after_warmup", "at_startup"])
+def __test_a_journaled_entry_opens_its_trade_at_its_own_price__(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, at_startup: bool) -> None:
+    """An entry fill the dead process never stored gets its own price, time and fee back.
+
+    The startup knows L2 from the venue's position only, whose price is the
+    average of both entries.
+    """
+    with BrokerStore(tmp_path / "b.sqlite", plugin_name=PLUGIN) as store:
+        _dead_before_storing(store, monkeypatch, "L2", 51_000.0)
+        proc = _start(store, 2.0)
+        assert [t.entry_price for t in proc.pos.open_trades] == [50_000.0, 50_000.0]
+        _deliver_after_restart(proc, [_journaled_entry("L2", 51_000.0)], at_startup)
+        for _ in range(2):
+            pos = proc.pos
+            assert [(t.entry_id, t.size, t.entry_price, t.commission, t.entry_time)
+                    for t in pos.open_trades] == [
+                ("L1", 1.0, 50_000.0, 5.0, _T0 + BAR_MS + 1_000),
+                ("L2", 1.0, 51_000.0, 5.0, _T0 + 2 * BAR_MS + 1_000)]
+            assert pos.open_trades[1].entry_bar_index == 2
+            assert pos.size == 2.0 and pos.open_commission == 10.0
+            assert list(pos.restored_held) == [] and pos.closed_trades_count == 0
+            proc.ctx.close()
+            proc = _start(store, 2.0)
+            _warm_up(proc, _T0, 3)
+        proc.ctx.close()
+
+
+@pytest.mark.parametrize("at_startup", [False, True], ids=["after_warmup", "at_startup"])
+def __test_an_entry_and_its_close_both_unstored_book_the_whole_trade__(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, at_startup: bool) -> None:
+    """A trade that opened and closed without reaching the store is booked with its profit."""
+    with BrokerStore(tmp_path / "b.sqlite", plugin_name=PLUGIN) as store:
+        _dead_before_storing(store, monkeypatch, "L2", 51_000.0)
+        with store.open_run(_identity(), script_source="src", script_path="t206.py") as ctx:
+            row = next(row for row in ctx.iter_live_orders()
+                       if row.pine_entry_id == "L2" and row.from_entry is None)
+            ctx.close_order(row.client_order_id)
+        proc = _start(store, 1.0)
+        close = replace(_take_profit_event("L2", 51_500.0, _T0 + 2 * BAR_MS + 9_000),
+                        journaled_before_restart=True)
+        _deliver_after_restart(proc, [_journaled_entry("L2", 51_000.0), close], at_startup)
+        pos = proc.pos
+        [closed] = pos.closed_trades
+        assert (closed.entry_id, closed.entry_price, closed.exit_price, closed.commission) == (
+            "L2", 51_000.0, 51_500.0, 10.0)
+        assert (closed.entry_bar_index, closed.exit_bar_index) == (2, 2)
+        assert pos.netprofit == pytest.approx(490.0) and pos.wintrades == 1
+        assert [(t.entry_id, t.entry_price) for t in pos.open_trades] == [("L1", 50_000.0)]
+        assert pos.size == 1.0 and list(pos.restored_held) == []
+        proc.ctx.close()
+
+
+def __test_a_journaled_entry_leaves_the_oldest_trade_to_the_close__(tmp_path: Path) -> None:
+    """Two fills of one entry id, one closed since: the close takes the older trade.
+
+    The adoption gave the one unit the venue still holds to the only trade
+    the store knew, the older one.
+    """
+    with BrokerStore(tmp_path / "b.sqlite", plugin_name=PLUGIN) as store:
+        proc = _start(store, 0.0)
+        _enter(proc, "L1", 50_000.0, _T0, 1)
+        for row in list(proc.ctx.iter_live_orders()):
+            proc.ctx.close_order(row.client_order_id)
+        proc.ctx.upsert_order(
+            "coid-L1b", symbol=SYMBOL, side="buy", qty=1.0, state="confirmed", intent_key="L1",
+            exchange_order_id="ent-L1b", pine_entry_id="L1", filled_qty=1.0,
+            extras={"kind": "position"})
+        proc.ctx.close()
+
+        proc = _start(store, 1.0)
+        assert [t.entry_price for t in proc.pos.open_trades] == [50_000.0]
+        entry = replace(
+            _fill('buy', 1.0, 51_000.0, pine_id="L1", order_id="ent-L1b", fill_id="f-L1b",
+                  ts_ms=_T0 + 2 * BAR_MS + 1_000, fee=5.0), journaled_before_restart=True)
+        close = replace(_take_profit_event("L1", 52_000.0, _T0 + 2 * BAR_MS + 9_000),
+                        journaled_before_restart=True)
+        _deliver_after_restart(proc, [entry, close], at_startup=False)
+        [closed], [held] = proc.pos.closed_trades, proc.pos.open_trades
+        assert (closed.entry_price, closed.exit_price) == (50_000.0, 52_000.0)
+        assert (held.entry_price, held.size, held.commission) == (51_000.0, 1.0, 5.0)
+        assert proc.pos.netprofit == pytest.approx(1_990.0)
+        proc.ctx.close()
+
+
+def __test_a_journaled_entry_whose_trade_this_process_closed_books_its_fee_only__(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The adopted trade closes live before its entry fill comes back: no second trade appears."""
+    with BrokerStore(tmp_path / "b.sqlite", plugin_name=PLUGIN) as store:
+        _dead_before_storing(store, monkeypatch, "L2", 51_000.0)
+        proc = _start(store, 2.0)
+        _warm_up(proc, _T0, 3)
+        _take_profit(proc, "L1", 52_000.0, _T0, 4)
+        _take_profit(proc, "L2", 53_000.0, _T0, 5)
+        assert [(t.entry_id, t.commission) for t in proc.pos.closed_trades] == [
+            ("L1", 10.0), ("L2", 5.0)]
+        _deliver(proc, _journaled_entry("L2", 51_000.0))
+        assert [(t.entry_id, t.commission) for t in proc.pos.closed_trades] == [
+            ("L1", 10.0), ("L2", 10.0)]
+        assert proc.pos.open_trades == [] and list(proc.pos.restored_held) == []
+        proc.ctx.close()
+
+
+@pytest.mark.parametrize("at_startup", [False, True], ids=["after_warmup", "at_startup"])
+def __test_a_journaled_reversal_closes_the_old_side_and_opens_the_new__(
+        tmp_path: Path, at_startup: bool) -> None:
+    """A journaled sell of 2 against the stored long of 1 books the close and a short of 1."""
+    with BrokerStore(tmp_path / "b.sqlite", plugin_name=PLUGIN) as store:
+        proc = _start(store, 0.0)
+        _enter(proc, "L1", 50_000.0, _T0, 1)
+        for row in list(proc.ctx.iter_live_orders()):
+            proc.ctx.close_order(row.client_order_id)
+        proc.ctx.upsert_order(
+            "coid-S1", symbol=SYMBOL, side="sell", qty=1.0, state="confirmed", intent_key="S1",
+            exchange_order_id="ent-S1", pine_entry_id="S1", filled_qty=1.0,
+            extras={"kind": "position"})
+        proc.ctx.close()
+
+        reversal = replace(
+            _fill('sell', 2.0, 50_400.0, pine_id="S1", order_id="ent-S1", fill_id="f-S1",
+                  ts_ms=_T0 + 2 * BAR_MS + 1_000, fee=8.0), journaled_before_restart=True)
+        lib._time = 0
+        ctx = store.open_run(_identity(), script_source="src", script_path="t206.py")
+        venue = _Venue(journal=ctx, position=ExchangePosition(
+            symbol=SYMBOL, side="short", size=1.0, entry_price=50_400.0, unrealized_pnl=0.0,
+            liquidation_price=None, leverage=1.0, margin_mode="cash"))
+        pos = BrokerPosition()
+        engine = OrderSyncEngine(
+            broker=venue,  # type: ignore[arg-type]
+            position=pos, symbol=SYMBOL, run_tag=ctx.run_tag, mintick=1.0, store_ctx=ctx)
+        engine.reconcile()
+        _deliver_after_restart(_Process(ctx, engine, pos, venue), [reversal], at_startup)
+        [closed], [held] = pos.closed_trades, pos.open_trades
+        assert (closed.entry_id, closed.exit_price, closed.commission) == ("L1", 50_400.0, 9.0)
+        assert pos.netprofit == pytest.approx(391.0)
+        assert (held.entry_id, held.size, held.entry_price, held.commission) == (
+            "S1", -1.0, 50_400.0, 4.0)
+        assert pos.size == -1.0 and list(pos.restored_held) == []
+
+        # The rest of its fee, reported later, goes to both trades alike.
+        engine.on_order_event(replace(
+            reversal, event_type='fee', fill_qty=None, fill_price=None, journal_fill_qty=None,
+            fee=10.0, journaled_before_restart=False))
+        engine.apply_async_events()
+        assert (closed.commission, held.commission) == (10.0, 5.0)
+        assert pos.netprofit == pytest.approx(390.0)
+        ctx.close()
+
+
+def __test_a_start_under_a_stored_quarantine_knows_its_position_and_stores_its_fills__(
+        tmp_path: Path) -> None:
+    """A quarantined start shows what the venue still holds and books the close it hears of."""
+    with BrokerStore(tmp_path / "b.sqlite", plugin_name=PLUGIN) as store:
+        proc = _start(store, 0.0)
+        _enter(proc, "L1", 50_000.0, _T0, 1)
+        _enter(proc, "L2", 51_000.0, _T0, 2)
+        proc.engine.record_quarantine("someone else closed L1",
+                                      kind=QuarantineKind.EXTERNAL_INTERVENTION)
+        _journal_take_profit(proc, "L1")
+        proc.ctx.close()
+
+        proc = _start(store, 1.0)
+        assert proc.engine.venue_writes_blocked and proc.pos.size == 1.0
+        assert [(t.entry_id, t.entry_price) for t in proc.pos.open_trades] == [("L2", 51_000.0)]
+        _warm_up(proc, _T0, 3)
+        proc.engine.sync(_T0 + 3 * BAR_MS)
+        close = replace(_take_profit_event("L1", 50_700.0, _T0 + 2 * BAR_MS + 9_000),
+                        journaled_before_restart=True)
+        _deliver_after_restart(proc, [close], at_startup=False)
+        assert proc.pos.size == 1.0 and proc.ctx.fill_delivered("f-L1-X")
+        stored = proc.ctx.strategy_state()
+        assert stored is not None and stored['aggregates']['closed_trades_count'] == 1
+        assert [trade['entry_id'] for trade in stored['open_trades']] == ["L2"]
+        assert stored['held_trades'] == []
         proc.ctx.close()
 
 

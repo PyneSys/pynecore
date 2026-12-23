@@ -724,6 +724,10 @@ python -m pynecore.testing.broker_lab run broker_lab/suite.py \
   --mode extended --seed 1337
 ```
 
+`--jobs N` runs `N` scenarios at a time, each in a process of its own. Use it
+for suites that start real processes and mostly wait; the report keeps the
+order of the suite.
+
 From the PyneSys workspace root, the shipped suites have these explicit entry
 points (none of them is part of the normal `pytest .../tests/` commands):
 
@@ -735,6 +739,10 @@ python -m pynecore.testing.broker_lab run pynecore/broker_lab/suite.py --mode ex
 # Real CLI lifecycle with a temporary offline plugin
 python -m pynecore.testing.broker_lab run \
   pynecore/broker_lab/subprocess_suite.py --mode smoke
+
+# Restarts of a real bot process over a venue that goes on without it
+python -m pynecore.testing.broker_lab run \
+  pynecore/broker_lab/restart_suite.py --mode smoke --jobs 16
 
 # Venue plugin profiles
 python -m pynecore.testing.broker_lab run \
@@ -761,6 +769,41 @@ The lab should stay fast and deterministic, but it is not a replacement for a
 small, tightly controlled final live smoke. Any newly discovered venue semantic
 must first be documented, then added to the offline profile before relying on a
 regression scenario for it.
+
+### Restarts over a venue that outlives the bot
+
+`broker_lab/restart_suite.py` starts real `pyne run` processes. In each
+scenario one process opens a position and ends: by a stop signal, by a kill, or
+by killing itself right after an order, a journaled fill or an exit order went
+out, or in a start whose startup reconcile fails. Then the venue acts while no
+bot runs (a stop or a target fills, whole or in part, or somebody else closes or
+reduces the position), and the bot starts again. It hears of those executions
+either while its startup reconcile runs or in the live stream. Every scenario ends with the
+same checks: the exit codes are the expected ones, the position is covered by
+its exits, nothing was sent after somebody else's trade, and the trades in the
+broker store say exactly what the venue executed: quantity, price and fee.
+`smoke` covers every pair of the axes, `extended` every combination.
+
+The venue is a `FileVenue`: a netting account in a JSON file, with one-cancels-
+the-other groups and reduce-only orders. The process of the bot and the
+scenario both open the file, so executions go on after the bot is gone:
+
+```python
+from pynecore.testing.broker_lab import FileVenue
+
+venue = FileVenue(root / "venue.json")
+venue.trigger("stop", first=True, share=0.5)     # half of the oldest stop fills
+venue.trade_foreign("sell", 1.0, 77.0)           # somebody else trades the account
+venue.executions(), venue.position, venue.unprotected()
+```
+
+`pairwise_cases` takes two options for such axes: `possible` leaves out the
+combinations that make no sense, and `exhaustive=True` returns all the others
+instead of a pairwise selection.
+
+The suite tests PyneCore's side of a restart with a plugin written for it. How a
+venue plugin finds and delivers the executions of a downtime needs scenarios
+over that plugin's own fake transport.
 
 ### Treating known failures as a completion contract
 

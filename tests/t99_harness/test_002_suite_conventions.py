@@ -96,3 +96,55 @@ def __test_every_test_states_what_it_guards_in_one_line__():
             elif '\n' in docstring.split('\n\n', 1)[0].strip():
                 problems.append(f"{_relative(path)}::{name}: the summary is wrapped")
     assert not problems, f"{len(problems)} test(s):\n" + "\n".join(problems[:60])
+
+
+def _runs_a_script(tree: ast.Module) -> bool:
+    """Whether the module constructs a ``ScriptRunner``."""
+    return any(isinstance(node, ast.Call) and 'ScriptRunner' in (
+        getattr(node.func, 'id', None), getattr(node.func, 'attr', None))
+               for node in ast.walk(tree))
+
+
+def _bound_stand_ins(tree: ast.Module) -> list[int]:
+    """The lines that bind something other than ``None`` as ``lib._script``."""
+    lines = []
+    for node in ast.walk(tree):
+        value = None
+        if isinstance(node, ast.Assign) and any(
+                isinstance(target, ast.Attribute) and target.attr == '_script'
+                and isinstance(target.value, ast.Name) and target.value.id == 'lib'
+                for target in node.targets):
+            value = node.value
+        elif (isinstance(node, ast.Call) and getattr(node.func, 'attr', None) == 'setattr'
+              and len(node.args) == 3 and getattr(node.args[0], 'id', None) == 'lib'
+              and getattr(node.args[1], 'value', None) == '_script'):
+            value = node.args[2]
+        if value is not None and getattr(value, 'value', value) is not None:
+            lines.append(node.lineno)
+    return lines
+
+
+def __test_a_real_broker_run_binds_its_own_script__():
+    """No broker test that runs a ``ScriptRunner`` binds a stand-in script to the lib.
+
+    The runner decides when the script is bound. A test that binds one before it
+    passes where a real start has none yet and dies.
+    """
+    problems, runs = [], 0
+    broker = _TESTS / 't00_pynecore' / 't50_broker'
+    for path in (path for path in _test_files() if path.is_relative_to(broker)):
+        tree = ast.parse(path.read_text())
+        if _runs_a_script(tree):
+            runs += 1
+            problems += [f"{_relative(path)}:{line}" for line in _bound_stand_ins(tree)]
+    assert runs > 0
+    assert not problems, "\n".join(problems)
+
+
+def __test_the_stand_in_check_sees_both_ways_to_bind_one__():
+    """The check finds an assignment and a ``monkeypatch.setattr``, and lets ``None`` pass."""
+    assert _bound_stand_ins(ast.parse(
+        "lib._script = SimpleNamespace(initial_capital=1.0)\n"
+        "monkeypatch.setattr(lib, '_script', script)\n"
+        "monkeypatch.setattr(lib, '_script', None)\n"
+        "lib._script = None\n")) == [1, 2]
