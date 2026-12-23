@@ -1999,6 +1999,12 @@ class ScriptRunner:
         if self._order_sync_engine is None:
             return
         engine = cast('OrderSyncEngine', self._order_sync_engine)
+        # The startup reconcile books what the venue did while no process ran
+        # (a close an earlier process journaled closes the restored trades it
+        # holds), and that bookkeeping reads the script's capital through
+        # ``strategy.equity``: the script is bound before the first bar binds it
+        # again.
+        lib._script = self.script
         # Plugin ``connect()`` (run during ``live_ohlcv_generator``) may have
         # mutated the ``envelopes`` / ``pending_verifications`` tables via
         # ``_retire_startup_orphans``. The engine cached both replays in its

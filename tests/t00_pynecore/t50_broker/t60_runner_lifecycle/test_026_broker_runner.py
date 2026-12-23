@@ -26,6 +26,7 @@ from typing import cast
 
 import pytest
 
+from pynecore import lib
 from pynecore.core.broker.models import (
     CancelIntent,
     CapabilityLevel,
@@ -365,6 +366,45 @@ def __test_startup_reconcile_rides_out_a_transient_venue_read_fault__(tmp_path, 
     pos = runner.script.position
     assert isinstance(pos, BrokerPosition)
     assert pos.size == -0.01
+
+
+@dataclass
+class _EquityReadingStartupPlugin(MockBrokerPlugin):
+    """A venue whose startup position read happens while the run books its downtime."""
+
+    runner: ScriptRunner | None = None
+    equity_at_startup: list[float] = field(default_factory=list)
+
+    async def get_position(self, _symbol):
+        assert self.runner is not None
+        self.equity_at_startup.append(float(self.runner.script.position.equity))
+        return self.startup_position
+
+
+def __test_the_startup_reconcile_reads_the_strategy_equity__(tmp_path, monkeypatch):
+    """The startup reconcile runs with the script bound, so its bookkeeping reads the equity.
+
+    A close that ran on the venue while no process ran reaches the run during
+    its startup reconcile, before the first bar. Booking it closes restored
+    trades, and closing a trade reads ``strategy.equity``, which needs the
+    script's initial capital. A fresh process had no script bound then: every
+    start died before its first bar on the close it could not book
+    (capitalcom cycles 584-587).
+    """
+    monkeypatch.setattr(lib, "_script", None)
+    plugin = _EquityReadingStartupPlugin(capabilities=ExchangeCapabilities())
+    script_path = __test_helper_write_script(tmp_path, _MARKET_ENTRY_SCRIPT)
+    runner = ScriptRunner(
+        script_path=script_path,
+        ohlcv_iter=_make_bars(1),
+        syminfo=_make_syminfo(),
+        broker_plugin=plugin,  # type: ignore[arg-type]
+    )
+    plugin.runner = runner
+    runner.start_broker()
+
+    assert plugin.equity_at_startup
+    assert set(plugin.equity_at_startup) == {float(runner.script.initial_capital)}
 
 
 def __test_startup_validation_rejects_incompatible_script__(tmp_path):
