@@ -172,6 +172,57 @@ def _shutdown_broker_event_loop(
     loop.close()
     return True
 
+
+def _teardown_broker_run(
+    live_iter: "Any",
+    store_ctx: "Any",
+    store: "Any",
+    loop: "Any",
+    thread: "threading.Thread | None",
+    timeout: float,
+) -> bool:
+    """
+    Tear a broker run down: the live feed, then the event loop, then the storage.
+
+    The live OHLCV consumer closes first, so its ``finally`` can signal the
+    producer thread and join it WHILE the broker event loop still runs: the
+    producer's ``run_coroutine_threadsafe`` future never completes on a stopped
+    loop. The event loop stops next, so the broker's tasks (the order-event
+    stream, the plugin's socket loops) unwind against an open store. The storage
+    closes last, once no other thread reads or writes it.
+
+    :param live_iter: The live OHLCV generator, or ``None`` for a non-live run.
+    :param store_ctx: The run's storage context, or ``None``.
+    :param store: The broker storage, or ``None``.
+    :param loop: The broker event loop, or ``None``.
+    :param thread: The thread running ``loop.run_forever``, or ``None``.
+    :param timeout: Maximum seconds to wait for the loop thread, as in
+        :func:`_shutdown_broker_event_loop`.
+    :return: ``False`` when the event loop was still running after ``timeout``
+        and was left open; ``True`` otherwise.
+    """
+    if live_iter is not None:
+        try:
+            live_iter.close()
+        except RuntimeError:
+            # Generator.close() only raises RuntimeError when the generator
+            # swallows GeneratorExit and yields again: harmless here.
+            pass
+    loop_closed = True
+    try:
+        if loop is not None:
+            loop_closed = _shutdown_broker_event_loop(loop, thread, timeout)
+    finally:
+        # Crash paths (SIGKILL, OOM) are handled by the storage's stale-run
+        # cleanup.
+        try:
+            if store_ctx is not None:
+                store_ctx.close()
+        finally:
+            if store is not None:
+                store.close()
+    return loop_closed
+
 console = Console()
 
 #: Default seconds between live-run heartbeat lines when the interactive
@@ -1835,38 +1886,14 @@ def run(
                     "and stopping the event loop; review the last [BROKER] "
                     "entries and re-run to reconcile before trading again"
                 )
-            # Close the live OHLCV consumer first so its ``finally`` can
-            # signal ``stop_event`` and join the producer thread WHILE the
-            # broker event loop is still alive — otherwise the producer's
-            # ``run_coroutine_threadsafe`` future never completes and the
-            # join times out at ``shutdown_timeout + 5`` seconds.
-            if live_iter is not None:
-                try:
-                    live_iter.close()
-                except RuntimeError:
-                    # Generator.close() only raises RuntimeError when the
-                    # generator swallows GeneratorExit and yields again —
-                    # harmless during teardown.
-                    pass
-            # Close the broker storage run cleanly — happy-path teardown.
-            # Crash paths (SIGKILL, OOM) are handled by the storage's
-            # stale-run cleanup.
-            if broker_store_ctx is not None:
-                broker_store_ctx.close()
-            if broker_store is not None:
-                broker_store.close()
-            # Stop the broker event-loop pump thread before process exit, then
-            # close the loop only once its thread has actually exited
-            # ``run_forever``. Closing a still-running loop raises
-            # ``RuntimeError: Cannot close a running event loop``.
-            if broker_event_loop is not None:
-                if not _shutdown_broker_event_loop(
-                    broker_event_loop, broker_event_loop_thread, shutdown_timeout,
-                ):
-                    broker_warning(
-                        "Broker event loop did not stop within %.0fs; "
-                        "leaving it open to avoid a close-while-running crash.",
-                        shutdown_timeout,
-                    )
+            if not _teardown_broker_run(
+                live_iter, broker_store_ctx, broker_store,
+                broker_event_loop, broker_event_loop_thread, shutdown_timeout,
+            ):
+                broker_warning(
+                    "Broker event loop did not stop within %.0fs; "
+                    "leaving it open to avoid a close-while-running crash.",
+                    shutdown_timeout,
+                )
         if restart_after_quarantine_resume:
             _restart_in_place()

@@ -957,6 +957,9 @@ class BrokerStore:
         # Holding the reference keeps the lock alive; :meth:`close` releases
         # every lock left, since no run of a closed store can be driven.
         self._owner_locks: set[ProcessLifetimeLock] = set()
+        # Set by :meth:`close`; the closed connection stays referenced so a
+        # late use raises sqlite3's own error instead of touching ``None``.
+        self._closed = False
         # ``isolation_level=""`` = default; we open explicit transactions
         # via :meth:`transaction` (which wraps ``with conn:``). The
         # sqlite3 module's autocommit mode is not what it looks like at
@@ -1148,21 +1151,26 @@ class BrokerStore:
     def close(self) -> None:
         """Release the owner locks of the runs left open and close the connection.
 
+        The connection closes under :attr:`~BrokerStore._lock`, like every other
+        use of it: a read or write still running on the broker event-loop
+        thread finishes first, and one arriving later raises
+        :class:`sqlite3.ProgrammingError` on the closed connection. Closing it
+        under a statement another thread is stepping crashes the interpreter.
+
         Repeated calls are no-ops.
         """
-        if self._conn is None:
-            return
         with self._lock:
+            if self._closed:
+                return
+            self._closed = True
             owner_locks, self._owner_locks = self._owner_locks, set()
         try:
             with contextlib.ExitStack() as releases:
                 for owner_lock in owner_locks:
                     releases.callback(owner_lock.release)
         finally:
-            try:
+            with self._lock:
                 self._conn.close()
-            finally:
-                self._conn = None  # type: ignore[assignment]
 
     def __enter__(self) -> 'BrokerStore':
         return self

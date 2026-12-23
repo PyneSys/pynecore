@@ -13,8 +13,10 @@ thread (no broker, fully offline) plus the degenerate cases.
 """
 import asyncio
 import threading
+from pathlib import Path
 
-from pynecore.cli.commands.run import _shutdown_broker_event_loop
+from pynecore.cli.commands.run import _shutdown_broker_event_loop, _teardown_broker_run
+from pynecore.core.broker.storage import BrokerStore
 
 
 def _run_loop_on_thread() -> tuple[asyncio.AbstractEventLoop, threading.Thread]:
@@ -198,3 +200,40 @@ def __test_shutdown_cancels_and_awaits_pending_tasks__():
     task = task_box[0]
     assert task.done(), "background task left pending at loop close"
     assert not thread.is_alive()
+
+
+def __test_teardown_lets_the_broker_tasks_unwind_against_an_open_store__(tmp_path: Path):
+    """The run teardown stops the broker event loop before it closes the storage.
+
+    The broker's tasks unwind when the loop drains them, and the event stream
+    still records what it saw; a store closed before the loop stopped left
+    them a closed connection (capitalcom cycles 584-587).
+    """
+    store = BrokerStore(tmp_path / "broker.sqlite", plugin_name="x")
+    loop, thread = _run_loop_on_thread()
+    unwound: list[str] = []
+    spawned = threading.Event()
+
+    async def _event_stream() -> None:
+        try:
+            await asyncio.Event().wait()
+        finally:
+            try:
+                with store.read_lock() as conn:
+                    conn.execute("SELECT 1").fetchall()
+                unwound.append("store open")
+            except Exception as exc:
+                unwound.append(type(exc).__name__)
+
+    def _spawn() -> None:
+        loop.create_task(_event_stream())
+        spawned.set()
+
+    loop.call_soon_threadsafe(_spawn)
+    assert spawned.wait(timeout=5.0), "task was not spawned"
+
+    closed = _teardown_broker_run(None, None, store, loop, thread, 5.0)
+
+    assert closed is True
+    assert unwound == ["store open"]
+    assert loop.is_closed()

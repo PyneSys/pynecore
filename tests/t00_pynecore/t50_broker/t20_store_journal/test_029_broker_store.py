@@ -422,6 +422,65 @@ def __test_close_releases_owner_lock__(tmp_path: Path) -> None:
         assert ctx_next._owner_lock.held
 
 
+_CLOSE_UNDER_READ_SCRIPT = """
+import os, sys, threading
+from pynecore.core.broker.storage import BrokerStore
+
+for attempt in range(40):
+    store = BrokerStore(os.path.join(sys.argv[1], f"b{attempt}.sqlite"), plugin_name="x")
+    with store.transaction() as conn:
+        conn.execute("CREATE TABLE t (a)")
+        conn.executemany("INSERT INTO t VALUES (?)", [(i,) for i in range(2000)])
+    reading = threading.Event()
+
+    def read_until_closed() -> None:
+        while True:
+            try:
+                with store.read_lock() as conn:
+                    reading.set()
+                    conn.execute("SELECT a FROM t").fetchall()
+            except Exception:
+                return
+
+    reader = threading.Thread(target=read_until_closed)
+    reader.start()
+    reading.wait()
+    store.close()
+    reader.join(5.0)
+print("closed", attempt + 1)
+"""
+
+
+def __test_closing_the_store_waits_for_a_read_on_another_thread__(tmp_path: Path) -> None:
+    """Closing the store while another thread reads it never crashes the interpreter.
+
+    A run that died before its first bar closed its storage while the broker
+    event-loop thread still read it; the connection closed under the stepping
+    statement and the process ended with a segmentation fault (capitalcom
+    cycles 584-587). The race runs in a child process, so a crash fails the
+    test instead of the test run.
+    """
+    child = subprocess.run(
+        [sys.executable, "-c", _CLOSE_UNDER_READ_SCRIPT, str(tmp_path)],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert child.returncode == 0, child.stderr[-2000:]
+    assert child.stdout.split() == ["closed", "40"]
+
+
+def __test_a_closed_store_refuses_reads_and_writes__(tmp_path: Path) -> None:
+    """A use of the store after its close raises sqlite3's error, and a second close is a no-op."""
+    store = BrokerStore(tmp_path / "broker.sqlite", plugin_name=PLUGIN)
+    store.close()
+    with pytest.raises(sqlite3.ProgrammingError):
+        with store.read_lock() as conn:
+            conn.execute("SELECT 1").fetchall()
+    with pytest.raises(sqlite3.ProgrammingError):
+        with store.transaction() as conn:
+            conn.execute("SELECT 1")
+    store.close()
+
+
 def __test_open_run_takes_over_run_of_closed_store__(tmp_path: Path) -> None:
     """Closing the store releases the owner locks of the runs it left open."""
     db = tmp_path / "broker.sqlite"
