@@ -898,8 +898,11 @@ class DataConverter:
                 currency = 'USD'
                 base_currency = clean_symbol.replace('USD', '')
             else:
-                # Try to find the crypto part
-                for crypto in crypto_symbols:
+                # Try to find the crypto part. Prefer the coin the symbol starts
+                # with, so a cross pair such as XNOBTC or ETHBTC gets the same
+                # base on every run (set iteration order follows PYTHONHASHSEED).
+                for crypto in sorted(crypto_symbols,
+                                     key=lambda c: (not clean_symbol.startswith(c), -len(c), c)):
                     if crypto in clean_symbol:
                         base_currency = crypto
                         currency = clean_symbol.replace(crypto, '') or 'USDT'
