@@ -73,6 +73,21 @@ pub trait Files {
 
     /// A file, `None` when there is no file at the path.
     fn file(&self, path: &str) -> R<Option<File>>;
+
+    /// Why the module at a path cannot be used, for one the host knows that of: its
+    /// import is reported with the reason, as that of a module whose transform raises
+    /// is. `None` for a module to transform.
+    fn refusal(&self, path: &str) -> R<Option<String>> {
+        let _ = path;
+        Ok(None)
+    }
+
+    /// The interface a module publishes, from the one its source has: a host whose
+    /// source of a module only stands for the real one corrects here what that source
+    /// cannot say.
+    fn settled(&self, interface: Interface) -> Interface {
+        interface
+    }
 }
 
 /// How the modules a transform reaches are transformed.
@@ -348,6 +363,10 @@ impl<F: Files> Resolver<F> {
             return Ok(None);
         }
         let Some(file) = self.files.file(path)? else { return Ok(None) };
+        if let Some(reason) = self.files.refusal(path)? {
+            self.reject(path, &reason, true)?;
+            return Ok(None);
+        }
         let Some(data) = file.data.clone() else {
             self.reject(path, "it cannot be read", true)?;
             return Ok(None);
@@ -411,7 +430,22 @@ impl<F: Files> Resolver<F> {
         if !mentions_pyne(source) {
             return Ok(());
         }
-        let (mut ast, module) = pyne_parse::parse_module_as(source, self.files.python())?;
+        let (mut ast, module) = match pyne_parse::parse_module_as(source, self.files.python()) {
+            Ok(parsed) => parsed,
+            Err(err) => {
+                // `P0022` as `_refusal` spells it, in the parser's own words
+                return Err(match pyne_parse::syntax_error(source) {
+                    Some(found) => Stop::Rejected(format!(
+                        "{} at {path}:{}:{}: {}",
+                        pynecore_codes::PYTHON_SYNTAX.code,
+                        found.line,
+                        found.column,
+                        found.message.trim_end_matches('.')
+                    )),
+                    None => Stop::Unsupported(err),
+                });
+            }
+        };
         let (is_pyne, pyne_mode) = module_mode(&ast, module);
         if !is_pyne {
             return Ok(());
@@ -461,7 +495,8 @@ impl<F: Files> Resolver<F> {
         }
         let published = match &table {
             Some(table) => {
-                Some(self.register(build_interface(ast, analysed, table, path, fingerprint)?)?)
+                let interface = build_interface(ast, analysed, table, path, fingerprint)?;
+                Some(self.register(self.files.settled(interface))?)
             }
             None => None,
         };
@@ -1141,9 +1176,13 @@ mod tests {
     const BROKEN: &str = "/w/lib/user/broken.py";
     const CLEAN: &str = "/w/lib/user/clean.py";
     const FOREIGN: &str = "/w/lib/user/foreign.py";
+    const UNPARSED: &str = "/w/lib/user/unparsed.py";
+    const REFUSED: &str = "/w/lib/user/refused.py";
+    const SETTLED: &str = "/w/lib/user/settled.py";
 
     /// An edge library one of whose exports breaks a type rule, the same library
-    /// without the fault, and a module that is no Pyne code.
+    /// without the fault, with a syntax error, and as ones the host refuses
+    /// and settles, and a module that is no Pyne code.
     struct Libs;
 
     impl Libs {
@@ -1163,7 +1202,8 @@ mod tests {
             );
             match path {
                 BROKEN => Some(library.replace("FAULT", "'a'")),
-                CLEAN => Some(library.replace("FAULT", "1")),
+                CLEAN | REFUSED | SETTLED => Some(library.replace("FAULT", "1")),
+                UNPARSED => Some(library.replace("FAULT", "1 * * 2")),
                 FOREIGN => Some("def helper(x: int) -> int:\n    return x * 2\n".to_string()),
                 _ => None,
             }
@@ -1195,11 +1235,33 @@ mod tests {
                 data: Some(Rc::from(source.as_bytes())),
             }))
         }
+
+        fn refusal(&self, path: &str) -> R<Option<String>> {
+            Ok((path == REFUSED).then(|| "the host says so".to_string()))
+        }
+
+        fn settled(&self, interface: Interface) -> Interface {
+            match interface.path.as_str() {
+                SETTLED => interface.retyped(|ty| if ty == "i" { "f" } else { ty }.to_string()),
+                _ => interface,
+            }
+        }
     }
 
     #[test]
     fn a_module_without_an_interface_says_why() {
         let resolver = Resolver::new(Libs, options());
+        assert_eq!(resolver.interface(UNPARSED).unwrap(), None);
+        let rejection = resolver.rejection(UNPARSED).unwrap().unwrap();
+        assert!(rejection.raises);
+        assert!(
+            rejection.reason.starts_with(&format!("P0022 at {UNPARSED}:15:22: ")),
+            "{}",
+            rejection.reason
+        );
+        assert_eq!(resolver.interface(REFUSED).unwrap(), None);
+        let reason = "the host says so".to_string();
+        assert_eq!(resolver.rejection(REFUSED).unwrap(), Some(Rejection { reason, raises: true }));
         assert_eq!(resolver.interface(BROKEN).unwrap(), None);
         let reason = format!("E0041 at {BROKEN}:15:9: `y` is declared `int` and assigned `string`");
         assert_eq!(resolver.rejection(BROKEN).unwrap(), Some(Rejection { reason, raises: true }));
@@ -1211,6 +1273,16 @@ mod tests {
         // A lookup answering from the registry leaves no reason behind
         assert!(resolver.interface(CLEAN).unwrap().is_some());
         assert_eq!(resolver.rejection(CLEAN).unwrap(), None);
+    }
+
+    #[test]
+    fn a_host_settles_what_a_module_publishes() {
+        let resolver = Resolver::new(Libs, options());
+        let published = |path: &str| resolver.interface(path).unwrap().unwrap();
+        let (clean, settled) = (published(CLEAN), published(SETTLED));
+        assert_eq!(clean.exports["twice"].params, ["i"]);
+        assert_eq!(settled.exports["twice"].params, ["f"]);
+        assert_ne!(clean.record.digest, settled.record.digest);
     }
 
     #[test]

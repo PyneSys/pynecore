@@ -38,6 +38,30 @@ pub fn parse_module_as(source: &str, python: (u32, u32)) -> Result<(Ast, NodeId)
     lower_module_as(parsed.syntax(), source, python)
 }
 
+/// A syntax error of a source, and where it is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SyntaxError {
+    /// What the parser says of it
+    pub message: String,
+    /// 1-based
+    pub line: usize,
+    /// 1-based, in characters, as `SyntaxError.offset`
+    pub column: usize,
+}
+
+/// The first syntax error of a source, `None` for one that parses: what tells a
+/// source [`parse_module_as`] cannot parse from one it only cannot express.
+pub fn syntax_error(source: &str) -> Option<SyntaxError> {
+    let error = ruff_python_parser::parse_module(source).err()?;
+    let before = &source[..usize::from(error.location.start()).min(source.len())];
+    let line_start = before.rfind('\n').map_or(0, |at| at + 1);
+    Some(SyntaxError {
+        message: error.error.to_string(),
+        line: before.matches('\n').count() + 1,
+        column: before[line_start..].chars().count() + 1,
+    })
+}
+
 /// Lower a module Ruff has already parsed into a fresh arena, as the interpreter
 /// `python` parses it, so a caller holding the parse of `source` does not parse it
 /// again.

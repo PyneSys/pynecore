@@ -95,12 +95,12 @@ impl Engine<'_, '_> {
             }
         };
         let ty = if (ty == UNKNOWN || ty == OBJECT && matches!(self.kind(node), Kind::Call { .. }))
-            && !self.unchecked.is_empty()
             && self.reads_unchecked_value(node)
         {
             // What the expression could not be typed from -- or the call could not
             // tell the class of -- is a value of a missing library, which is
-            // reported at its import already
+            // reported at its import already, or one a host's interface leaves
+            // unchecked ([`Files::settled`](crate::resolver::Files::settled))
             UNCHECKED.into()
         } else {
             ty

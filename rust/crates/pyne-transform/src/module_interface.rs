@@ -114,6 +114,26 @@ impl Interface {
             record: self.record(),
         }
     }
+
+    /// The interface with every type it publishes replaced by what `ty` makes of it.
+    pub fn retyped(mut self, ty: impl Fn(&str) -> String) -> Interface {
+        let change = |sig: &mut ExportSig| {
+            for (params, ret) in std::iter::once((&mut sig.params, &mut sig.ret))
+                .chain(sig.impls.iter_mut().map(|imp| (&mut imp.params, &mut imp.ret)))
+            {
+                params.iter_mut().for_each(|param| *param = ty(param));
+                *ret = ty(ret);
+            }
+        };
+        self.exports.values_mut().for_each(change);
+        for class in self.classes.values_mut() {
+            class.fields.values_mut().for_each(|field| *field = ty(field));
+            class.methods.values_mut().chain(class.members.values_mut()).for_each(change);
+        }
+        self.extensions.values_mut().flat_map(IndexMap::values_mut).for_each(change);
+        self.digest = interface_digest(&self);
+        self
+    }
 }
 
 // --- the interface --------------------------------------------------------
