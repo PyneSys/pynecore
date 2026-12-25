@@ -853,6 +853,50 @@ def __test_a_restored_trade_no_close_reports_is_closed_out_and_repriced_by_its_c
         proc.ctx.close()
 
 
+def _journaled_take_profit(qty: float, price: float, ts_ms: int, fill_id: str) -> OrderEvent:
+    return replace(_take_profit_event("L1", price, ts_ms), fill_qty=qty, journal_fill_qty=qty,
+                   fill_id=fill_id, journaled_before_restart=True)
+
+
+def __test_a_journaled_close_takes_no_trade_it_could_not_have_closed__(tmp_path: Path) -> None:
+    """A close from before L1's entry, or after L1 was closed out, leaves L1 alone."""
+    with BrokerStore(tmp_path / "b.sqlite", plugin_name=PLUGIN) as store:
+        proc, t0 = _restart_over_an_unstored_take_profit(store)
+        _deliver(proc, _journaled_take_profit(1.0, 47_000.0, t0, "early-1"))
+        assert [trade.entry_id for trade in proc.pos.restored_held] == ["L1"]
+        assert proc.pos.closed_trades_count == 0
+        _settle(proc)
+        [trade] = proc.pos.closed_trades
+        _deliver(proc, _journaled_take_profit(1.0, 47_000.0, t0, "early-2"))
+        _deliver(proc, _journaled_take_profit(
+            1.0, 47_000.0, int(time.time() * 1000) + DAY_MS, "late"))
+        assert (trade.exit_price, proc.pos.netprofit) == (50_000.0, pytest.approx(-5.0))
+        proc.engine.sync(t0 + 4 * BAR_MS)
+        assert all(proc.ctx.fill_delivered(fill_id) for fill_id in ("early-1", "early-2", "late"))
+        proc.ctx.close()
+
+
+@pytest.mark.parametrize("restart_between", [False, True])
+def __test_a_close_out_takes_every_slice_of_its_close__(
+        tmp_path: Path, restart_between: bool) -> None:
+    """The second slice executed after the first still re-prices the rest of the close-out."""
+    with BrokerStore(tmp_path / "b.sqlite", plugin_name=PLUGIN) as store:
+        proc, t0 = _restart_over_an_unstored_take_profit(store)
+        _settle(proc)
+        filled = t0 + 2 * BAR_MS
+        _deliver(proc, _journaled_take_profit(0.5, 51_000.0, filled, "s-1"))
+        if restart_between:
+            proc.engine.sync(t0 + 4 * BAR_MS)
+            proc.ctx.close()
+            proc = _start(store, 0.0)
+            _warm_up(proc, t0, 4)
+        _deliver(proc, _journaled_take_profit(0.5, 52_000.0, filled + 1_000, "s-2"))
+        [trade] = proc.pos.closed_trades
+        assert trade.exit_price == pytest.approx(51_500.0)
+        assert proc.pos.netprofit == pytest.approx(1_500.0 - 5.0 - 10.0)
+        proc.ctx.close()
+
+
 # --- The closed-trade window ---------------------------------------------------
 
 

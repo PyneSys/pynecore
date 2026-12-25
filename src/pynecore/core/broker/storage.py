@@ -399,6 +399,8 @@ class QuarantineRow:
 
 
 # === Schema migrations =====================================================
+#: The migration that created ``fill_receipts``: no fill before it has a receipt.
+_FILL_RECEIPTS_VERSION: Final = 10
 
 # This list is **append-only** — old tuples are never modified because
 # they already represent state applied in production DBs. A new column
@@ -709,7 +711,7 @@ _MIGRATIONS: list[tuple[int, str, str]] = [
         ALTER TABLE spot_inventory_epoch
             ADD COLUMN reread_until_ms INTEGER;
     """),
-    (10, "fill_receipts table", """
+    (_FILL_RECEIPTS_VERSION, "fill_receipts table", """
         -- The sync engine's durable receipt of every fill it took, keyed by
         -- the venue's fill id on the LOGICAL run_id (a restart is a new
         -- instance of the same run and must see the receipts of the
@@ -3514,6 +3516,41 @@ class RunContext:
         with self._store.read_lock() as conn:
             rows = conn.execute(
                 sql, (self.run_id, account_id, product_id),
+            ).fetchall()
+        return [_row_to_spot_execution(row) for row in rows]
+
+    # noinspection SqlResolve
+    def untaken_spot_executions(
+            self, account_id: str, product_id: str,
+    ) -> list[SpotExecutionRow]:
+        """The ledger rows of this logical run whose fill the sync engine never took.
+
+        A row without a ``booked`` receipt (:meth:`fill_delivered`), oldest
+        first in the order of :meth:`iter_spot_executions`, whatever its
+        ``delivered`` and ``retired`` markers say: both speak of the
+        inventory, not of the engine's books. Only fills a missing receipt
+        says something about are looked at: those younger than the store's
+        receipts and than :attr:`retention_days` (:meth:`~BrokerStore.purge`
+        deletes older receipts, never the rows of an open inventory).
+
+        :param account_id: The plugin's authenticated account id.
+        :param product_id: Venue product identifier.
+        """
+        with self._store.read_lock() as conn:
+            kept_since = conn.execute(
+                "SELECT applied_ts_ms FROM _migrations WHERE version = ?",
+                (_FILL_RECEIPTS_VERSION,),
+            ).fetchone()['applied_ts_ms']
+            rows = conn.execute(
+                "SELECT * FROM spot_executions "
+                "WHERE run_id = ? AND account_id = ? AND product_id = ? AND ts_ms >= ? "
+                "  AND NOT EXISTS ("
+                "      SELECT 1 FROM fill_receipts r "
+                "      WHERE r.run_id = spot_executions.run_id "
+                "        AND r.fill_id = spot_executions.fill_id AND r.booked = 1) "
+                "ORDER BY ts_ms, COALESCE(venue_seq, 0), fill_id",
+                (self.run_id, account_id, product_id,
+                 max(kept_since, _now_ms() - self.retention_days * 86_400_000)),
             ).fetchall()
         return [_row_to_spot_execution(row) for row in rows]
 

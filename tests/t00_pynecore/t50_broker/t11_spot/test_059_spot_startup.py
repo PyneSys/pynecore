@@ -6,6 +6,7 @@ exactly-once, paged catch-up crash resume), a drift found at startup judged
 like at runtime, recovery of quarantined epochs, and the in-process recovery
 of the manager's own trouble.
 """
+import time
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -15,7 +16,7 @@ import pytest
 from pynecore.core.broker.exceptions import SpotInventoryConflictError
 from pynecore.core.broker.models import QuarantineKind
 from pynecore.core.broker.spot_inventory import SpotExecutionBatch
-from pynecore.core.broker.storage import BrokerStore
+from pynecore.core.broker.storage import BrokerStore, FillReceipt
 
 from ._spot_harness import (
     ACCOUNT,
@@ -133,6 +134,81 @@ def __test_outbox_exactly_once_live_then_restart_adoption__(tmp_path: Path):
     assert result.fold.net_base == Decimal('1')
     # And a live replay after restart still refuses to re-emit.
     assert mgr2.record_live_fill(_fill("live-1", base='1', price='100')) is False
+    store.close()
+
+
+def __test_startup_returns_the_fills_the_engine_never_took_until_it_did__(tmp_path: Path):
+    """A fill of the downtime and one its process died with come back, oldest first.
+
+    The markers of the inventory do not matter: a retired row's profit is still
+    missing from the books. A receipt that only accounted a fee is no booking,
+    and a fill older than the store's receipts is none it could tell about.
+    """
+    store = BrokerStore(tmp_path / "b.sqlite", plugin_name=PLUGIN)
+    ctx = _open_run(store)
+    port = FakeSpotPort(balance=Decimal('10'))
+    mgr = _manager(ctx, port)
+    assert _run(mgr.startup()).untaken == ()
+    now = int(time.time() * 1000) + 1_000
+    port.balance = Decimal('13')
+    for fill in (_fill("ancient", ts_ms=T0_MS), _fill("taken", ts_ms=now),
+                 _fill("lost", ts_ms=now + 1)):
+        assert mgr.record_live_fill(fill)
+    ctx.record_fill_receipts([FillReceipt("taken", booked=True, fee=0.0),
+                              FillReceipt("lost", booked=False, fee=0.1)])
+    ctx.close()
+
+    ctx = _open_run(store)
+    port = FakeSpotPort(balance=Decimal('10'))
+    port.batches["anchor-0"] = SpotExecutionBatch(
+        executions=(_fill("down", side='sell', base='-3', ts_ms=now + 2),),
+        next_cursor="anchor-1",
+    )
+    result = _run(_manager(ctx, port).startup())
+    assert result.fold.net_base == 0
+    assert [row.fill_id for row in result.untaken] == ["lost", "down"]
+    ctx.retire_spot_executions(ACCOUNT, port.product_id)
+    ctx.record_fill_receipts([FillReceipt("lost", booked=True, fee=0.1)])
+    ctx.close()
+
+    ctx = _open_run(store)
+    result = _run(_manager(ctx, FakeSpotPort(balance=Decimal('10'))).startup())
+    assert [row.fill_id for row in result.untaken] == ["down"]
+    store.close()
+
+
+def __test_a_receipt_past_the_retention_is_not_missed__(tmp_path: Path):
+    """The purge drops old receipts, never a live ledger row: its fill is not owed again."""
+    store = BrokerStore(tmp_path / "b.sqlite", plugin_name=PLUGIN)
+    ctx = _open_run(store)
+    day = 86_400_000
+    now = int(time.time() * 1000)
+    store._conn.execute("UPDATE _migrations SET applied_ts_ms = 0")  # type: ignore[attr-defined]
+    port = FakeSpotPort(balance=Decimal('2'))
+    for fill_id, age in (("old", store.retention_days + 1), ("young", store.retention_days - 1)):
+        ctx.record_spot_execution(
+            ACCOUNT, port.product_id, fill_id=fill_id, side='buy', base_delta='1',
+            quote_delta='-100', price='100', fee_amount='0', fee_currency='USD',
+            ts_ms=now - age * day,
+        )
+    assert [row.fill_id for row in _run(_manager(ctx, port).startup()).untaken] == ["young"]
+    store.close()
+
+
+def __test_a_start_another_run_blocked_owes_no_fill__(tmp_path: Path):
+    """The engine of a start stopped at the asset lease adopts a flat position, not the ledger."""
+    store = BrokerStore(tmp_path / "b.sqlite", plugin_name=PLUGIN)
+    ctx = _open_run(store)
+    port = FakeSpotPort(balance=Decimal('1'))
+    ctx.record_spot_execution(
+        ACCOUNT, port.product_id, fill_id="own", side='buy', base_delta='1', quote_delta='-100',
+        price='100', fee_amount='0', fee_currency='USD', ts_ms=int(time.time() * 1000) + 1_000,
+    )
+    other = _open_run(store, label="other")
+    assert other.claim_spot_asset(ACCOUNT, port.base_asset, port.quote_asset)
+    result = _run(_manager(ctx, port, hook=lambda *_a, **_kw: True).startup())
+    assert result.reason == 'spot_lease_conflict'
+    assert result.untaken == ()
     store.close()
 
 

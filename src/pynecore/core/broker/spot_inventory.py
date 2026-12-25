@@ -521,6 +521,14 @@ class SpotStartupResult:
     epoch: 'SpotEpochRow | None'
     recovered_fills: int = 0
     adopted_fills: int = 0
+    #: Fills the adopted position holds and the engine never took, oldest first
+    #: (:meth:`~pynecore.core.broker.storage.RunContext.untaken_spot_executions`):
+    #: executed while the bot was down, or lost with the process that recorded
+    #: them. The plugin delivers each as a fill event flagged
+    #: :attr:`~pynecore.core.broker.models.OrderEvent.journaled_before_restart`,
+    #: so the engine books its profit and fee and moves no position. A start
+    #: returns it again until the engine has the fill's receipt.
+    untaken: 'tuple[SpotExecutionRow, ...]' = ()
 
 
 class SpotInventoryManager:
@@ -755,7 +763,9 @@ class SpotInventoryManager:
            the settlement grace like any drift.
         6. **Adoption watermark** — every ledger row is folded into the
            position the engine adopts, so all rows flip ``delivered``;
-           none may later re-enter as a live event. A startup that latched
+           none may later re-enter as a live event. Those the engine never
+           took are returned (:attr:`~SpotStartupResult.untaken`): its
+           position holds them, its trades do not. A startup that latched
            the entry block on the way sets the same watermark on the fold it
            leaves (:meth:`_enter_quarantine`), and the manager recovers from
            there in-process (:meth:`_recover_in_process`).
@@ -902,6 +912,8 @@ class SpotInventoryManager:
             self, *, recovered: int = 0, adopted: int = 0,
     ) -> SpotStartupResult:
         self._startup_done = True
+        untaken = () if self._ledger_unadopted else tuple(
+            self._store.untaken_spot_executions(self._account_id, self._port.product_id))
         return SpotStartupResult(
             quarantined=self._quarantined,
             reason=self._quarantine_reason,
@@ -909,6 +921,7 @@ class SpotInventoryManager:
             epoch=self._epoch,
             recovered_fills=recovered,
             adopted_fills=adopted,
+            untaken=untaken,
         )
 
     def _defer_startup_drift(

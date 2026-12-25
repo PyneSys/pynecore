@@ -5,7 +5,7 @@ title: "Broker Plugin Authoring Guide"
 description: "Implement a PyneCore BrokerPlugin using the documented contract for live order handling. Review persistence requirements and the behavior broker authors must test."
 icon: "account_balance"
 date: "2026-07-12"
-lastmod: "2026-11-30"
+lastmod: "2026-12-25"
 draft: false
 toc: true
 categories: ["Development"]
@@ -1714,13 +1714,21 @@ reference wiring):
   durable cursor, epoch/invariant validation, adoption watermark. A failed
   or inconclusive read latches the entry block before a single dispatch; a
   drift is left to the runtime verdict.
+  `SpotStartupResult.untaken` lists the fills the adopted position holds but
+  the engine never took: they executed while the bot was down, or their
+  process died before the engine booked them. Deliver each one, in order, as a
+  fill event with `journaled_before_restart=True` on your next reconcile pass,
+  whether or not the startup quarantined. The engine books the trade, profit
+  and fee and moves no position; a skipped row is a trade missing from the
+  strategy's statistics. The next startup returns it again until the engine
+  has its receipt.
 - **`record_live_fill()`** for every fill observed on the live stream,
   BEFORE emitting the corresponding `OrderEvent` — the return value is
   the emit gate (a replayed fill id returns `False` and must not be
   re-emitted). The ledger insert and the outbox flip commit in one
   transaction; a crash between commit and emit loses the event, not the
-  fill (the next startup folds the row into the adopted position —
-  exactly-once, adoption path).
+  fill (the next startup folds the row into the adopted position and returns
+  it in `untaken`).
 - **`reconcile(now_ms)`** per poll cycle — lease heartbeat plus the
   balance invariant with a persisted settlement-grace state machine. It
   **returns** the ledger rows a runtime catch-up recovered this cycle (a

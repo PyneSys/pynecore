@@ -239,6 +239,8 @@ class ProvisionalClose:
     :ivar profit: The realized profit the close is counted with in the win /
         loss counters, re-priced parts included.
     :ivar count_base: :attr:`BrokerPosition.closed_trades_count` before the close.
+    :ivar booked_ms: When the close was booked. A re-priced trade takes the
+        fill's time as its exit time, this stays.
     """
     price: float
     trades: list[Trade]
@@ -246,6 +248,7 @@ class ProvisionalClose:
     entry_commissions: list[float]
     profit: float
     count_base: int
+    booked_ms: int
 
 
 class BrokerPosition(PositionBase):
@@ -2133,7 +2136,7 @@ class BrokerPosition(PositionBase):
             unpriced=[abs(trade.size) for trade in trades],
             entry_commissions=[trade.commission for trade in trades],
             profit=sum(trade.profit for trade in trades),
-            count_base=count_base,
+            count_base=count_base, booked_ms=int(event.timestamp * 1000.0),
         )
 
     def reprice_provisional_closes(
@@ -2536,7 +2539,7 @@ class BrokerPosition(PositionBase):
                 {'trade_no': kept_no[id(close.trades[0])], 'price': encode_float(close.price),
                  'unpriced': encode_float(close.unpriced[0]),
                  'entry_commission': encode_float(close.entry_commissions[0]),
-                 'profit': encode_float(close.profit)}
+                 'profit': encode_float(close.profit), 'booked_ms': close.booked_ms}
                 for close in self._held_closed_out if id(close.trades[0]) in kept_no
             ],
         }
@@ -2732,6 +2735,7 @@ class BrokerPosition(PositionBase):
                 unpriced=[decode_float(record.get('unpriced'))],
                 entry_commissions=[decode_float(record.get('entry_commission'))],
                 profit=decode_float(record.get('profit')), count_base=kept_from + index - 1,
+                booked_ms=decode_int(record.get('booked_ms', trade.exit_time)),
             ))
         targets: OrderedDict[str, _FeeTarget] = OrderedDict()
         for trade, fee_refs in refs:
@@ -2892,7 +2896,8 @@ class BrokerPosition(PositionBase):
         are restored trades the venue no longer holds
         (:attr:`_restored_held`): those of the fill's ``from_entry`` (of its
         ``pine_id`` for a bracket leg labelled with the parent's own id), any
-        on the closed side when none of the entry is held, oldest first. Each
+        on the closed side when none of the entry is held, oldest first. A trade
+        entered after the fill, or closed out before it, is not one it closed. Each
         piece closes at the fill's price with its share of ``fee``, on the bar
         the fill's time falls in (the current bar when that bar is beyond the
         runner's reach, see :func:`_bar_index_at`), and the
@@ -2916,22 +2921,21 @@ class BrokerPosition(PositionBase):
         closed_sign = -1.0 if event.order.side == 'buy' else 1.0
         entry_id = event.from_entry or (
             event.pine_id if event.leg_type in _BOUND_LEG_TYPES else None)
-        candidates = [t for t in self._restored_held if t.sign == closed_sign
-                      and (entry_id is None or t.entry_id == entry_id)]
-        if not candidates and entry_id is not None:
-            candidates = [t for t in self._restored_held if t.sign == closed_sign]
+        time_ms = int(event.timestamp * 1000.0)
+        held = [t for t in self._restored_held
+                if t.sign == closed_sign and t.entry_time <= time_ms]
+        candidates = [t for t in held if entry_id is None or t.entry_id == entry_id] or held
         target = _FeeTarget()
         remaining = self._close_held(candidates, event, fee, target)
         if target.trades:
             self._note_fee_target(event, target)
         repriced = 0.0
         if remaining > 1e-12 * max(1.0, fill_qty) and self._held_closed_out:
-            closes = [close for close in self._held_closed_out
-                      if close.trades[0].sign == closed_sign
-                      and (entry_id is None or close.trades[0].entry_id == entry_id)]
-            if not closes and entry_id is not None:
-                closes = [close for close in self._held_closed_out
-                          if close.trades[0].sign == closed_sign]
+            closed_out = [close for close in self._held_closed_out
+                          if close.trades[0].sign == closed_sign
+                          and close.trades[0].entry_time <= time_ms <= close.booked_ms]
+            closes = [close for close in closed_out if entry_id is None
+                      or close.trades[0].entry_id == entry_id] or closed_out
             if closes:
                 repriced = self.reprice_provisional_closes(
                     closes, remaining, replace(event, fee=fee))
@@ -3143,7 +3147,7 @@ class BrokerPosition(PositionBase):
             self._held_closed_out.append(ProvisionalClose(
                 price=float(trade.entry_price), trades=[trade], unpriced=[qty],
                 entry_commissions=[entry_commission], profit=trade.profit,
-                count_base=count_base,
+                count_base=count_base, booked_ms=int(timestamp * 1000.0),
             ))
             closed.append(trade)
         return closed
