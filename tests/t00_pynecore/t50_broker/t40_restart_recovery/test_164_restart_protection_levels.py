@@ -1376,6 +1376,40 @@ def __test_a_re_assert_whose_outcome_is_unknown_is_not_reported_as_re_asserted__
         ctx.close()
 
 
+def __test_a_re_assert_waits_for_an_earlier_amend_of_unknown_outcome__(
+        tmp_path: Path) -> None:
+    """A re-assert behind an amend without a verdict stays queued instead of ending the run."""
+    from pynecore.core.broker.exceptions import (
+        ExchangeConnectionError,
+        OrderDispositionUnknownError,
+    )
+
+    with BrokerStore(tmp_path / "broker.sqlite", plugin_name=PLUGIN) as store:
+        ctx, engine, broker = _adopted_exit_run(store, resumed=True,
+                                                mapping=["bracket:pos-1"])
+        broker.modify_exit_errors.extend([
+            ExchangeConnectionError("socket reset"),
+            OrderDispositionUnknownError("timed out", client_order_id="amend-coid"),
+        ])
+        engine.sync(BAR_TS, last_price=1.1000)
+        (order,) = engine._position.exit_orders.values()  # noqa: SLF001
+        order.stop = 1.0950
+
+        engine.sync(BAR_TS + 60_000, last_price=1.1000)
+
+        assert len(broker.modify_exit_calls) == 2, "the script's amend went out, no re-assert"
+        assert engine._resume_reassert  # noqa: SLF001
+        assert _events(ctx, 'resume_exit_reasserted') == []
+
+        engine._pending_verification.clear()  # noqa: SLF001
+        engine.sync(BAR_TS + 120_000, last_price=1.1000)
+
+        assert len(broker.modify_exit_calls) == 3
+        assert broker.modify_exit_calls[-1][1].intent.sl_price == 1.0950
+        assert [e['mode'] for e in _events(ctx, 'resume_exit_reasserted')] == ['amend']
+        ctx.close()
+
+
 def __test_an_amend_the_plugin_skips_is_dispatched_afresh_on_the_next_sync__(
         tmp_path: Path) -> None:
     """Not adopted back from the venue: the operator's bracket is not the bot's exit."""

@@ -43,7 +43,7 @@ _EPS = 1e-9
 _HEADER = '''"""
 @pyne
 """
-from pynecore.lib import barstate, log, script, strategy
+from pynecore.lib import barstate, close, log, script, strategy
 
 STOP = {stop}
 NEAR = {near}
@@ -59,6 +59,8 @@ def main():
 
 #: Bot type -> the size it holds when it is complete, and its trading rules. Every
 #: rule reads only the position, so a restarted bot goes on where the last stopped.
+#: ``once`` places its exit together with the entry and never again, as a script does
+#: that calls ``strategy.exit`` on its signal bar.
 _BOTS: dict[str, tuple[float, str]] = {
     "bracket": (2.0, '''
     if strategy.position_size == 0.0:
@@ -66,6 +68,11 @@ _BOTS: dict[str, tuple[float, str]] = {
     else:
         price = strategy.position_avg_price
         strategy.exit("X", from_entry="L", stop=price + STOP, limit=price + FAR)
+'''),
+    "once": (2.0, '''
+    if strategy.position_size == 0.0:
+        strategy.entry("L", strategy.{side}, qty=2.0)
+        strategy.exit("X", from_entry="L", stop=close + STOP, limit=close + FAR)
 '''),
     "partial": (3.0, '''
     if strategy.position_size == 0.0:
@@ -96,11 +103,13 @@ _BOTS: dict[str, tuple[float, str]] = {
 #: How the first process ends. A name the plugin knows is the point at which it
 #: kills itself; ``startup_reconcile`` is an ordinary stop, and then a start that
 #: fails before the one that must succeed.
-_SELF_KILLS = ("entry_sent", "fill_journaled", "exit_sent")
+_SELF_KILLS = ("entry_sent", "fill_journaled", "take_profit_sent", "exit_sent")
 _ENDS = ("sigterm", "sigkill", *_SELF_KILLS, "startup_reconcile")
 #: When the restarted bot hears of the downtime: while its startup reconcile runs,
 #: or in the live stream.
 _DELIVERIES = ("startup", "stream")
+#: Whether the venue takes both legs of an exit in one write, or each in its own.
+_LEGS = ("together", "apart")
 #: What the venue does while no bot runs.
 _VENUE_ACTS: dict[str, Callable[[FileVenue], object]] = {
     "nothing": lambda venue: True,
@@ -119,16 +128,26 @@ def _trade_foreign(venue: FileVenue, share: float) -> object:
 
 
 def _possible(case: dict[str, Any]) -> bool:
-    """A bot killed before it sent its exits leaves nothing for the market to trigger."""
-    return (case["end"] not in ("entry_sent", "fill_journaled")
-            or case["act"] in ("nothing", "foreign_close", "foreign_reduce"))
+    """Whether the case can happen, and the bot can answer it.
+
+    A bot killed before it sent its exits leaves nothing for the market to trigger,
+    and one killed before it sent the stop leaves only the target. The exit of
+    ``once`` is known only to the process that placed it until the first leg is sent.
+    """
+    if case["end"] in ("entry_sent", "fill_journaled"):
+        return (case["act"] in ("nothing", "foreign_close", "foreign_reduce")
+                and case["bot"] != "once")
+    if case["end"] == "take_profit_sent":
+        return (case["act"] in ("nothing", "first_target", "foreign_close", "foreign_reduce")
+                and case["legs"] == "apart")
+    return True
 
 
 class _Bot:
     """One ``pyne run`` process, read line by line."""
 
     def __init__(self, root: Path, metadata: Path, venue: FileVenue, delivery: str,
-                 die_at: str = "") -> None:
+                 legs: str, die_at: str = "") -> None:
         self.output: list[str] = []
         inherited = os.environ.get("PYTHONPATH", "")
         self._process = subprocess.Popen(
@@ -140,7 +159,7 @@ class _Bot:
                 "PYTHONPATH": os.pathsep.join(
                     part for part in (str(metadata), str(_FIXTURES), inherited) if part),
                 "PYNE_LAB_VENUE": str(venue.path), "PYNE_LAB_DIE_AT": die_at,
-                "PYNE_LAB_DELIVERY": delivery,
+                "PYNE_LAB_DELIVERY": delivery, "PYNE_LAB_LEGS": legs,
                 "PYNE_NO_COLOR_LOG": "1", "PYTHONFAULTHANDLER": "1", "PYTHONUNBUFFERED": "1"})
         self._timer = threading.Timer(_PROCESS_TIMEOUT, self._process.kill)
         self._timer.daemon = True
@@ -246,11 +265,11 @@ def _write_bot(root: Path, bot: str, side: str) -> float:
 
 
 def _restart(root: Path, metadata: Path, *, bot: str, side: str, end: str, act: str,
-             delivery: str) -> None:
+             delivery: str, legs: str) -> None:
     size = _write_bot(root, bot, side)
     venue = FileVenue(root / "venue.json")
     venue.fee_per_unit = 0.25
-    start = partial(_Bot, root, metadata, venue, delivery)
+    start = partial(_Bot, root, metadata, venue, delivery, legs)
     bots: list[_Bot] = []
 
     def fail(problem: str) -> None:
@@ -308,7 +327,7 @@ def _restart(root: Path, metadata: Path, *, bot: str, side: str, end: str, act: 
 def build_suite(*, mode: str, seed: int) -> tuple[Scenario, ...]:
     """Every pair of the axes in ``smoke`` mode, every combination in ``extended``."""
     axes = {"end": _ENDS, "act": tuple(_VENUE_ACTS), "bot": tuple(_BOTS),
-            "side": ("long", "short"), "delivery": _DELIVERIES}
+            "side": ("long", "short"), "delivery": _DELIVERIES, "legs": _LEGS}
     cases = pairwise_cases(axes, seed=seed, possible=_possible, exhaustive=mode == "extended")
     return tuple(
         Scenario(name="restart-" + "-".join(case[axis] for axis in axes),

@@ -9,9 +9,16 @@ import pytest
 
 from pynecore import lib
 from pynecore.lib import strategy
-from pynecore.core.broker.exceptions import ExchangeConnectionError
+from pynecore.core.broker.exceptions import (
+    ExchangeConnectionError,
+    OrderDispositionUnknownError,
+)
 from pynecore.core.broker.position import BrokerPosition
-from pynecore.core.broker.sync_engine import OrderSyncEngine, _RejectedModifyDeferred
+from pynecore.core.broker.sync_engine import (
+    OrderSyncEngine,
+    _PartialBracketModifyDeferred,
+    _RejectedModifyDeferred,
+)
 from pynecore.core.broker.models import (
     BrokerEvent,
     CapabilityLevel,
@@ -418,7 +425,7 @@ def __test_oca_reduce_full_fill_cancels_zero_quantity_sibling__():
     assert "B" not in engine.active_intents
 
 
-@pytest.mark.parametrize('deferral', ['connection_lost', 'quarantine', 'refused'])
+@pytest.mark.parametrize('deferral', ['connection_lost', 'quarantine', 'refused', 'deferred'])
 def __test_an_oca_reduce_amend_that_does_not_go_out_keeps_the_old_order__(deferral):
     """The OCA reduce of a sibling that cannot be amended now keeps the old order.
 
@@ -442,8 +449,11 @@ def __test_an_oca_reduce_amend_that_does_not_go_out_keeps_the_old_order__(deferr
     elif deferral == 'quarantine':
         engine.record_quarantine("test block", {}, cause="test")
     else:
+        signal = (_RejectedModifyDeferred if deferral == 'refused'
+                  else _PartialBracketModifyDeferred)
+
         def _refuse(old, new):
-            raise _RejectedModifyDeferred(new.intent_key)
+            raise signal(new.intent_key)
         engine._dispatch_modify = _refuse  # type: ignore[method-assign]
 
     engine.on_order_event(_fill_event("buy", 0.4, 50_000.0, pine_id="A", leg=LegType.ENTRY))
@@ -659,6 +669,44 @@ def __test_fee_netted_bracket_amend_that_did_not_go_out_is_retried_by_the_next_s
     engine.sync(BAR_TS + 120_000)
 
     assert [new.intent.qty for _, new in b.modify_exit_calls] == [0.009995, 0.009995]
+    assert engine.active_intents["TP\0L"].qty == 0.009995
+
+
+def __test_fill_amend_behind_an_exit_of_unknown_outcome_waits_for_its_verdict__():
+    """A fill-time net amend waits while the exit's own dispatch has no verdict.
+
+    The venue took the bracket but its answer was lost, then the entry fill
+    asked for the net qty: the deferral escaped the event drain and ended the
+    run with the position open (measured live: bybit-spot cycle 612). The fill
+    is booked, nothing is sent, and the amend goes out once the parked
+    dispatch turns up on the venue.
+    """
+    b = MockBroker()
+    engine, pos = _mk_engine_with_sink(b, [])
+    pos.entry_orders["L"] = _entry_order("L", 0.01)
+    pos.exit_orders[("TP", "L")] = _exit_order(
+        "L", -0.01, "TP", limit=60_000.0, stop=45_000.0,
+    )
+    b.raise_on_next_exit = OrderDispositionUnknownError(
+        "answer lost", client_order_id="exit-coid",
+    )
+    engine.sync(BAR_TS)
+    assert "exit-coid" in engine.pending_verification
+
+    engine.on_order_event(_base_fee_entry_fill("L", net=0.009995, gross=0.01))
+    engine.sync(BAR_TS + 60_000)
+
+    assert pos.size == pytest.approx(0.009995)
+    assert b.modify_exit_calls == []
+    assert len(b.exit_calls) == 1
+    assert engine.active_intents["TP\0L"].qty == 0.01, "the OLD intent stays active"
+
+    b.open_orders = [replace(b._mk_order(b.exit_calls[0], 't'), client_order_id="exit-coid")]
+    engine.sync(BAR_TS + 120_000)
+
+    assert "exit-coid" not in engine.pending_verification
+    assert [new.intent.qty for _, new in b.modify_exit_calls] == [0.009995]
+    assert len(b.exit_calls) == 1
     assert engine.active_intents["TP\0L"].qty == 0.009995
 
 

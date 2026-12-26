@@ -774,8 +774,10 @@ regression scenario for it.
 
 `broker_lab/restart_suite.py` starts real `pyne run` processes. In each
 scenario one process opens a position and ends: by a stop signal, by a kill, or
-by killing itself right after an order, a journaled fill or an exit order went
-out, or in a start whose startup reconcile fails. Then the venue acts while no
+by killing itself right after an order, a journaled fill, the first leg of an
+exit or a whole exit went out, or in a start whose startup reconcile fails. The
+venue takes the two legs of an exit in one write or each in its own, and one of
+the scripts places its exit only once, on its signal bar. Then the venue acts while no
 bot runs (a stop or a target fills, whole or in part, or somebody else closes or
 reduces the position), and the bot starts again. It hears of those executions
 either while its startup reconcile runs or in the live stream. Every scenario ends with the

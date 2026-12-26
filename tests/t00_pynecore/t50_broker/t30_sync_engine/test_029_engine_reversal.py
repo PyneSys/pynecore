@@ -8,6 +8,7 @@ from dataclasses import replace
 from pynecore.core.broker.exceptions import (
     ExchangeConnectionError,
     ExchangeOrderRejectedError,
+    MarketClosedError,
     OrderSkippedByPlugin,
 )
 from pynecore.core.broker.sync_engine import (
@@ -1017,6 +1018,84 @@ def __test_declined_close_arms_the_marker_and_the_retry_waits_a_bar__():
         _reversal_close_fill(close, 1.0, 49_950.0))
     assert pos.size == 0.0
     assert b.entry_calls[-1].intent.pine_id == "S"
+
+
+def __test_reversal_close_refused_by_a_closed_market_puts_the_protection_back__():
+    """A reversal close the closed market refuses leaves the stop on the venue.
+
+    The sweep had removed the old position's bracket before the close went
+    out, and the armed marker then held the re-emitted exit back: the short
+    stood without a stop through the daily break (Capital.com lane, cycle
+    600). The exit goes back in the same sync; the re-run after the reopen
+    sweeps it again and closes.
+    """
+    b = MockBroker()
+    engine, pos = _mk_engine(b)
+    _open_long_with_bracket(b, engine, pos)
+    assert (len(b.exit_calls), len(b.cancel_calls)) == (1, 0)
+
+    b.raise_on_next_close = MarketClosedError("BTCUSD is currently closed")
+    pos.entry_orders["S"] = _entry_order("S", -1.0)
+    engine.sync(BAR_TS + 60_000)
+    assert (len(b.close_calls), len(b.cancel_calls)) == (1, 1)
+    assert "S" in engine._pending_reversal_opens
+    assert len(b.exit_calls) == 2, "the stop must go back while the market is closed"
+    rearmed = b.exit_calls[1].intent
+    assert isinstance(rearmed, ExitIntent)
+    assert (rearmed.from_entry, rearmed.sl_price) == ("L", 49_000.0)
+
+    # The syncs of the pause neither churn the stop nor re-drive the close.
+    for _ in range(_REVERSAL_CLOSE_STALE_SYNCS + 2):
+        engine.sync(BAR_TS + 60_000)
+    assert (len(b.close_calls), len(b.exit_calls), len(b.cancel_calls)) == (1, 2, 1)
+
+    # Reopened: the protocol runs again, and this time the close is working,
+    # so the swept exit stays away until the book settles flat.
+    _age_reversal_markers(engine, engine._timeout + 1.0)
+    engine.sync(BAR_TS + 120_000)
+    assert (len(b.close_calls), len(b.exit_calls), len(b.cancel_calls)) == (2, 2, 2)
+    engine._route_event(  # type: ignore[attr-defined]
+        _reversal_close_fill(_dispatched_close(b.close_calls[1]), 1.0, 49_950.0))
+    assert pos.size == 0.0
+    assert [c.intent.pine_id for c in b.entry_calls] == ["L", "S"]
+    assert engine._pending_reversal_opens == {}
+
+
+def __test_restored_stop_filling_at_the_reopen_opens_the_parked_reversal_once__():
+    """The stop put back for a closed market may fill first; the reversal still opens once."""
+    b = MockBroker()
+    engine, pos = _mk_engine(b)
+    _open_long_with_bracket(b, engine, pos)
+
+    b.raise_on_next_close = MarketClosedError("BTCUSD is currently closed")
+    pos.entry_orders["S"] = _entry_order("S", -1.0)
+    engine.sync(BAR_TS + 60_000)
+
+    stop_fill = _fill_event('sell', 1.0, 48_900.0, pine_id="L-X",
+                            leg=LegType.STOP_LOSS, xchg_id="xchg-sl", fill_id="sl-1")
+    engine._route_event(replace(stop_fill, from_entry="L"))  # type: ignore[attr-defined]
+    assert pos.size == 0.0
+    engine.sync(BAR_TS + 120_000)
+    assert [c.intent.pine_id for c in b.entry_calls] == ["L", "S"]
+    assert len(b.close_calls) == 1
+    assert engine._pending_reversal_opens == {}
+
+
+def __test_reversal_close_already_in_flight_keeps_the_exits_away__():
+    """A close declined because an earlier one is working must not re-arm the stop."""
+    b = MockBroker()
+    engine, pos = _mk_engine(b)
+    _open_long_with_bracket(b, engine, pos)
+
+    b.raise_on_next_close = OrderSkippedByPlugin(
+        "close already in flight",
+        intent_key="__pyne_reversal_close__S",
+        reason="close_already_in_flight",
+    )
+    pos.entry_orders["S"] = _entry_order("S", -1.0)
+    engine.sync(BAR_TS + 60_000)
+    engine.sync(BAR_TS + 60_000)
+    assert len(b.exit_calls) == 1
 
 
 def __test_stale_redispatch_waits_for_the_next_bar__():

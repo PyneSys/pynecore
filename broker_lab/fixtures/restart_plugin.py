@@ -97,6 +97,7 @@ class RestartLabPlugin(BrokerPlugin[RestartLabConfig]):
         super().__init__(**kwargs)
         self._venue = FileVenue(Path(os.environ["PYNE_LAB_VENUE"]), fee_per_unit=FEE_PER_UNIT)
         self._account_id = "restart-lab-account"
+        self._legs_apart = os.environ.get("PYNE_LAB_LEGS") == "apart"
         self._connected = False
         self._last_open_ms = 0
         self._journaled: set[str] = set()
@@ -356,11 +357,15 @@ class RestartLabPlugin(BrokerPlugin[RestartLabConfig]):
                   for kind, name, price in ((KIND_EXIT_TP, "limit", intent.tp_price),
                                             (KIND_EXIT_SL, "stop", intent.sl_price))
                   if price is not None]
-        with self._store.transaction():
-            for order in orders:
-                self._journal_sent(envelope, str(order.client_id), order,
-                                   from_entry=intent.from_entry, pine_entry_id=intent.pine_id)
-        placed = self._venue.place(orders)
+        placed: list[WorkingOrder] = []
+        for sent in ([[order] for order in orders] if self._legs_apart else [orders]):
+            with self._store.transaction():
+                for order in sent:
+                    self._journal_sent(envelope, str(order.client_id), order,
+                                       from_entry=intent.from_entry, pine_entry_id=intent.pine_id)
+            placed += self._venue.place(sent)
+            if len(placed) < len(orders):
+                _die_at("take_profit_sent")
         _die_at("exit_sent")
         for order in placed:
             self._journal_landed(order)
@@ -437,7 +442,8 @@ class RestartLabPlugin(BrokerPlugin[RestartLabConfig]):
     def get_capabilities(self):
         return ExchangeCapabilities(
             stop_order=CapabilityLevel.NATIVE,
-            tp_sl_bracket=CapabilityLevel.NATIVE,
+            tp_sl_bracket=(CapabilityLevel.SOFTWARE if self._legs_apart
+                           else CapabilityLevel.NATIVE),
             partial_qty_bracket_exit=CapabilityLevel.NATIVE,
             partial_qty_bracket_exit_pyramiding=CapabilityLevel.NATIVE,
             oca_cancel=CapabilityLevel.NATIVE,
