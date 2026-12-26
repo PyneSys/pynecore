@@ -1437,6 +1437,15 @@ the opposing legs gone. So `fetch_raw_positions()` must report a leg as
 long as the venue still holds any of it: a leg dropped from the read
 before its close executed opens the residual beside it.
 
+The old position keeps its take-profit and stop-loss while the reversal
+close is on its way, on netting and hedging accounts alike. A connection lost
+before the close goes out then never leaves the position without a stop. The
+core retires the exits once the book is flat, before the new side opens, so
+the plugin must accept a close while protection is still armed, and a cancel
+for protection that went away with the position. A spot account is the
+exception: it has no reduce-only orders, so its resting exits are cancelled
+before the close.
+
 A resting LIMIT or STOP entry is placed with `place_leg` as it is, with no
 close: it rests as a leg of its own. When it fills against opposing legs,
 the core nets the account afterwards: it closes the opposing legs (oldest

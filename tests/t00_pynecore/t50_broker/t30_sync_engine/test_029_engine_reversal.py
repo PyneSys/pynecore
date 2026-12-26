@@ -4,6 +4,10 @@ Stop-and-reverse: close-then-open protocol, markers, stale re-drive
 import logging
 import time
 from dataclasses import replace
+from decimal import Decimal
+from types import SimpleNamespace
+
+import pytest
 
 from pynecore.core.broker.exceptions import (
     ExchangeConnectionError,
@@ -19,6 +23,7 @@ from pynecore.core.broker.sync_engine import (
     _CLOSE_DECLINE_RETRY_S,
 )
 from pynecore.core.broker.models import EntryIntent, ExitIntent, LegType
+from pynecore.core.broker.native_failsafe_manager import FailsafeHealth
 
 from ._harness import (
     SYMBOL,
@@ -42,6 +47,36 @@ def _age_reversal_markers(engine: OrderSyncEngine, seconds: float) -> None:
     """Pretend ``seconds`` of wall time passed since the reversal markers armed."""
     for marker in engine._pending_reversal_opens.values():
         marker.armed_monotonic -= seconds
+
+
+def _spot_broker() -> MockBroker:
+    """A broker whose account is a spot inventory (no reduce-only orders)."""
+    b = MockBroker()
+    b.spot_inventory_port = SimpleNamespace(position_dust_threshold=Decimal("0.00001"))
+    return b
+
+
+def _record_wire(b: MockBroker) -> list[str]:
+    """Record the order in which cancels, closes and entries reach the venue."""
+    wire: list[str] = []
+    orig_cancel, orig_close, orig_entry = b.execute_cancel, b.execute_close, b.execute_entry
+
+    async def _cancel(envelope):
+        wire.append(f"cancel:{envelope.intent.pine_id}")
+        return await orig_cancel(envelope)
+
+    async def _close(envelope):
+        wire.append("close")
+        return await orig_close(envelope)
+
+    async def _entry(envelope):
+        wire.append(f"entry:{envelope.intent.pine_id}")
+        return await orig_entry(envelope)
+
+    b.execute_cancel = _cancel  # type: ignore[method-assign]
+    b.execute_close = _close  # type: ignore[method-assign]
+    b.execute_entry = _entry  # type: ignore[method-assign]
+    return wire
 
 
 def __test_reversal_retires_the_entry_it_consumed_so_a_re_entry_dispatches__():
@@ -237,24 +272,21 @@ def __test_market_reversal_dispatches_the_close_leg_and_parks_the_entry__():
     protective legs: a concurrent SL fill double-closed the consumed
     exposure and the defensive surplus correction paid spread + fees twice
     (Capital.com demo lane, 2026-08-18, three times in one cycle). The
-    engine instead retires the old closing surfaces best-effort, dispatches
-    a full-position ``reversal_close`` (a form that cannot open opposite
-    exposure) and parks the RAW entry until the book settles flat.
+    engine instead dispatches a full-position ``reversal_close`` (a form that
+    cannot open opposite exposure), leaves the old protection armed until it
+    fills, and parks the RAW entry until the book settles flat.
     """
     b = MockBroker()
     engine, pos = _mk_engine(b)
     _open_long_with_bracket(b, engine, pos)
-    n_cancels = len(b.cancel_calls)
     n_entries = len(b.entry_calls)
 
     pos.entry_orders["S"] = _entry_order("S", -1.0)
     engine.sync(BAR_TS + 60_000)
 
-    # The old resting exit was cancelled best-effort and retired.
-    assert len(b.cancel_calls) == n_cancels + 1
-    cancelled = b.cancel_calls[-1].intent
-    assert cancelled.pine_id == "L-X" and cancelled.from_entry == "L"
-    assert "L-X\0L" not in engine.active_intents
+    # The old stop stays armed while the close is on its way.
+    assert b.cancel_calls == []
+    assert "L-X\0L" in engine.active_intents
     # The close leg went out for the FULL position, flagged reversal_close.
     assert len(b.close_calls) == 1
     close = _dispatched_close(b.close_calls[0])
@@ -374,15 +406,79 @@ def __test_same_side_entry_does_not_wait_for_an_unbooked_fill__():
     assert [c.intent.pine_id for c in b.entry_calls] == ["L1", "L2"]
 
 
-def __test_reversal_pre_clear_outage_is_a_warning_without_traceback__(caplog):
-    """A venue outage during the reversal pre-clear is handled, not a crash.
+def __test_a_reversal_close_the_outage_swallowed_leaves_the_stop_armed__():
+    """A reversal close that cannot reach the venue leaves the old stop armed.
+
+    The bracket used to be cleared before the close went out: an outage
+    between the two writes left the position without a stop until the venue
+    came back (cTrader lane, 2026-12-26, cycle 574). The close is retried
+    under its own id, and the stop goes only once the book is flat, before
+    the parked entry opens.
+    """
+    b = MockBroker()
+    engine, pos = _mk_engine(b)
+    _open_long_with_bracket(b, engine, pos)
+    wire = _record_wire(b)
+
+    b.raise_on_next_close = ExchangeConnectionError("connection lost")
+    pos.entry_orders["S"] = _entry_order("S", -1.0)
+    with pytest.raises(ExchangeConnectionError):
+        engine.sync(BAR_TS + 60_000)
+    assert wire == ["close"]
+    assert "L-X\0L" in engine.active_intents
+    assert ("L-X", "L") in pos.exit_orders
+
+    engine.sync(BAR_TS + 120_000)
+    assert wire == ["close", "close"]
+    assert b.close_calls[0].client_order_id("c") == b.close_calls[1].client_order_id("c")
+    engine._route_event(  # type: ignore[attr-defined]
+        _reversal_close_fill(_dispatched_close(b.close_calls[1]), 1.0, 49_950.0))
+    assert pos.size == 0.0
+    assert wire == ["close", "close", "cancel:L-X", "entry:S"]
+    assert "L-X\0L" not in engine.active_intents
+
+
+def __test_a_moved_stop_is_not_amended_while_the_reversal_close_is_in_flight__():
+    """The old stop keeps its level while the reversal close takes its position."""
+    b = MockBroker()
+    engine, pos = _mk_engine(b)
+    _open_long_with_bracket(b, engine, pos)
+
+    pos.exit_orders[("L-X", "L")] = _exit_order("L", 1.0, "L-X", stop=49_100.0)
+    engine.sync(BAR_TS + 30_000)
+    assert len(b.modify_exit_calls) == 1, "without a reversal the amend goes out"
+
+    pos.entry_orders["S"] = _entry_order("S", -1.0)
+    engine.sync(BAR_TS + 60_000)
+    pos.exit_orders[("L-X", "L")] = _exit_order("L", 1.0, "L-X", stop=49_200.0)
+    engine.sync(BAR_TS + 60_000)
+    assert len(b.modify_exit_calls) == 1
+    active = engine.active_intents["L-X\0L"]
+    assert isinstance(active, ExitIntent) and active.sl_price == 49_100.0
+
+
+def __test_spot_reversal_cancels_the_resting_exit_before_the_close__():
+    """A spot reversal cancels the old exit first: spot has no reduce-only."""
+    b = _spot_broker()
+    engine, pos = _mk_engine(b)
+    _open_long_with_bracket(b, engine, pos)
+    wire = _record_wire(b)
+
+    pos.entry_orders["S"] = _entry_order("S", -1.0)
+    engine.sync(BAR_TS + 60_000)
+    assert wire == ["cancel:L-X", "close"]
+    assert "L-X\0L" not in engine.active_intents
+
+
+def __test_spot_reversal_pre_clear_outage_is_a_warning_without_traceback__(caplog):
+    """A venue outage during the spot reversal pre-clear is handled, not a crash.
 
     The cancel of the consumed parent's exit is best-effort; when the venue
-    is unreachable the sweep must log one plain WARNING and still dispatch
+    is unreachable the pre-clear must log one plain WARNING and still dispatch
     the reversal close. A traceback for this handled condition (measured:
     cTrader cycle 249, a chaos wire stall) only alarms the operator.
     """
-    b = MockBroker()
+    b = _spot_broker()
     engine, pos = _mk_engine(b)
     _open_long_with_bracket(b, engine, pos)
     b.raise_on_next_cancel = ExchangeConnectionError("connection lost")
@@ -606,11 +702,10 @@ def __test_reemitted_old_exit_is_suppressed_while_the_close_is_in_flight__():
     """Pine re-emitting the old exit must not re-arm it against the close.
 
     While the position has not flipped yet, the script still emits the old
-    side's exits; re-dispatching one after the retire sweep would recreate
-    the closing surface the sweep just removed — and it would fire against
-    the NEW position once the parked entry opens. The pending reversal
-    marker suppresses them; once the book flips the script stops emitting
-    them on its own.
+    side's exits; arming one that is not on the venue yet would race the
+    close — and it would fire against the NEW position once the parked entry
+    opens. The pending reversal marker suppresses them; once the book flips
+    the script stops emitting them on its own.
     """
     b = MockBroker()
     engine, pos = _mk_engine(b)
@@ -623,9 +718,10 @@ def __test_reemitted_old_exit_is_suppressed_while_the_close_is_in_flight__():
 
     # The close is dispatched but unfilled; the script still emits L's exit.
     pos.exit_orders[("L-X", "L")] = _exit_order("L", 1.0, "L-X", stop=49_000.0)
+    pos.exit_orders[("L-X2", "L")] = _exit_order("L", 1.0, "L-X2", stop=48_900.0)
     engine.sync(BAR_TS + 120_000)
     assert len(b.exit_calls) == n_exits
-    assert "L-X\0L" not in engine.active_intents
+    assert "L-X2\0L" not in engine.active_intents
 
     # The close fills, the book flips — the suppression is moot from here.
     engine._route_event(  # type: ignore[attr-defined]
@@ -900,8 +996,8 @@ def __test_flat_snapshot_during_a_pending_reversal_only_starts_the_clock__():
     """A glitched flat /positions read must not clear a reversing book.
 
     The parked reversal's close leg lives in ``_pending_reversal_opens``,
-    not ``_active_intents`` — the old exit was cancelled and the raw entry
-    is parked, so the intent slots are empty. Gated on intents alone, a
+    not ``_active_intents`` — the raw entry is parked, and the old exit's
+    slot says nothing about a close. Gated on intents alone, a
     flat venue snapshot arriving seconds before the close's own fill
     cleared the book instantly; the fill then walked an empty FIFO into a
     phantom opposite position (Capital.com pyramid lane, cycle 47). The
@@ -917,10 +1013,10 @@ def __test_flat_snapshot_during_a_pending_reversal_only_starts_the_clock__():
     engine.sync(BAR_TS + 60_000)
     close = _dispatched_close(b.close_calls[0])
     assert "S" in engine._pending_reversal_opens
-    # The consumed long stays pinned until its position closes; it has
-    # nothing working on the venue, so the marker is still the only
+    # The consumed long and its armed exit stay pinned until the position
+    # closes; neither explains a flat venue, so the marker is still the only
     # in-flight signal.
-    assert set(engine.active_intents) == {"L"}
+    assert set(engine.active_intents) == {"L", "L-X\0L"}
     assert engine._entry_orders_terminal("L"), \
         "the marker must be the only in-flight signal for this test"
     # Age the entry fill out of the recent-fill grace so only the marker
@@ -1020,16 +1116,30 @@ def __test_declined_close_arms_the_marker_and_the_retry_waits_a_bar__():
     assert b.entry_calls[-1].intent.pine_id == "S"
 
 
-def __test_reversal_close_refused_by_a_closed_market_puts_the_protection_back__():
-    """A reversal close the closed market refuses leaves the stop on the venue.
+def __test_reversal_close_refused_by_a_closed_market_leaves_the_stop_alone__():
+    """A reversal close the closed market refuses never touches the resting stop."""
+    b = MockBroker()
+    engine, pos = _mk_engine(b)
+    _open_long_with_bracket(b, engine, pos)
 
-    The sweep had removed the old position's bracket before the close went
-    out, and the armed marker then held the re-emitted exit back: the short
+    b.raise_on_next_close = MarketClosedError("BTCUSD is currently closed")
+    pos.entry_orders["S"] = _entry_order("S", -1.0)
+    for _ in range(_REVERSAL_CLOSE_STALE_SYNCS + 2):
+        engine.sync(BAR_TS + 60_000)
+    assert (len(b.close_calls), len(b.exit_calls), len(b.cancel_calls)) == (1, 1, 0)
+    assert "L-X\0L" in engine.active_intents
+
+
+def __test_spot_reversal_close_refused_by_a_closed_market_puts_the_exit_back__():
+    """A spot reversal close the closed market refuses puts the stop back.
+
+    The pre-clear had removed the old position's stop before the close went
+    out, and the armed marker then held the re-emitted exit back: the position
     stood without a stop through the daily break (Capital.com lane, cycle
     600). The exit goes back in the same sync; the re-run after the reopen
-    sweeps it again and closes.
+    cancels it again and closes.
     """
-    b = MockBroker()
+    b = _spot_broker()
     engine, pos = _mk_engine(b)
     _open_long_with_bracket(b, engine, pos)
     assert (len(b.exit_calls), len(b.cancel_calls)) == (1, 0)
@@ -1201,15 +1311,8 @@ def __test_stale_redispatch_re_drives_once_the_settle_floor_has_elapsed__():
     assert _dispatched_close(b.close_calls[1]).synthetic_kind == 'reversal_close'
 
 
-def __test_reversal_retires_the_native_failsafe_with_a_confirmed_put__():
-    """The consumed parent's fail-safe stop is cleared best-effort.
-
-    The venue-side fail-safe stop would fire against the book mid-close
-    just like a resting exit leg; the retire sweep sends its clear PUT
-    synchronously and retires the state on success. Unlike the resting
-    legs this is pure noise-avoidance: the close cannot be double-crossed
-    by the stop (reduce-only contract), so the sweep never blocks.
-    """
+def __test_reversal_keeps_the_native_failsafe_until_the_close_fills__():
+    """The fail-safe stop outlives the reversal close's dispatch, not its fill."""
     b = MockBroker()
     engine, pos = _mk_engine(b)
 
@@ -1231,54 +1334,16 @@ def __test_reversal_retires_the_native_failsafe_with_a_confirmed_put__():
 
     pos.entry_orders["S"] = _entry_order("S", -1.0)
     engine.sync(BAR_TS + 60_000)
-
-    # The clear PUT went out and the state retired — and the close leg was
-    # dispatched in the same sync (the sweep never defers the protocol).
-    assert received[-1].stop_level is None
-    assert mgr.get_state(ref) is None
     assert len(b.close_calls) == 1
-    assert b.close_calls[0].intent.synthetic_kind == 'reversal_close'
+    state = mgr.get_state(ref)
+    assert state is not None and state.health is not FailsafeHealth.RETIRED
 
-
-def __test_failed_failsafe_clear_put_does_not_block_the_reversal_close__():
-    """A failed fail-safe clear PUT is logged, never a deferral.
-
-    Under the close-then-open protocol the venue-side stop racing the
-    close merely empties the position early — the reduce-only close
-    no-ops and the parked entry still opens on the flat book. Blocking
-    the reversal on the PUT (the old confirm-cancel contract) would only
-    delay the flip for no safety gain.
-    """
-    b = MockBroker()
-    engine, pos = _mk_engine(b)
-
-    pos.entry_orders["L"] = _entry_order("L", 1.0)
-    engine.sync(BAR_TS)
     engine._route_event(  # type: ignore[attr-defined]
-        _fill_event('buy', 1.0, 50_000.0, pine_id="L"))
-    ref = engine._resolve_parent_opening_ref("L")  # type: ignore[attr-defined]
-    assert ref is not None
-    mgr = engine._native_failsafe_manager  # type: ignore[attr-defined]
-    mgr.register_parent(parent_entry_dispatch_ref=ref, symbol=SYMBOL,
-                        parent_side='long', mintick=1.0)
-    mgr.recompute_worst_sl(parent_entry_dispatch_ref=ref,
-                           active_sl_levels=[49_000.0], now_ms=1000.0)
-
-    def _dispatcher(snapshot):
-        if snapshot.stop_level is None:
-            raise RuntimeError("PUT failed")
-
-    engine.set_native_bracket_dispatcher(_dispatcher)
-    engine.drive_native_failsafe(now_ms=1000.0)
-
-    pos.entry_orders["S"] = _entry_order("S", -1.0)
-    engine.sync(BAR_TS + 60_000)
-
-    # The close leg went out despite the failed PUT; the entry is parked.
-    assert len(b.close_calls) == 1
-    assert "S" in engine._pending_reversal_opens
-    # The stop's state survives for the generic retry machinery.
-    assert mgr.get_state(ref) is not None
+        _reversal_close_fill(_dispatched_close(b.close_calls[0]), 1.0, 49_950.0))
+    assert pos.size == 0.0
+    assert state.health is FailsafeHealth.RETIRED
+    engine.drive_native_failsafe(now_ms=2000.0)
+    assert [snapshot.stop_level for snapshot in received] == [49_000.0]
 
 
 def __test_same_bar_replacement_supersedes_the_parked_reversal_open__():

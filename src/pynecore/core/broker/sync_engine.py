@@ -1694,9 +1694,9 @@ class _PendingReversalOpen:
     #: unchanged). ``None`` = open the full raw quantity.
     open_qty: float | None = None
     #: Set when the venue refused the close because its market is closed: no
-    #: close is working, and none can before the reopen. The exits the sweep
-    #: removed are then not held back, so the position is protected on the
-    #: venue through the pause; the re-run of the protocol sweeps them again.
+    #: close is working, and none can before the reopen. The exits the spot
+    #: pre-clear removed are then not held back, so the position is protected on
+    #: the venue through the pause; the re-run of the protocol cancels them again.
     market_closed: bool = False
 
 
@@ -24681,6 +24681,12 @@ class OrderSyncEngine:
                         self._rejected_entry_intents.pop(key, None)
                         self._active_intents[key] = intent
                         continue
+                if (isinstance(intent, ExitIntent)
+                        and self._reversal_close_consuming(intent.from_entry) is not None):
+                    # The reversal close is taking this exit's position: the
+                    # armed protection stays as it is until the close fills,
+                    # an amend would only race it.
+                    continue
                 if self._rejected_exit_modifies.get(key) == intent:
                     # The venue (or the short gate) refused this exact amend
                     # while the previous order stayed in place; re-sending it
@@ -26281,29 +26287,34 @@ class OrderSyncEngine:
                 format_intent_key(key),
             )
 
-    def _retire_reversal_closing_surfaces(
+    def _pre_clear_spot_exits_for_reversal(
             self, intent: EntryIntent,
     ) -> 'dict[tuple[str | None, str | None], Order]':
-        """Best-effort teardown of the old position's closing surfaces.
+        """Cancel the old position's resting exits before a spot reversal close.
 
-        Runs right before the ``reversal_close`` dispatch. Every active
-        exit whose ``from_entry`` is one of the consumed open bindings is
-        cancelled through the self-retrying :meth:`_dispatch_cancel` and
-        retired from tracking, and the consumed parents' native fail-safe
-        stop is cleared with a synchronous PUT. Failures are logged and
-        NEVER block the reversal: the close leg is dispatched in a form
-        that cannot open opposite exposure, so a leg that survives this
-        sweep and fires mid-flight merely empties the position early — the
-        close no-ops and the parked entry still opens once the book is
-        flat. The sweep exists to avoid exactly that noise (a fired SL, an
-        orphan resting bracket), not for safety.
+        Spot has no reduce-only: a resting SL/TP leg that triggers after the
+        close filled sells inventory the account no longer holds, so the exits
+        of every consumed open binding are cancelled first, through the
+        self-retrying :meth:`_dispatch_cancel`, and retired from tracking.
+        Failures are logged and never block the close.
+
+        Every other venue keeps its protection until the close fills. The
+        close cannot open opposite exposure there, so a leg that fires
+        meanwhile only empties the position early, while a position stripped
+        first stands without a stop for as long as the close cannot reach the
+        venue (measured live: cTrader lane, 2026-12-26, cycle 574, an outage
+        between the two writes). The flat book's cleanup
+        (:meth:`_cleanup_position_tracking`) retires those exits before the
+        parked entry opens.
 
         :param intent: The reversing market entry.
         :return: The Pine exit orders taken out of the book, by their key there,
             for a caller whose close turns out not to be working.
         """
-        exit_orders = self._position.exit_orders
         retired: 'dict[tuple[str | None, str | None], Order]' = {}
+        if getattr(self._broker, 'spot_inventory_port', None) is None:
+            return retired
+        exit_orders = self._position.exit_orders
         consumed_ids = self._open_entry_ids()
         for key, old in list(self._active_intents.items()):
             if not isinstance(old, ExitIntent):
@@ -26318,13 +26329,13 @@ class OrderSyncEngine:
                 # traceback would only alarm the operator.
                 _blog_warning(
                     "reversal pre-clear: cancel of closing leg %s did not "
-                    "complete (%s); harmless for the reduce-only close — "
+                    "complete (%s); the close goes out anyway — "
                     "reconcile will re-drive", format_intent_key(key), e,
                 )
             except Exception:
                 _log.exception(
                     "reversal pre-clear: cancel of closing leg %s failed; "
-                    "harmless for the reduce-only close — reconcile will "
+                    "the close goes out anyway — reconcile will "
                     "re-drive", format_intent_key(key),
                 )
             self._order_mapping.pop(key, None)
@@ -26334,58 +26345,21 @@ class OrderSyncEngine:
             if order_key in exit_orders:
                 retired[order_key] = exit_orders[order_key]
             self._remove_pine_order_for_intent(old)
-        manager = self._native_failsafe_manager
-        now_ms = self._native_failsafe_now_ms()
-        for pine_entry_id in consumed_ids:
-            ref = self._resolve_parent_opening_ref(pine_entry_id)
-            if ref is None:
-                continue
-            state = manager.get_state(ref)
-            if state is None or state.health is FailsafeHealth.RETIRED:
-                continue
-            if (state.owner is not FailsafeOwner.ENGINE_FAILSAFE
-                    or state.health is FailsafeHealth.DEGRADED):
-                # Not the engine's stop to clear; it dies with the position
-                # (``on_deal_id_disappeared``) once the close settles.
-                continue
-            manager.recompute_worst_sl(
-                parent_entry_dispatch_ref=ref,
-                active_sl_levels=[],
-                now_ms=now_ms,
-            )
-            snapshot = manager.pop_pending(ref)
-            if snapshot is None:
-                if (state.desired_level is None
-                        and not state.pending_put
-                        and not state.outstanding):
-                    manager.unregister_parent(ref)
-                continue
-            if self._native_bracket_dispatcher is None:
-                manager.unregister_parent(ref)
-                continue
-            manager.mark_dispatch_in_flight(ref, now_ms=now_ms)
-            try:
-                self._native_bracket_dispatcher(snapshot)
-            except Exception as e:  # noqa: BLE001 — mirror drive_native_failsafe
-                if isinstance(e, BrokerManualInterventionError):
-                    self._quarantine_intervention(e)
-                _blog_warning(
-                    "reversal pre-clear: fail-safe clear PUT for %s raised "
-                    "(%s); harmless for the reduce-only close — the stop "
-                    "retires with the position", ref, e,
-                )
-                manager.record_put_failure(
-                    ref,
-                    generation=snapshot.generation,
-                    reason=f'reversal-preclear:{type(e).__name__}',
-                    now_ms=now_ms,
-                )
-                continue
-            manager.record_put_success(
-                ref, generation=snapshot.generation, now_ms=now_ms,
-            )
-            manager.unregister_parent(ref)
         return retired
+
+    def _reversal_close_consuming(self, from_entry: str | None) -> "_PendingReversalOpen | None":
+        """The in-flight reversal whose close takes the position of ``from_entry``.
+
+        A close refused by a closed market is not in flight, so its marker
+        does not count.
+
+        :param from_entry: The parent entry of an exit.
+        """
+        return next(
+            (marker for marker in self._pending_reversal_opens.values()
+             if not marker.market_closed and from_entry in marker.consumed_entry_ids),
+            None,
+        )
 
     def _reversal_close_fresh(self, marker: "_PendingReversalOpen") -> bool:
         """Whether ``marker``'s close leg is still inside its settle window.
@@ -26465,7 +26439,9 @@ class OrderSyncEngine:
 
         Protocol (see :class:`_PendingReversalOpen` for the rationale):
 
-        1. best-effort teardown of the old position's closing surfaces;
+        1. on spot only, cancel the old position's resting exits
+           (:meth:`_pre_clear_spot_exits_for_reversal`); every other venue
+           keeps them armed until the close fills;
         2. dispatch a full-position ``synthetic_kind='reversal_close'``
            :class:`CloseIntent` — a form that cannot open opposite
            exposure: on a netting venue by plugin contract (targeted /
@@ -26479,7 +26455,7 @@ class OrderSyncEngine:
         book non-flat — the entry is neither registered nor counted as a
         reject, and Pine's per-sync re-emission is the retry driver for
         every failure shape (close reject, connection drop, stale marker).
-        Returns normally ONLY when the book settled flat during the sweep:
+        Returns normally ONLY when the book settled flat during the pre-clear:
         the caller dispatches the entry raw in this very call.
 
         :param intent: The reversing market entry.
@@ -26574,9 +26550,9 @@ class OrderSyncEngine:
                     f"fresh reversal close {covering.close_pine_id!r} already "
                     f"covers the remaining exposure; re-evaluating next sync.",
                 )
-        retired_exits = self._retire_reversal_closing_surfaces(intent)
+        retired_exits = self._pre_clear_spot_exits_for_reversal(intent)
         if self._position.size == 0.0:
-            # Fill events routed during the sweep's broker round-trips
+            # Fill events routed during the pre-clear's broker round-trips
             # settled the book — no close leg is needed; the entry goes
             # out raw right now into the flat book.
             return
@@ -26722,8 +26698,8 @@ class OrderSyncEngine:
         (measured live: bybit-spot cycle 109 — the flat-signal bulk close
         filled and the L2 SL triggered in the same second, before the
         reactive post-fill cancels landed; the spot ledger quarantined on
-        negative inventory). Mirror of the reversal pre-clear sweep
-        (:meth:`_retire_reversal_closing_surfaces`): cancel the legs
+        negative inventory). Mirror of the reversal pre-clear
+        (:meth:`_pre_clear_spot_exits_for_reversal`): cancel the legs
         BEFORE the close dispatch so a leg that fires mid-cancel surfaces
         as a fill the engine ingests while inventory still backs it.
         Failures are logged and NEVER block the close — a stranded leg is
@@ -27102,33 +27078,32 @@ class OrderSyncEngine:
         # and suppresses the one-shot intent transforms (the reversal
         # protocol must not be entered twice for the same intent).
         if isinstance(intent, ExitIntent):
-            # Exit suppression for a pending close-then-open reversal: the
-            # pre-clear sweep removed these legs on purpose; re-arming one
-            # while the close leg settles would close exposure the parked
-            # entry is waiting to see flattened — and then fire against the
-            # NEW position once it opens. Pine keeps re-emitting these exits
-            # while the position is still open; once the book settles and
+            # Exit suppression for a pending close-then-open reversal: arming
+            # an exit while the close leg settles would close exposure the
+            # parked entry is waiting to see flattened — and then fire against
+            # the NEW position once it opens. Pine keeps re-emitting these
+            # exits while the position is still open; once the book settles and
             # the parked entry opens, the script stops emitting them. A close
-            # refused by a closed market is not settling: its exits go back,
-            # or the position stands without a stop through the whole pause
-            # and, if the bot dies in it, past the reopen (measured live:
-            # Capital.com lane, 2026-12-25, cycle 600).
-            for marker in self._pending_reversal_opens.values():
-                if (not marker.market_closed
-                        and intent.from_entry in marker.consumed_entry_ids):
-                    raise OrderSkippedByPlugin(
-                        f"Exit {format_intent_key(intent.intent_key)} "
-                        f"skipped: it closes exposure consumed by the "
-                        f"in-flight reversal close "
-                        f"{marker.close_pine_id!r}; re-evaluating next "
-                        f"sync.",
-                        intent_key=intent.intent_key,
-                        reason='reversal_close_in_flight',
-                        context={
-                            'symbol': intent.symbol,
-                            'from_entry': intent.from_entry,
-                        },
-                    )
+            # refused by a closed market is not settling: an exit the spot
+            # pre-clear took away goes back, or the position stands without a
+            # stop through the whole pause and, if the bot dies in it, past
+            # the reopen (measured live: Capital.com lane, 2026-12-25, cycle
+            # 600).
+            marker = self._reversal_close_consuming(intent.from_entry)
+            if marker is not None:
+                raise OrderSkippedByPlugin(
+                    f"Exit {format_intent_key(intent.intent_key)} "
+                    f"skipped: it closes exposure consumed by the "
+                    f"in-flight reversal close "
+                    f"{marker.close_pine_id!r}; re-evaluating next "
+                    f"sync.",
+                    intent_key=intent.intent_key,
+                    reason='reversal_close_in_flight',
+                    context={
+                        'symbol': intent.symbol,
+                        'from_entry': intent.from_entry,
+                    },
+                )
             # Same-sync guard of the spot full-close pre-clear: a swept
             # leg's re-emitted intent must not re-arm behind the close it
             # was cleared for. The marker resets on the next diff, so a
