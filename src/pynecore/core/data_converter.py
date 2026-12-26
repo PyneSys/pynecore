@@ -535,7 +535,8 @@ class DataConverter:
 
         # Crypto bases and quotes for pair detection
         crypto_bases = ['BTC', 'ETH', 'XRP', 'ADA', 'DOT', 'LINK', 'LTC', 'BCH', 'UNI', 'MATIC',
-                        'SOL', 'AVAX', 'LUNA', 'ATOM', 'FTM', 'NEAR', 'ALGO', 'VET', 'FIL', 'ICP']
+                        'SOL', 'AVAX', 'LUNA', 'ATOM', 'FTM', 'NEAR', 'ALGO', 'VET', 'FIL', 'ICP',
+                        'XNO', 'NANO']
         # Order matters! Longer suffixes first to avoid false matches (USDT before USD)
         crypto_quotes = ['USDT', 'USDC', 'BUSD', 'TUSD', 'DAI', 'USD', 'EUR', 'GBP', 'JPY', 'BTC', 'ETH']
 
@@ -799,7 +800,8 @@ class DataConverter:
             'BTC', 'ETH', 'BNB', 'ADA', 'SOL', 'DOT', 'DOGE', 'AVAX', 'LUNA', 'SHIB',
             'MATIC', 'UNI', 'LINK', 'LTC', 'ALGO', 'BCH', 'XLM', 'VET', 'ATOM', 'FIL',
             'TRX', 'ETC', 'XMR', 'MANA', 'SAND', 'HBAR', 'EGLD', 'THETA', 'FTM', 'XTZ',
-            'AAVE', 'AXS', 'CAKE', 'CRO', 'NEAR', 'KSM', 'ENJ', 'CHZ', 'SUSHI', 'SNX'
+            'AAVE', 'AXS', 'CAKE', 'CRO', 'NEAR', 'KSM', 'ENJ', 'CHZ', 'SUSHI', 'SNX',
+            'XNO'
         }
 
         # Initialize default values
@@ -896,8 +898,11 @@ class DataConverter:
                 currency = 'USD'
                 base_currency = clean_symbol.replace('USD', '')
             else:
-                # Try to find the crypto part
-                for crypto in crypto_symbols:
+                # Try to find the crypto part. Prefer the coin the symbol starts
+                # with, so a cross pair such as XNOBTC or ETHBTC gets the same
+                # base on every run (set iteration order follows PYTHONHASHSEED).
+                for crypto in sorted(crypto_symbols,
+                                     key=lambda c: (not clean_symbol.startswith(c), -len(c), c)):
                     if crypto in clean_symbol:
                         base_currency = crypto
                         currency = clean_symbol.replace(crypto, '') or 'USDT'

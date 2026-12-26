@@ -125,6 +125,15 @@ def __test_symbol_provider_detection_crypto_exchanges__():
     assert symbol == "XRP/USD"
     assert provider == "kraken"
 
+    # Nano trades as XNO on Binance and as NANO on Kraken
+    symbol, provider = dc.guess_symbol_from_filename(Path("BINANCE_XNOUSDT.csv"))
+    assert symbol == "XNO/USDT"
+    assert provider == "binance"
+
+    symbol, provider = dc.guess_symbol_from_filename(Path("KRAKEN_NANO_USD.csv"))
+    assert symbol == "NANO/USD"
+    assert provider == "kraken"
+
 
 def __test_symbol_provider_detection_generic_crypto__():
     """Test generic crypto pair detection without provider"""
