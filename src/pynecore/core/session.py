@@ -2,6 +2,7 @@ from typing import Iterable, Iterator, Mapping
 
 from datetime import date, datetime, timedelta
 
+from .resampler import crosses_midnight
 from .syminfo import SymInfoInterval
 
 __all__ = ["is_in_session", "is_point_in_session"]
@@ -20,6 +21,8 @@ def _session_windows(
     The weekly template is looked up for ``dt``'s weekday plus the previous
     weekday's overnight intervals (a session that crosses midnight is encoded
     under its start weekday, so a post-midnight instant still belongs to it).
+    An interval whose end equals its start is a full day (TradingView's
+    17:00-17:00 forex session), never an empty one.
     A date listed in ``corrections`` trades on its own hours instead of its
     weekday's: the correction of ``dt``'s date replaces today's intervals and
     the correction of the previous date replaces the overnight source. An
@@ -41,7 +44,7 @@ def _session_windows(
         prev_hours = corrections.get(today - timedelta(days=1), opening_hours)
     for day, ss, se in prev_hours:
         # Overnight interval owned by the previous weekday wraps into today.
-        if day != prev_weekday or not se < ss:
+        if day != prev_weekday or not crosses_midnight(ss, se):
             continue
         ssdt = dt.replace(hour=ss.hour, minute=ss.minute, second=ss.second,
                           microsecond=0) - timedelta(days=1)
@@ -53,7 +56,7 @@ def _session_windows(
             continue
         ssdt = dt.replace(hour=ss.hour, minute=ss.minute, second=ss.second, microsecond=0)
         sedt = dt.replace(hour=se.hour, minute=se.minute, second=se.second, microsecond=0)
-        if sedt < ssdt:  # Overnight session that started today
+        if crosses_midnight(ss, se):  # Overnight session that started today
             sedt += timedelta(days=1)
         yield ssdt, sedt
 

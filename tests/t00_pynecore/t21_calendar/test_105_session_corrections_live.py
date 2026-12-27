@@ -72,3 +72,24 @@ def __test_overnight_correction_of_previous_date_applies_after_midnight__():
     kept = {date(2026, 9, 24): (SymInfoInterval(day=3, start=time(21, 0), end=time(1, 0)),)}
     assert is_point_in_session(template, _at(25, 0, 30), kept)
     assert not is_point_in_session(template, _at(25, 1, 30), kept)
+
+
+def __test_a_session_ending_when_it_opened_lasts_a_full_day__():
+    """TradingView's forex week: 17:00-17:00 sessions, Sunday evening to Friday."""
+    week = [SymInfoInterval(day=d, start=time(17, 0), end=time(17, 0)) for d in (6, 0, 1, 2, 3)]
+    # 2026-09-20 is a Sunday
+    assert not is_point_in_session(week, _at(20, 16, 59))
+    assert is_point_in_session(week, _at(20, 17, 0))
+    assert is_point_in_session(week, _at(21, 3, 0))
+    assert is_point_in_session(week, _at(23, 17, 0))
+    assert is_in_session(week, _at(25, 16, 0), 3600)
+    assert not is_point_in_session(week, _at(25, 17, 0))
+    assert not is_in_session(week, _at(26, 12, 0), 3600)
+
+
+def __test_a_round_the_clock_interval_covers_its_own_day_only__():
+    monday = [SymInfoInterval(day=0, start=time(0, 0), end=time(0, 0))]
+    assert is_point_in_session(monday, _at(21, 0, 0))
+    assert is_point_in_session(monday, _at(21, 23, 59))
+    assert not is_point_in_session(monday, _at(22, 0, 0))
+    assert not is_point_in_session(monday, _at(20, 23, 59))
