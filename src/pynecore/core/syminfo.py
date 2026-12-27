@@ -473,6 +473,20 @@ class SymInfo:
                              for s in sched.get('session_ends', [])],
             ))
         session_schedules.sort(key=lambda v: v.effective_from)
+
+        # A table saved with its evening sessions cut at midnight would count every
+        # evening to the day before
+        from .week_sessions import join_cut_corrections, join_cut_sessions
+
+        saved_hours = session_schedules[-1].opening_hours if session_schedules else opening_hours
+        joined = join_cut_sessions(opening_hours)
+        if joined is not None:
+            opening_hours, session_starts, session_ends = joined
+        for index, variant in enumerate(session_schedules):
+            joined = join_cut_sessions(variant.opening_hours)
+            if joined is not None:
+                session_schedules[index] = SymInfoScheduleVariant(variant.effective_from, *joined)
+
         if session_schedules:
             # History is the source of truth: the flat blocks mirror the newest.
             newest = session_schedules[-1]
@@ -500,6 +514,9 @@ class SymInfo:
             return corrections
 
         session_corrections = parse_corrections('session_corrections')
+        if session_corrections and opening_hours != saved_hours:
+            session_corrections = join_cut_corrections(
+                session_corrections, saved_hours, opening_hours)
 
         extended_hours = [
             SymInfoInterval(day=parse_day(oh['day']), start=parse_time(oh['start']),
