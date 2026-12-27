@@ -5,7 +5,7 @@ title: "Extra Fields"
 description: "Access custom CSV columns alongside OHLCV bars in Pyne code. Learn how extra_fields carries per-bar values and how data loading affects their availability."
 icon: "playlist_add"
 date: "2025-03-31"
-lastmod: "2026-10-25"
+lastmod: "2026-12-27"
 draft: false
 toc: true
 categories: ["Data"]
@@ -104,7 +104,7 @@ The following column names are recognized as standard OHLCV when the source is c
 | `timestamp`, `time`, `date`, `datetime`, `ts_event`, `ts_recv` |
 | `open`, `high`, `low`, `close`, `volume`                       |
 
-Matching is case-insensitive and ignores surrounding whitespace; any other column name is treated as an extra field. Reading a CSV directly with `CSVReader` is narrower — there only `time` or `timestamp` is taken as the timestamp column, so a `date` column would show up among the extra fields on that path.
+Matching is case-insensitive and ignores surrounding whitespace. Where one of these is missing, the import looks for it under the other names data vendors use, such as `Last` or `Vol.` (see [Supported Source Files](../cli/data.md#supported-source-files)), and a column taken that way is no extra field either. Every other column is treated as an extra field. Reading a CSV directly with `CSVReader` is narrower — there only `time` or `timestamp` is taken as the timestamp column, so a `date` column would show up among the extra fields on that path.
 
 ## Sidecar File Format
 

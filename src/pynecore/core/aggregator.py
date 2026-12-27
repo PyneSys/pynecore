@@ -323,7 +323,8 @@ def aggregate_ohlcv(
 
                 if current_bar_time is not None and bar_time != current_bar_time:
                     # New bar boundary — flush the window
-                    writer.write(_merge_candles(window, current_bar_time, volume_error=volume_error))
+                    writer.write(_merge_candles(window, current_bar_time, volume_error=volume_error),
+                                 check_range=False)
                     target_count += 1
                     window = []
 
@@ -332,7 +333,8 @@ def aggregate_ohlcv(
 
             # Flush last window
             if window and current_bar_time is not None:
-                writer.write(_merge_candles(window, current_bar_time, volume_error=volume_error))
+                writer.write(_merge_candles(window, current_bar_time, volume_error=volume_error),
+                             check_range=False)
                 target_count += 1
 
     return source_count, target_count
@@ -415,7 +417,8 @@ def _aggregate_observed(
                 if group_key is not None and key != group_key:
                     # A non-None group key means at least one bar was windowed.
                     assert window_start is not None
-                    writer.write(_merge_candles(window, window_start, volume_error=volume_error))
+                    writer.write(_merge_candles(window, window_start, volume_error=volume_error),
+                                 check_range=False)
                     target_count += 1
                     window = []
                     window_start = None
@@ -426,7 +429,8 @@ def _aggregate_observed(
                 window.append(candle)
 
             if window and window_start is not None:
-                writer.write(_merge_candles(window, window_start, volume_error=volume_error))
+                writer.write(_merge_candles(window, window_start, volume_error=volume_error),
+                             check_range=False)
                 target_count += 1
 
     return source_count, target_count

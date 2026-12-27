@@ -5,7 +5,7 @@ title: "Data Management"
 description: "Download historical OHLCV data with the PyneCore CLI, convert local files between supported formats and aggregate bars into the timeframes your scripts need."
 icon: "database"
 date: "2025-04-03"
-lastmod: "2026-10-25"
+lastmod: "2026-12-27"
 draft: false
 toc: true
 categories: ["CLI"]
@@ -248,6 +248,23 @@ pyne data convert-from ./data/btcusd.csv --symbol "BTC/USD" --provider "kraken"
 pyne data convert-from ./data/eurusd.csv --timezone "Europe/London"
 ```
 
+#### Supported Source Files
+
+The first row must hold the column names. The import finds its way in the files of most exchanges, brokers and data vendors without any setting:
+
+- **Columns**: a time column and `open`, `high`, `low`, `close`, in any order and case. Common other names work too, such as `Last`, `Price` or `Close/Last` for the close, `Vol.` or `<TICKVOL>` for the volume, and separate date and time columns.
+- **Volume** is optional. Without it, every bar gets a volume of 0.
+- **One value per row**: a file with a date and a single value column, such as an index or an economic figure, gives that value as open, high, low and close.
+- **Separators**: comma, semicolon, tab or `|`.
+- **Dates**: Unix timestamps (seconds to nanoseconds), `2026-12-24`, `20261224`, `12/24/2026`, `24.12.2026`, `Dec 24, 2026` and similar, with or without a time, AM/PM and UTC offset.
+- **Numbers**: `7434.47`, `7,434.47`, `$394.40` and `1.2M`; in a file not separated by commas also `7 434,47`.
+- **Row order**: oldest or newest first.
+- Rows without any price, such as holidays or a note at the end, are skipped.
+
+Whether the month or the day comes first in a date like `03/04/2026` is decided from all rows together: the right order gives every row a valid date and keeps the rows closest to each other. If both orders fit equally, the month is taken first. In a date written with dots (`03.04.2026`) the day comes first. A short file can be ambiguous, so check the detected timeframe in the generated TOML file.
+
+Bars whose high or low is not the extreme of their prices, a common typing error in old data, are imported as they are. A warning tells how many there are and names the first row.
+
 **Generated TOML Configuration:**
 
 After conversion, a TOML configuration file is automatically generated with:
@@ -420,8 +437,8 @@ If you encounter issues when downloading data:
 
 When converting formats:
 
-1. **CSV format issues**: Ensure your CSV has the correct columns (timestamp, open, high, low, close, volume)
-2. **Timestamp format**: Make sure timestamps are in the expected format (UNIX timestamp or ISO format)
+1. **CSV format issues**: Ensure the first row names the columns and that there is a time column and open, high, low, close (see [Supported Source Files](#supported-source-files))
+2. **Timestamp format**: The error names the row and the timestamp that could not be read; all dates of a file must be written in the same order
 3. **Timezone issues**: Specify the correct timezone with `--timezone` when converting from external sources
 
 ### Missing Symbol Information

@@ -27,7 +27,7 @@ from pynecore.types.ohlcv import OHLCV, AskOHLC
 
 __all__ = ["OHLCVWriter", "OHLCVReader", "ChartBarWindow", "parse_timezone_name",
            "record_count", "copy_ohlcv_tail", "restore_f32_price", "restore_f32_volume",
-           "validate_candle"]
+           "price_range_fault", "validate_candle"]
 
 _MAGIC = b"\x89PYN\r\n\x1a\n"
 _VERSION_MAJOR = 2
@@ -596,13 +596,31 @@ def _ohlc_slack(*values: float) -> float:
     return math.ulp(scale) * _OHLC_RELATION_ULPS
 
 
-def validate_candle(candle: OHLCV, where: str) -> None:
-    """Refuse a bar no OHLCV file can hold.
+def price_range_fault(candle: OHLCV) -> str | None:
+    """Tell what is wrong with a bar whose high or low is not the extreme of its prices.
+
+    :param candle: The bar
+    :return: What is wrong, or ``None`` for a bar whose range holds its open and close
+    """
+    if not (math.isnan(candle.open) or math.isnan(candle.close) or math.isnan(candle.high)):
+        bound = max(candle.open, candle.close)
+        if candle.high < bound - _ohlc_slack(candle.high, bound):
+            return f"the high of the bar at {candle.timestamp} is below its open or close"
+    if not (math.isnan(candle.open) or math.isnan(candle.close) or math.isnan(candle.low)):
+        bound = min(candle.open, candle.close)
+        if candle.low > bound + _ohlc_slack(candle.low, bound):
+            return f"the low of the bar at {candle.timestamp} is above its open or close"
+    return None
+
+
+def validate_candle(candle: OHLCV, where: str, *, check_range: bool = True) -> None:
+    """Refuse a bar no OHLCV file should hold.
 
     :param candle: The bar
     :param where: Where the bar goes, named in the error
+    :param check_range: Whether to refuse a high or low that is not the extreme
     :raises InvalidDataError: If the timestamp is outside the signed 64-bit range, a value
-        is infinite or the high/low is not the extreme
+        is infinite or, with ``check_range``, the high/low is not the extreme
     """
     if not -(1 << 63) <= candle.timestamp < (1 << 63):
         raise InvalidDataError(where=where, why=f"the timestamp {candle.timestamp} is "
@@ -615,16 +633,9 @@ def validate_candle(candle: OHLCV, where: str) -> None:
         raise InvalidDataError(where=where, why=f"the bar at {candle.timestamp} has an "
                                                 f"infinite ask value")
 
-    if not (math.isnan(candle.open) or math.isnan(candle.close) or math.isnan(candle.high)):
-        bound = max(candle.open, candle.close)
-        if candle.high < bound - _ohlc_slack(candle.high, bound):
-            raise InvalidDataError(where=where, why=f"the high of the bar at {candle.timestamp} "
-                                                    f"is below its open or close")
-    if not (math.isnan(candle.open) or math.isnan(candle.close) or math.isnan(candle.low)):
-        bound = min(candle.open, candle.close)
-        if candle.low > bound + _ohlc_slack(candle.low, bound):
-            raise InvalidDataError(where=where, why=f"the low of the bar at {candle.timestamp} "
-                                                    f"is above its open or close")
+    fault = price_range_fault(candle) if check_range else None
+    if fault is not None:
+        raise InvalidDataError(where=where, why=fault)
 
 
 def _f32_resolution(value: float) -> float | None:
@@ -1504,7 +1515,7 @@ class OHLCVWriter:
         self._file.close()
         self._file = None
 
-    def write(self, candle: OHLCV) -> None:
+    def write(self, candle: OHLCV, *, check_range: bool = True) -> None:
         """Validate and append one real OHLCV record.
 
         The supplied ``OHLCV.timestamp`` is a signed i64 Unix millisecond value. No gap
@@ -1516,6 +1527,8 @@ class OHLCVWriter:
         describes committed record ``N`` and a failed write commits nothing.
 
         :param candle: Logical OHLCV bar with a millisecond timestamp.
+        :param check_range: Refuse a bar whose high or low is not the extreme of its prices.
+            Turned off for the bars of a file, which are stored as the file states them.
         :raises RuntimeError: If the writer is closed, or a failed publication left a header
             that could not be restored.
         :raises InvalidDataError: If the bar is malformed or its timestamp is not strictly increasing.
@@ -1526,7 +1539,7 @@ class OHLCVWriter:
             raise RuntimeError(
                 "OHLCV writer cannot publish: the previous header could not be restored"
             )
-        validate_candle(candle, self.path)
+        validate_candle(candle, self.path, check_range=check_range)
         if self._last_timestamp is not None and candle.timestamp <= self._last_timestamp:
             if candle.timestamp == self._last_timestamp:
                 raise InvalidDataError(where=self.path, why=f"the timestamp {candle.timestamp} "

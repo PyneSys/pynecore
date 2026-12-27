@@ -18,6 +18,7 @@ from pynecore.core.data_path import with_data_extension
 from pynecore.core.ohlcv import OHLCVReader, OHLCVWriter
 from pynecore.lib.timeframe import _in_seconds
 from pynecore.core.ohlcv_importers import (
+    delimited_utc_offsets,
     infer_csv_period,
     infer_json_period,
     infer_txt_period,
@@ -252,8 +253,8 @@ class DataConverter:
             writer_minmove = existing_syminfo.minmove
             writer_pricescale = existing_syminfo.pricescale
             skip_toml_generation = True
-        elif timezone == "UTC" and detected_format == 'csv':
-            detected_tz = self._detect_timezone_from_csv(file_path)
+        elif timezone == "UTC" and detected_format in ('csv', 'txt'):
+            detected_tz = self._detect_timezone(file_path, txt=detected_format == 'txt')
             if detected_tz:
                 timezone = detected_tz
 
@@ -937,20 +938,18 @@ class DataConverter:
         return symbol_type, currency, base_currency
 
     @staticmethod
-    def _detect_timezone_from_csv(file_path: Path) -> str | None:
+    def _detect_timezone(file_path: Path, *, txt: bool = False) -> str | None:
         """
-        Detect timezone from CSV timestamps by analyzing all timezone offsets.
+        Detect the timezone from the UTC offsets of a CSV or TXT file's timestamps.
 
-        Examines ALL timestamps in the CSV to find timezone patterns.
+        Examines ALL timestamps in the file to find timezone patterns.
         If timestamps contain timezone info (e.g., +0000, -0500), attempts to map
         to a canonical timezone name based on offset patterns.
 
-        :param file_path: Path to CSV file
+        :param file_path: Path to the CSV or TXT file
+        :param txt: Whether the file is read as TXT
         :return: Detected timezone string or None if cannot detect
         """
-        import csv
-        import re
-
         # Mapping of DST patterns to timezone names
         # Format: (offset1, offset2) -> timezone (alphabetically sorted as strings)
         # Note: String sort differs from numeric! '-0400' < '-0500' (string sort)
@@ -963,88 +962,58 @@ class DataConverter:
             ('+0100', '+0200'): 'Europe/Paris',  # CET/CEST (also Berlin, Rome, etc.)
         }
 
-        # noinspection PyBroadException
         try:
-            with open(file_path, 'r') as f:
-                reader = csv.reader(f)
-                headers = [h.lower() for h in next(reader)]
-
-                # Find timestamp column
-                timestamp_idx = None
-                for idx, header in enumerate(headers):
-                    if header in ['time', 'timestamp', 'date', 'datetime']:
-                        timestamp_idx = idx
-                        break
-
-                if timestamp_idx is None:
-                    return None
-
-                # Collect ALL unique offsets
-                unique_offsets = set()
-                offset_pattern = re.compile(r'([+-]\d{2}):?(\d{2})$')
-
-                for row in reader:
-                    if timestamp_idx >= len(row):
-                        continue
-
-                    timestamp_str = row[timestamp_idx]
-                    match = offset_pattern.search(timestamp_str)
-                    if match:
-                        # Normalize offset format to +0000 or -0500
-                        offset = f"{match.group(1)}{match.group(2)}"
-                        unique_offsets.add(offset)
-
-                if not unique_offsets:
-                    # No timezone info found in timestamps
-                    return None
-
-                # Convert to sorted list for deterministic behavior
-                unique_offsets_list = sorted(unique_offsets)
-
-                if len(unique_offsets_list) == 1:
-                    # Single offset throughout - either fixed timezone or data from one season
-                    offset = unique_offsets_list[0]
-
-                    # Map to common fixed or single-season timezones
-                    # Note: For single offset, we return the timezone that uses this offset
-                    # (could be winter-only or summer-only data)
-                    if offset == '+0000':
-                        return 'UTC'
-                    elif offset == '-0500':
-                        return 'US/Eastern'  # EST (winter) - could also be year-round EST
-                    elif offset == '-0400':
-                        return 'US/Eastern'  # EDT (summer) - could also be year-round Atlantic
-                    elif offset == '-0600':
-                        return 'US/Central'
-                    elif offset == '-0700':
-                        return 'US/Mountain'
-                    elif offset == '-0800':
-                        return 'US/Pacific'
-                    elif offset == '+0100':
-                        return 'Europe/Paris'  # CET (winter)
-                    elif offset == '+0200':
-                        return 'Europe/Paris'  # CEST (summer)
-                    else:
-                        # Unknown offset - return as-is (e.g., "+0530" for IST)
-                        return offset
-
-                elif len(unique_offsets_list) == 2:
-                    # Two offsets - DST transition detected
-                    sorted_offsets: tuple[str, str] = (unique_offsets_list[0], unique_offsets_list[1])
-
-                    # Try to match known DST pattern
-                    if sorted_offsets in dst_patterns:
-                        return dst_patterns[sorted_offsets]
-
-                    # Unknown DST pattern - return the first (smaller) offset
-                    # This gives consistent behavior: winter offset for northern hemisphere
-                    return sorted_offsets[0]
-
-                else:
-                    # More than 2 offsets - unusual (corrupted data or multi-timezone data)
-                    # Return the most negative offset (likely to be standard time)
-                    return unique_offsets_list[0]
-
-        except Exception:
-            # If detection fails, return None (will use default UTC)
+            unique_offsets = delimited_utc_offsets(file_path, txt=txt)
+        except (ValueError, OSError, csv.Error):
+            # The import reports what is wrong with the file
             return None
+        if not unique_offsets:
+            # No timezone info found in timestamps
+            return None
+
+        # Convert to sorted list for deterministic behavior
+        unique_offsets_list = sorted(unique_offsets)
+
+        if len(unique_offsets_list) == 1:
+            # Single offset throughout - either fixed timezone or data from one season
+            offset = unique_offsets_list[0]
+
+            # Map to common fixed or single-season timezones
+            # Note: For single offset, we return the timezone that uses this offset
+            # (could be winter-only or summer-only data)
+            if offset == '+0000':
+                return 'UTC'
+            elif offset == '-0500':
+                return 'US/Eastern'  # EST (winter) - could also be year-round EST
+            elif offset == '-0400':
+                return 'US/Eastern'  # EDT (summer) - could also be year-round Atlantic
+            elif offset == '-0600':
+                return 'US/Central'
+            elif offset == '-0700':
+                return 'US/Mountain'
+            elif offset == '-0800':
+                return 'US/Pacific'
+            elif offset == '+0100':
+                return 'Europe/Paris'  # CET (winter)
+            elif offset == '+0200':
+                return 'Europe/Paris'  # CEST (summer)
+            else:
+                # Unknown offset - return as-is (e.g., "+0530" for IST)
+                return offset
+
+        elif len(unique_offsets_list) == 2:
+            # Two offsets - DST transition detected
+            sorted_offsets: tuple[str, str] = (unique_offsets_list[0], unique_offsets_list[1])
+
+            # Try to match known DST pattern
+            if sorted_offsets in dst_patterns:
+                return dst_patterns[sorted_offsets]
+
+            # Unknown DST pattern - return the first (smaller) offset
+            # This gives consistent behavior: winter offset for northern hemisphere
+            return sorted_offsets[0]
+
+        else:
+            # More than 2 offsets - unusual (corrupted data or multi-timezone data)
+            # Return the most negative offset (likely to be standard time)
+            return unique_offsets_list[0]

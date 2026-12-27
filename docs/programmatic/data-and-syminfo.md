@@ -5,7 +5,7 @@ title: "Data & SymInfo"
 description: "Supply OHLCV candles and SymInfo metadata when running PyneCore from Python. Learn data conversion options and the timestamp units expected by the runtime."
 icon: "database"
 date: "2025-03-31"
-lastmod: "2026-10-03"
+lastmod: "2026-12-27"
 draft: false
 toc: true
 categories: ["Data"]
@@ -63,7 +63,9 @@ with OHLCVReader(ohlcv_path) as reader:
 ```
 
 The converter automatically detects:
-- Column mapping (timestamp, open, high, low, close, volume)
+- Column mapping (timestamp, open, high, low, close, volume), also under the names
+  [other vendors use](../cli/data.md#supported-source-files)
+- Date and number format
 - Timezone from timestamps (DST-aware)
 - Tick size, trading hours, symbol type
 

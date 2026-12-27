@@ -197,16 +197,16 @@ def __test_format_detection_does_not_treat_csv_as_legacy_binary__(tmp_path):
     assert DataConverter.detect_format(source_path) == "csv"
 
 
-def __test_data_converter_removes_output_after_invalid_ohlc_row__(tmp_path):
-    """An invalid OHLC row fails the conversion and leaves no output files behind."""
+def __test_data_converter_removes_output_after_unreadable_row__(tmp_path):
+    """An unreadable price fails the conversion and leaves no output files behind."""
     source_path = tmp_path / "invalid.csv"
     source_path.write_text(
         "timestamp,open,high,low,close,volume\n"
         "1704067200,100,102,99,101,10\n"
-        "1704067260,101,100,99,102,11\n"
+        "1704067260,101,inf,99,102,11\n"
     )
 
-    with pytest.raises(InvalidDataError, match=r"row 3`: the data is invalid: the high of the bar"):
+    with pytest.raises(InvalidDataError, match=r"row 3`: the data is invalid: the bar at \d+ has an infinite value"):
         DataConverter().convert_to_ohlcv(
             source_path,
             force=True,

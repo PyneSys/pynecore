@@ -5,7 +5,7 @@ title: "OHLCV Reader/Writer"
 description: "Use PyneCore's OHLCV v2 binary format to store market data with timeframe metadata. Read about file headers, delta-encoded records and memory-mapped access."
 icon: "data_object"
 date: "2025-03-31"
-lastmod: "2026-07-28"
+lastmod: "2026-12-27"
 draft: false
 toc: true
 categories: ["Data"]
@@ -300,6 +300,8 @@ with OHLCVReader(Path("from_csv.ohlcv")) as reader:
 ```
 
 `infer_csv_period` inspects the source's timestamps and returns a canonical period string for the header; equivalents exist for TXT and JSON (`infer_txt_period`, `load_from_txt`, `infer_json_period`, `load_from_json`). Inference happens once, on import, from the source's own timestamps, and the result is then declared in the header — it is not v1's read-time guess from the first two records.
+
+The importers recognize the column names, date forms and number forms of many vendors, and take a file with its newest row first; [Supported Source Files](../cli/data.md#supported-source-files) lists them.
 
 For everyday use, the `pyne data convert-from` CLI command wraps exactly this flow and writes the matching symbol-info TOML as well.
 
