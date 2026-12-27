@@ -17,7 +17,10 @@ from types import SimpleNamespace
 import pytest
 
 from pynecore import lib
-from pynecore.core.broker.exceptions import ExchangeOrderRejectedError
+from pynecore.core.broker.exceptions import (
+    ClientOrderIdSpentError,
+    ExchangeOrderRejectedError,
+)
 from pynecore.core.broker.idempotency import (
     KIND_CLOSE,
     KIND_EXIT_SL,
@@ -1026,6 +1029,83 @@ def __test_an_exit_declared_afresh_after_its_journaled_dispatch_was_spent_mints_
             assert fresh.client_order_id(kind) != journaled.client_order_id(kind)
         assert isinstance(fresh.intent, ExitIntent)
         assert (fresh.intent.tp_price, fresh.intent.sl_price) == (1.1300, 1.0950)
+        ctx.close()
+
+
+@pytest.mark.parametrize("cancelled", [KIND_EXIT_TP, KIND_EXIT_SL],
+                         ids=["take-profit-removed", "stop-removed"])
+@pytest.mark.parametrize("settles", [True, False], ids=["cancel-settles", "cancel-pending"])
+def __test_a_leg_id_spent_by_the_operator_never_doubles_the_leg_still_resting__(
+        tmp_path: Path, settles: bool, cancelled: str) -> None:
+    """The venue refuses the removed leg's id: the other leg goes before the fresh pair.
+
+    Measured live: bybit-inverse cycle 557 -- the operator removed the
+    take-profit of a position resumed over a restart, the re-asserted exit went
+    out under its journaled ids, the venue refused the take-profit's id as
+    spent before the stop was sent, and the fresh pair put a second stop beside
+    the one the previous process had left resting.
+    """
+    with BrokerStore(tmp_path / "broker.sqlite", plugin_name=PLUGIN) as store:
+        ctx, engine, broker, journaled = _restart_with_a_journaled_exit(
+            store, refs=("xchg-tp", "xchg-sl"), resumed=True, declared=False,
+            cancelled=cancelled)
+        live, kind = (("sl", KIND_EXIT_SL) if cancelled == KIND_EXIT_TP
+                      else ("tp", KIND_EXIT_TP))
+        ctx.upsert_order(journaled.client_order_id(kind), exchange_order_id=f"xchg-{live}")
+        _rest_journaled_legs(broker, journaled)
+        broker.open_orders = [o for o in broker.open_orders if o.id == f"xchg-{live}"]
+        broker.exit_errors = [ClientOrderIdSpentError("orderLinkId is spent")]
+        broker.refs = ("xchg-tp-2", "xchg-sl-2")
+        broker.cancel_settles = settles
+
+        engine.sync(BAR_TS + 60_000, last_price=1.1000)
+
+        assert (broker.exit_calls[0].client_order_id(cancelled)
+                == journaled.client_order_id(cancelled))
+        if not settles:
+            assert broker.calls == ["exit", "cancel"], "no fresh bracket beside the live leg"
+            assert not engine.quarantined
+            broker.cancel_settles = True
+            engine.sync(BAR_TS + 120_000, last_price=1.1000)
+        assert broker.calls == ["exit", *["cancel"] * (1 if settles else 2), "exit"]
+        fresh = broker.exit_calls[-1]
+        for kind in (KIND_EXIT_TP, KIND_EXIT_SL):
+            assert fresh.client_order_id(kind) != journaled.client_order_id(kind)
+        assert isinstance(fresh.intent, ExitIntent)
+        assert (fresh.intent.tp_price, fresh.intent.sl_price) == (1.1200, 1.0900)
+
+        engine._route_event(_leg_cancelled(live, journaled))  # noqa: SLF001
+        assert not engine.quarantined
+        assert _intervention_quarantines(store) == []
+        ctx.close()
+
+
+def __test_a_leg_the_plugin_rolled_back_after_a_spent_id_is_no_intervention__(
+        tmp_path: Path) -> None:
+    """The plugin cancelled the resting sibling itself: its push is the bot's own cancel."""
+    with BrokerStore(tmp_path / "broker.sqlite", plugin_name=PLUGIN) as store:
+        ctx, engine, broker, journaled = _restart_with_a_journaled_exit(
+            store, refs=("xchg-tp", "xchg-sl"), resumed=True, declared=False,
+            cancelled=KIND_EXIT_SL)
+        _rest_journaled_legs(broker, journaled)
+        broker.open_orders = [o for o in broker.open_orders if o.id == "xchg-tp"]
+        broker.exit_errors = [ClientOrderIdSpentError("orderLinkId is spent")]
+        broker.refs = ("xchg-tp-2", "xchg-sl-2")
+        rolled_back = journaled.client_order_id(KIND_EXIT_TP)
+        place = broker.execute_exit
+
+        async def roll_back_and_refuse(envelope):
+            if envelope.client_order_id(KIND_EXIT_TP) == rolled_back:
+                ctx.close_order(rolled_back)
+            return await place(envelope)
+
+        broker.execute_exit = roll_back_and_refuse  # type: ignore[method-assign]
+        engine.sync(BAR_TS + 60_000, last_price=1.1000)
+        assert broker.calls == ["exit", "exit"]
+
+        engine._route_event(_leg_cancelled("tp", journaled))  # noqa: SLF001
+        assert not engine.quarantined
+        assert _intervention_quarantines(store) == []
         ctx.close()
 
 

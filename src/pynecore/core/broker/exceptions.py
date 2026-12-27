@@ -177,7 +177,8 @@ class ClientOrderIdSpentError(ExchangeOrderRejectedError):
     under the id (the duplicate lookup returned a terminal, dead order —
     not a fill) and after cleaning up any sibling orders the same dispatch
     attempt already placed. The engine responds by re-anchoring the
-    intent's envelope on a bumped ``retry_seq`` and re-dispatching
+    intent's envelope on a bumped ``retry_seq``, cancelling the exit legs an
+    earlier process left resting under the same dispatch, and re-dispatching
     immediately, so the replacement lands under a fresh id instead of the
     dead order being silently adopted as live.
     """

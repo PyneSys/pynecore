@@ -22571,6 +22571,42 @@ class OrderSyncEngine:
             return False
         return settled
 
+    def _release_spent_exit_legs(self, intent: ExitIntent) -> None:
+        """Take the legs of a spent exit dispatch off the venue before it is re-sent.
+
+        A restarted process sends a journaled exit again under its journaled
+        client order ids, because the venue answers a leg still resting with
+        that very leg. When one leg of the pair is dead, the venue refuses its
+        id as spent, and the whole bracket goes out under fresh ids. The plugin
+        rolls back only what this attempt placed, so a leg the previous process
+        left resting would stay beside the fresh pair: two stops over one
+        position (measured live: bybit-inverse cycle 557, the operator removed
+        the take-profit of a resumed position and its stop still rested). It is
+        cancelled here as an untracked leg of an earlier dispatch
+        (:meth:`~OrderSyncEngine._cancel_untracked_journal_legs`).
+
+        The venue's ``cancelled`` pushes for the bound legs of the exit then
+        echo the engine's own cancel or the plugin's rollback, not an external
+        one.
+
+        :param intent: The exit whose client order id the venue refused, its
+            envelope re-anchored already.
+        :raises OrderSkippedByPlugin: The cancel has not settled: the fresh
+            bracket must not rest beside the old leg, so it waits for a later
+            sync.
+        """
+        key = intent.intent_key
+        settled = self._cancel_untracked_journal_legs(key, intent)
+        self._expect_journal_exit_leg_cancels(key)
+        if not settled:
+            raise OrderSkippedByPlugin(
+                f"Exit {format_intent_key(key)} waits: the cancel of its earlier "
+                f"legs has not settled; re-evaluating next sync.",
+                intent_key=key,
+                reason="earlier_exit_legs_live",
+                context={'symbol': intent.symbol, 'pine_id': intent.pine_id},
+            )
+
     @staticmethod
     def _journal_exit_leg(row: OrderRow) -> tuple[str, tuple[str, int]] | None:
         """The exit id and the dispatch ``(run_tag, bar_ts_ms)`` of a whole-row TP / SL leg row.
@@ -27787,6 +27823,8 @@ class OrderSyncEngine:
                 "re-dispatching under a fresh id", intent, e,
             )
             self._reanchor_envelope_after_reject(intent.intent_key)
+            if isinstance(intent, ExitIntent):
+                self._release_spent_exit_legs(intent)
             self._dispatch_new(
                 intent, _coid_spent_retry=_coid_spent_retry + 1,
                 _reject_retry=_reject_retry,
