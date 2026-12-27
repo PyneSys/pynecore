@@ -4,6 +4,7 @@ from typing import Iterator
 from ..types.session import Session
 
 from ..core.module_property import module_property
+from ..core.resampler import crosses_midnight
 from ..core.syminfo import SymInfoInterval
 
 from . import syminfo
@@ -98,6 +99,12 @@ def _bar_span() -> timedelta:
     return timedelta(seconds=timeframe.in_seconds(syminfo.period))
 
 
+def _closes_next_date(interval: SymInfoInterval) -> bool:
+    """Whether a session closes on the date after its open (a 00:00 close is 24:00)"""
+    return (crosses_midnight(interval.start, interval.end)
+            and (interval.end.hour, interval.end.minute, interval.end.second) != (0, 0, 0))
+
+
 def _own_marks(starts: bool) -> Iterator[datetime]:
     """
     The session opens (or closes) of the hours the bars follow on the bar's day.
@@ -105,7 +112,8 @@ def _own_marks(starts: bool) -> Iterator[datetime]:
     The template's ``session_starts`` / ``session_ends`` name the real boundaries: a
     provider that splits a run at midnight marks neither side of the split. A date
     with a single-day exception takes the exception's own bounds instead, a closed
-    day having none.
+    day having none of its own: what still closes on it is the session that opened the
+    evening before.
 
     :param starts: The opens, otherwise the closes
     :return: Iterator of the marks in the bar's timezone
@@ -113,8 +121,14 @@ def _own_marks(starts: bool) -> Iterator[datetime]:
     now = lib._datetime
     corrections = getattr(syminfo, 'session_corrections', None)
     correction = corrections.get(now.date()) if corrections else None
-    if correction is not None:
-        marks = [iv.start if starts else iv.end for iv in correction]
+    if corrections and correction is not None:
+        marks = [iv.start if starts else iv.end for iv in correction
+                 if starts or not _closes_next_date(iv)]
+        if not starts:
+            # The evening session the day before closes on this date, by its own date's hours
+            prev_day = now.date() - timedelta(days=1)
+            marks += [iv.end for iv in corrections.get(prev_day, syminfo._opening_hours)
+                      if iv.day == prev_day.weekday() and _closes_next_date(iv)]
     else:
         weekday = now.weekday()
         marks = [m.time for m in (syminfo._session_starts if starts else syminfo._session_ends)

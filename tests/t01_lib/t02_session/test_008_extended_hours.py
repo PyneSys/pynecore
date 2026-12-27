@@ -103,6 +103,32 @@ def __test_regular_chart_flags__(monkeypatch):
     assert __test_helper_flags() == (False, False, True, True, True, False, False)
 
 
+def __test_corrected_date_keeps_the_evening_sessions_close__(monkeypatch):
+    """A date with its own hours still ends the session that opened the evening before.
+
+    A 17:00-17:00 week whose Thursday evening session is cut at 19:00: Thursday closes the
+    Wednesday evening's session at 17:00 and its own at 19:00, and the closed Friday holds
+    no close, the evening before having ended on Thursday already """
+    week = [SymInfoInterval(day=d, start=dt_time(17), end=dt_time(17)) for d in (6, 0, 1, 2, 3)]
+    corrections = {date(2024, 11, 28): (SymInfoInterval(day=3, start=dt_time(17), end=dt_time(19)),),
+                   date(2024, 11, 29): ()}
+    # (day, hour) -> (isfirstbar, islastbar)
+    expected = {
+        (27, 16): (False, True), (27, 17): (True, False),
+        (28, 16): (False, True), (28, 17): (True, False), (28, 18): (False, True),
+        (29, 16): (False, False),
+    }
+    for (day, hour), flags in expected.items():
+        __test_helper_bar(monkeypatch, datetime(2024, 11, day, hour, tzinfo=NY), extended=False)
+        monkeypatch.setattr(syminfo, "_opening_hours", week)
+        monkeypatch.setattr(syminfo, "_session_starts",
+                            [SymInfoSession(day=oh.day, time=oh.start) for oh in week])
+        monkeypatch.setattr(syminfo, "_session_ends",
+                            [SymInfoSession(day=(oh.day + 1) % 7, time=oh.end) for oh in week])
+        monkeypatch.setattr(syminfo, "session_corrections", corrections, raising=False)
+        assert (session.isfirstbar(), session.islastbar()) == flags, (day, hour)
+
+
 def __test_session_names_pick_the_template__(monkeypatch):
     """The "regular" and "extended" session names pick their hours on both charts.
 
