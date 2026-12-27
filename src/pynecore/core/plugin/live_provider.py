@@ -260,6 +260,24 @@ class LiveProviderPlugin(ProviderPlugin[LiveProviderConfigT], metaclass=ABCMeta)
         :return: An :class:`OHLCV` with ``is_closed=True`` for a final bar, ``False`` for intra-bar updates.
         """
 
+    # --- Bar timing ---
+
+    def bar_close_ms(self, open_ms: int, timeframe: str) -> int:
+        """Return the scheduled close of a bar, which is the open of the bar after it.
+
+        Override when the provider's bars do not all have the timeframe's length: a daily
+        bar that opens at a wall-clock time lasts 23 or 25 hours when the clocks change.
+        The default is :func:`~pynecore.core.live_timing.scheduled_close_ms`.
+
+        :param open_ms: The bar's open, Unix milliseconds.
+        :param timeframe: Timeframe in TradingView format.
+        :return: The close, Unix milliseconds (exclusive). A session's last bar closes as
+            if the market went on.
+        """
+        from ..live_timing import scheduled_close_ms
+
+        return scheduled_close_ms(open_ms, timeframe)
+
     # --- Closed-bar gap recovery ---
 
     async def backfill_closed_bars(

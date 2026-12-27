@@ -1167,6 +1167,8 @@ def live_ohlcv_generator(
         :param slot: Open of the slot, Unix milliseconds.
         :return: Its close, Unix milliseconds.
         """
+        if isinstance(provider, LiveProviderPlugin):
+            return provider.bar_close_ms(slot, timeframe)
         return scheduled_close_ms(slot, timeframe)
 
     # The warmup history's last bar was still forming when it was downloaded: its

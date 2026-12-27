@@ -247,6 +247,9 @@ def download_to_file(
             with ohlcv_writer.batched():
                 provider.download_ohlcv(resolved_from, resolved_to, on_progress=cb,
                                         limit=chunk_size, with_extra=with_extra)
+            if provider.resume_timestamp is None:
+                # The provider replaced the stored bars instead of continuing them
+                size_before = 0
         finally:
             provider.resume_timestamp = None
         bars_written = ohlcv_writer.size - size_before
