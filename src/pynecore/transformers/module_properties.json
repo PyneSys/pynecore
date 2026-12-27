@@ -2155,6 +2155,9 @@
     "SymInfoInterval": {
       "type": "variable"
     },
+    "crosses_midnight": {
+      "type": "variable"
+    },
     "datetime": {
       "type": "variable"
     },

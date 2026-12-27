@@ -88,6 +88,7 @@ def __test_a_session_ending_when_it_opened_lasts_a_full_day__():
 
 
 def __test_a_round_the_clock_interval_covers_its_own_day_only__():
+    """A 00:00-00:00 interval covers its own day and neither neighbour."""
     monday = [SymInfoInterval(day=0, start=time(0, 0), end=time(0, 0))]
     assert is_point_in_session(monday, _at(21, 0, 0))
     assert is_point_in_session(monday, _at(21, 23, 59))
