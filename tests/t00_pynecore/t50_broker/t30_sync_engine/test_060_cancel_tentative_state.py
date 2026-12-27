@@ -13,6 +13,7 @@ engine or broker. Sync-engine integration tests wire a minimal
 :class:`_MockBroker` that controls the cancel-pathway return values
 deterministically.
 """
+import logging
 import sqlite3
 import time
 
@@ -303,6 +304,79 @@ def __test_reconcile_cancel_confirmed_resolves_and_clears__():
     assert len(resolved) == 1
     assert resolved[0].outcome is CancelDispositionOutcome.CANCEL_CONFIRMED
     assert resolved[0].via == 'reconcile_retry'
+
+
+@pytest.mark.parametrize('outcome', [
+    CancelDispositionOutcome.CANCEL_CONFIRMED,
+    CancelDispositionOutcome.TOO_LATE_TO_CANCEL,
+    CancelDispositionOutcome.STILL_OPEN,
+])
+def __test_the_venue_echo_after_a_retry_confirmed_cancel_is_the_bots_own__(caplog, outcome):
+    """A ``cancelled`` push arriving after the retry confirmed the cancel is not external.
+
+    The retry's answer can beat the venue's push: its teardown drops the
+    order's mapping, so the late push matches no intent any more.
+    """
+    engine = _mk_engine(_MockBroker(cancel_outcomes=[outcome]))
+    intent = _seed_parent_intent_and_leg(engine)
+    engine._cancel_disposition_pending[intent.intent_key] = _CancelTentativeMeta(
+        since_ts_ms=BAR_TS, reason='broker_timeout',
+    )
+    engine._drive_cancel_tentative(now_ms=BAR_TS + 1_000)
+    assert intent.intent_key not in engine._order_mapping
+
+    with caplog.at_level(logging.INFO, logger="pyne_core_logger"):
+        engine._route_event(_ct_order_event('cancelled', filled_qty=0.0, fill_qty=None))
+
+    messages = " ".join(rec.getMessage() for rec in caplog.records)
+    assert "strategy cancel confirmed" in messages
+    assert "external cancel observed" not in messages
+    assert 'xchg-parent' not in engine._strategy_cancel_expected_ids
+    assert engine.quarantined is False
+
+
+def __test_a_cancelled_event_resolving_the_tentative_leaves_no_expected_id__():
+    """The push that resolves the cancel is consumed: no id stays marked as expected."""
+    engine = _mk_engine(_MockBroker())
+    intent = _seed_parent_intent_and_leg(engine)
+    engine._cancel_disposition_pending[intent.intent_key] = _CancelTentativeMeta(
+        since_ts_ms=BAR_TS, reason='broker_timeout',
+    )
+    engine._route_event(_ct_order_event('cancelled', filled_qty=0.0, fill_qty=None))
+    assert engine._cancel_disposition_pending == {}
+    assert 'xchg-parent' not in engine._strategy_cancel_expected_ids
+
+
+@pytest.mark.parametrize('open_qty', [0.0, 1.0], ids=['flat', 'position-open'])
+def __test_a_retry_confirmed_cancel_ends_the_failsafe_of_a_flat_parent_only__(open_qty):
+    """The retry's teardown retires the parent's fail-safe unless a position is open under it.
+
+    A state a restart restored as ``DEGRADING`` would otherwise outlive the
+    cancelled entry and block every new entry of a flat symbol. A position
+    held under the same entry id keeps its fail-safe.
+    """
+    engine = _mk_engine(_MockBroker(
+        cancel_outcomes=[CancelDispositionOutcome.CANCEL_CONFIRMED]))
+    intent = _seed_parent_intent_and_leg(engine)
+    (leg,) = list(engine._partial_bracket_engine.iter_legs())
+    ref = leg.parent_entry_dispatch_ref
+    assert ref is not None
+    manager = engine._native_failsafe_manager
+    manager.register_parent(
+        parent_entry_dispatch_ref=ref, symbol=SYMBOL, parent_side='long',
+        mintick=engine._mintick, minmove=engine._minmove, pricescale=engine._pricescale,
+        pending_confirmation=True, now_ms=float(BAR_TS),
+    )
+    assert manager.entry_block_cause(SYMBOL) == 'degrading'
+    engine._parent_open_exposure = (  # type: ignore[method-assign]
+        lambda _from_entry: (open_qty, 1.0 if open_qty else 0.0))
+    engine._cancel_disposition_pending[intent.intent_key] = _CancelTentativeMeta(
+        since_ts_ms=BAR_TS, reason='broker_timeout',
+    )
+    engine._drive_cancel_tentative(now_ms=BAR_TS + 1_000)
+
+    assert engine._cancel_disposition_pending == {}
+    assert manager.entry_block_cause(SYMBOL) == ('degrading' if open_qty else None)
 
 
 def _degraded(engine: OrderSyncEngine, key: str) -> bool:
@@ -1026,6 +1100,8 @@ def __test_filled_and_closed_resolves_without_restore_booking_or_halt__():
     assert engine._position.open_trades == []
     assert len(engine._position.closed_trades) == closed_before
     assert cascades == []
+    # A filled order gets no cancelled push to expect.
+    assert 'xchg-parent' not in engine._strategy_cancel_expected_ids
     resolved = [e for e in events
                 if isinstance(e, PartialBracketCancelTentativeResolvedEvent)]
     assert [(e.outcome, e.via) for e in resolved] == [

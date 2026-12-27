@@ -2795,7 +2795,8 @@ class OrderSyncEngine:
         # returns ``None`` — and the ``cancelled`` branch of
         # :meth:`_route_event` would otherwise log it as an EXTERNAL cancel,
         # even though it confirms the engine's OWN strategy-driven cancel.
-        # Seeded on the MAIN thread by :meth:`_dispatch_cancel` before the
+        # Seeded on the MAIN thread by :meth:`_dispatch_cancel` (and by a
+        # cancel-tentative retry that confirms the cancel) before the
         # mapping is popped, consumed one-shot by the ``cancelled`` branch of
         # :meth:`_route_event`. Bounded FIFO
         # (:data:`_MODIFY_PARKED_CANCEL_IDS_CAP`); in-memory only.
@@ -18980,6 +18981,20 @@ class OrderSyncEngine:
             if remainder_dead:
                 self._order_mapping.pop(intent_key, None)
         else:
+            if via != 'order_event':
+                # The retry's answer came before the venue's ``CANCELLED``
+                # push. The mapping goes below, so the late push will match no
+                # intent and end nothing: mark its order as the engine's own
+                # cancel, and retire the parent's native fail-safe here, while
+                # the legs and the envelope still resolve its ref. An order
+                # that filled gets no such push, and a position still open
+                # under the entry id keeps its fail-safe.
+                if outcome is not CancelDispositionOutcome.FILLED_AND_CLOSED:
+                    for order_id in self._order_mapping.get(intent_key, ()):
+                        if order_id:
+                            self._strategy_cancel_expected_ids.add(order_id)
+                if self._parent_open_exposure(intent_key)[0] <= 0.0:
+                    self._retire_native_failsafe_for_entry(intent_key)
             self._partial_bracket_engine.confirm_cancel_tentative(
                 intent_key,
                 reason=f'cancel_tentative_resolved_{outcome.value}',
