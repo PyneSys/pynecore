@@ -5,7 +5,7 @@ title: "FAQ"
 description: "Find answers to common PyneCore questions about the runtime, Pine Script compatibility and development workflow, with links to detailed guides and examples."
 icon: "psychology"
 date: "2025-03-31"
-lastmod: "2026-10-18"
+lastmod: "2026-12-28"
 draft: false
 toc: true
 categories: ["Support"]
@@ -38,10 +38,13 @@ behavior automatically.
 The [Pyne code overview](./overview/pyne-code.md) explains the language and includes
 a complete example.
 
-### What is the difference between Pyne code, PyneCore, PyneIDE, and PyneComp?
+### What is the difference between Pyne code, PyneCore, PyneApp, PyneIDE, and PyneComp?
 
 - **Pyne code** is the language you write.
 - **PyneCore** prepares and executes it.
+- **[PyneApp](https://app.pynesys.io/chart)** runs Pyne code and Pine Script on a chart in
+  your browser, with a backtest for strategies. It is free and needs no installation or
+  account. Pyne code runs there in the `edge` profile.
 - **PyneIDE** is the Visual Studio Code extension, currently in preview, for editing,
   running, charting, and debugging programs.
 - **PyneComp** converts existing Pine Script into Pyne code through a separate service.
