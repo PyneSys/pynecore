@@ -209,11 +209,7 @@ class APIClient:
         :raises APIError: For other API errors
         """
         try:
-            request = self._make_request(
-                "GET",
-                "auth/verify-token",
-                data={"token": self.api_key}
-            )
+            request = self._make_request("GET", "auth/verify-token")
 
             with urllib.request.urlopen(request, timeout=self.timeout) as response:
                 data = json.loads(response.read().decode('utf-8'))
