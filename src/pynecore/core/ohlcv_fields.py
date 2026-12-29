@@ -12,6 +12,8 @@ from datetime import UTC, date, datetime, timedelta, tzinfo
 from math import inf
 from typing import NamedTuple
 
+from pynecore.errorcodes import InvalidDataError
+
 __all__ = ["Columns", "TimestampReader", "find_columns", "is_blank", "parse_number", "utc_offset"]
 
 # Column names, letters and digits only, the likeliest first
@@ -115,6 +117,7 @@ def find_columns(
     date_column: str | None = None,
     time_column: str | None = None,
     given: Mapping[str, int] | None = None,
+    where: str = "header",
 ) -> Columns:
     """Find the columns a bar is read from.
 
@@ -124,8 +127,9 @@ def find_columns(
     :param time_column: Explicit time column for split timestamps.
     :param given: Indices of the ``open``, ``high``, ``low``, ``close`` and ``volume``
         columns the caller already knows.
+    :param where: The source of the columns, as the error names it.
     :return: The columns.
-    :raises ValueError: If a column a bar needs is missing.
+    :raises InvalidDataError: If a column a bar needs is missing.
     """
     exact = [header.strip().lower() for header in headers]
     bare = [_bare(header) for header in headers]
@@ -140,19 +144,23 @@ def find_columns(
         return None
 
     if (date_column is None) != (time_column is None):
-        raise ValueError("date_column and time_column must be supplied together")
+        raise InvalidDataError(where=where,
+                               why="date_column and time_column must be supplied together")
     clock: int | None = None
     if date_column is not None and time_column is not None:
         try:
             time = exact.index(date_column.strip().lower())
             clock = exact.index(time_column.strip().lower())
         except ValueError:
-            raise ValueError(f"Date/time columns not found: {date_column}/{time_column}") from None
+            raise InvalidDataError(
+                where=where, why=f"date/time columns not found: {date_column}/{time_column}"
+            ) from None
     elif timestamp_column is not None:
         try:
             time = exact.index(timestamp_column.strip().lower())
         except ValueError:
-            raise ValueError(f"Timestamp column not found: {timestamp_column}") from None
+            raise InvalidDataError(
+                where=where, why=f"timestamp column not found: {timestamp_column}") from None
     else:
         date_index, time_index = find("date"), find("time")
         if date_index is not None and time_index is not None \
@@ -161,7 +169,7 @@ def find_columns(
         else:
             found = find(*_TIME_NAMES)
             if found is None:
-                raise ValueError("Timestamp column not found")
+                raise InvalidDataError(where=where, why="timestamp column not found")
             time = found
 
     volume = known.get("volume")
@@ -183,7 +191,7 @@ def find_columns(
     indices: list[int] = []
     for field, index in prices.items():
         if index is None:
-            raise ValueError(f"Missing required column: {field}")
+            raise InvalidDataError(where=where, why=f"missing required column: {field}")
         indices.append(index)
     return Columns(time, clock, time_column is not None,
                    (indices[0], indices[1], indices[2], indices[3]), volume)
@@ -207,7 +215,7 @@ def parse_number(cell: str, delimiter: str) -> float:
     :param cell: Source cell.
     :param delimiter: The cell separator of the source.
     :return: The number.
-    :raises ValueError: If the cell is not a number.
+    :raises InvalidDataError: If the cell is not a number.
     """
     try:
         return float(cell)
@@ -227,7 +235,7 @@ def parse_number(cell: str, delimiter: str) -> float:
         # 1.23M is 1230000, not a hair less
         return float(f"{float(text[:-1]) * scale:.12g}")
     except ValueError:
-        raise ValueError(f"{cell!r} is not a number") from None
+        raise InvalidDataError(where=cell, why=f"{cell!r} is not a number") from None
 
 
 class _DateParts(NamedTuple):
@@ -243,7 +251,7 @@ def _parse_epoch(text: str) -> int:
 
     :param text: Digits with an optional sign.
     :return: Unix milliseconds.
-    :raises ValueError: If it has more digits than nanoseconds need.
+    :raises InvalidDataError: If it has more digits than nanoseconds need.
     """
     timestamp = int(text)
     magnitude = abs(timestamp)
@@ -251,7 +259,8 @@ def _parse_epoch(text: str) -> int:
     if digits <= 10:
         magnitude *= 1000
     elif digits > 19:
-        raise ValueError("Numeric timestamp has more than 19 digits and cannot be interpreted")
+        raise InvalidDataError(
+            where=text, why="numeric timestamp has more than 19 digits and cannot be interpreted")
     elif digits > 16:
         magnitude //= 1_000_000
     elif digits > 13:
@@ -264,8 +273,9 @@ def _parse_parts(text: str) -> _DateParts:
 
     :param text: Timestamp text, not a Unix timestamp.
     :return: Its parts.
-    :raises ValueError: If it is no date and time.
+    :raises InvalidDataError: If it is no date and time.
     """
+    written = text
     if _DIGIT_DATE.fullmatch(text):
         text = f"{text[:4]}-{text[4:6] or '01'}-{text[6:8] or '01'} {text[8:]}".rstrip()
     elif _YEAR_AND_MONTH.fullmatch(text):
@@ -274,18 +284,18 @@ def _parse_parts(text: str) -> _DateParts:
         text = _COMPACT_DATE.sub(r"\1-\2-\3 ", text, count=1) if text[:8].isdigit() else text
     match = _DATE_TIME.fullmatch(text)
     if match is None:
-        raise ValueError("unknown date or time format")
+        raise InvalidDataError(where=written, why="unknown date or time format")
     first, second, third, hour_text, minute, second_text, fraction, half, zone = match.groups()
     if hour_text is None:
         return _DateParts((first, second, third), 0, zone)
     hour = int(hour_text)
     if half is not None:
         if not 1 <= hour <= 12:
-            raise ValueError("unknown date or time format")
+            raise InvalidDataError(where=written, why="unknown date or time format")
         hour = hour % 12 + (12 if half in "Pp" else 0)
     seconds = int(second_text or 0)
     if hour > 24 or int(minute) > 59 or seconds > 60:
-        raise ValueError("unknown date or time format")
+        raise InvalidDataError(where=written, why="unknown date or time format")
     clock_ms = ((hour * 60 + int(minute)) * 60 + seconds) * 1000
     if fraction is not None:
         clock_ms += int(fraction[:3].ljust(3, "0"))
@@ -407,8 +417,9 @@ class TimestampReader:
         :param timestamp_format: Explicit ``datetime.strptime`` format, if needed.
         :param timezone: Timezone of the timestamps that name none, ``None`` for the
             machine's own.
-        :raises ValueError: At the first text that is no timestamp in the order of those
-            before it.
+        :raises InvalidDataError: At the first text that is no timestamp in the order of
+            those before it.
+        :raises ValueError: At the first text that is not in ``timestamp_format``.
         """
         self._format = timestamp_format
         self._timezone = timezone
@@ -427,8 +438,8 @@ class TimestampReader:
             if self._digit_dates and not _DIGIT_DATE.fullmatch(value):
                 self._digit_dates = False
             if timestamp_format is not None or _INTEGER.fullmatch(value):
-                timestamp = self._parse_formatted(value)[0] if timestamp_format is not None \
-                    else _parse_epoch(value)
+                timestamp = self._parse_formatted(value, timestamp_format)[0] \
+                    if timestamp_format is not None else _parse_epoch(value)
                 for reading in readings:
                     reading.add(timestamp)
                 continue
@@ -442,7 +453,8 @@ class TimestampReader:
                     reading.add(day + parts.clock_ms - offset_ms)
                     possible.append(reading)
             if not possible:
-                raise ValueError("it is no date in the order the rows before it are written")
+                raise InvalidDataError(
+                    where=value, why="it is no date in the order the rows before it are written")
             readings = possible
 
         if dotted and any(reading.order == _DMY for reading in readings):
@@ -461,11 +473,12 @@ class TimestampReader:
         :param text: Timestamp text of the source.
         :return: Unix milliseconds, and the wall-clock time in milliseconds the timeframe
             is measured on.
-        :raises ValueError: If the text is no timestamp.
+        :raises InvalidDataError: If the text is no timestamp.
+        :raises ValueError: If the text is not in the explicit format of the source.
         """
         value = text.strip()
         if self._format is not None:
-            wall, offset_ms = self._parse_formatted(value)
+            wall, offset_ms = self._parse_formatted(value, self._format)
             return wall - (self._naive_offset_ms(wall) if offset_ms is None else offset_ms), wall
         if not self._digit_dates and _INTEGER.fullmatch(value):
             timestamp = _parse_epoch(value)
@@ -474,22 +487,24 @@ class TimestampReader:
         parts = _parse_parts(value)
         day = _day_ms(parts.date, self._order)
         if day is None:
-            raise ValueError("it is no date in the order the source is written")
+            raise InvalidDataError(where=value,
+                                   why="it is no date in the order the source is written")
         wall = day + parts.clock_ms
         offset_ms = _zone_offset_ms(parts.zone) if parts.zone is not None else None
         if offset_ms is None:
             offset_ms = self._naive_offset_ms(wall, parts.zone)
         return wall - offset_ms, wall
 
-    def _parse_formatted(self, value: str) -> tuple[int, int | None]:
+    @staticmethod
+    def _parse_formatted(value: str, timestamp_format: str) -> tuple[int, int | None]:
         """Read a timestamp in the explicit format.
 
         :param value: Timestamp text.
+        :param timestamp_format: The ``datetime.strptime`` format.
         :return: The wall-clock time and the UTC offset it states, both in milliseconds.
         :raises ValueError: If the text is not in the format.
         """
-        assert self._format is not None
-        parsed = datetime.strptime(_SUB_MICROSECONDS.sub(r"\1", value), self._format)
+        parsed = datetime.strptime(_SUB_MICROSECONDS.sub(r"\1", value), timestamp_format)
         if parsed.tzinfo is None and value.endswith("Z"):
             parsed = parsed.replace(tzinfo=UTC)
         offset = parsed.utcoffset()
@@ -502,7 +517,7 @@ class TimestampReader:
         :param wall: Its wall-clock time in milliseconds.
         :param zone: The zone's abbreviation where the timestamp has one, such as ``EST``.
         :return: The offset in the source's timezone, in milliseconds.
-        :raises ValueError: If the timezone has no such abbreviation at that time.
+        :raises InvalidDataError: If the timezone has no such abbreviation at that time.
         """
         if zone is None and self._fixed_offset_ms is not None:
             return self._fixed_offset_ms
@@ -515,4 +530,4 @@ class TimestampReader:
             offset = local.utcoffset()
             if offset is not None and (zone is None or local.tzname() == zone.upper()):
                 return offset // timedelta(milliseconds=1)
-        raise ValueError(f"the time zone {zone!r} is not that of the data")
+        raise InvalidDataError(where=zone, why=f"the time zone {zone!r} is not that of the data")

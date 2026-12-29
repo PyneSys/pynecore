@@ -56,12 +56,14 @@ _Value = str | int | float | None
 _F = TypeVar('_F', bound=Callable[..., Any])
 
 
-def _why(error: ValueError) -> str:
+def _why(error: ValueError | OverflowError) -> str:
     """What is wrong, from ``error``: the reason of an invalid-data error, or the
     exception's own text."""
     if isinstance(error, InvalidDataError):
         return str(error.params['why'])
     text = str(error)
+    if isinstance(error, OverflowError):
+        return text
     if len(text) > 1 and text[1].islower():
         return text[0].lower() + text[1:]
     return text
@@ -248,8 +250,8 @@ class _DelimitedSource(_Source):
     :param timestamp_column: Explicit combined timestamp column.
     :param date_column: Explicit date column for split timestamps.
     :param time_column: Explicit time column for split timestamps.
-    :raises InvalidDataError: If the header row is missing.
-    :raises ValueError: If a required column is missing.
+    :raises InvalidDataError: If the header row or a required column is missing.
+    :raises ValueError: If only some of the ask columns are present.
     """
 
     def __init__(
@@ -271,6 +273,7 @@ class _DelimitedSource(_Source):
             timestamp_column=timestamp_column,
             date_column=date_column,
             time_column=time_column,
+            where=str(self.path),
         )
         headers = [header.strip().lower() for header in raw_headers]
         self._ask_indices = _find_ask_columns(headers)
@@ -371,21 +374,22 @@ def _timestamp_reader(
         for current in source.rows():
             row = current
             yield current.timestamp
+            row = None
 
     try:
         return TimestampReader(texts(), timestamp_format, timezone)
-    except PyneError:
-        raise
     except (ValueError, OverflowError) as error:
         if row is None:
+            # The source itself failed, between two rows: its error names the place
             raise
         raise _invalid_timestamp(source, row, error) from None
 
 
-def _invalid_timestamp(source: _Source, row: _Row, error: Exception) -> InvalidDataError:
-    why = _why(error) if isinstance(error, ValueError) else str(error)
+def _invalid_timestamp(
+    source: _Source, row: _Row, error: ValueError | OverflowError
+) -> InvalidDataError:
     return InvalidDataError(where=source.place(row.number),
-                            why=f"invalid timestamp {row.timestamp!r}: {why}")
+                            why=f"invalid timestamp {row.timestamp!r}: {_why(error)}")
 
 
 def _rows_in_time(
@@ -416,14 +420,14 @@ def _number(name: str, value: _Value, delimiter: str) -> float:
     :param value: Source cell or JSON number.
     :param delimiter: The cell separator of the source.
     :return: The number.
-    :raises ValueError: If it is not a number.
+    :raises InvalidDataError: If it is not a number.
     """
     if isinstance(value, (int, float)):
         return float(value)
     try:
         return parse_number(cast(str, value), delimiter)
     except (TypeError, ValueError):
-        raise ValueError(f"the {name} {value!r} is not a number") from None
+        raise InvalidDataError(where=name, why=f"the {name} {value!r} is not a number") from None
 
 
 def _ask_prices(values: list[_Value], delimiter: str) -> AskOHLC | None:
@@ -432,13 +436,13 @@ def _ask_prices(values: list[_Value], delimiter: str) -> AskOHLC | None:
     :param values: ``ask_open``, ``ask_high``, ``ask_low`` and ``ask_close``.
     :param delimiter: The cell separator of the source.
     :return: The ask prices, or ``None`` when every cell is empty.
-    :raises ValueError: If only some cells are empty or a cell is not a number.
+    :raises InvalidDataError: If only some cells are empty or a cell is not a number.
     """
     empty = [isinstance(value, str) and not value.strip() for value in values]
     if all(empty):
         return None
     if any(empty):
-        raise ValueError("incomplete ask prices")
+        raise InvalidDataError(where="ask", why="incomplete ask prices")
     return AskOHLC(*(_number(name, value, delimiter) for name, value in zip(_ASK_NAMES, values)))
 
 
@@ -482,7 +486,7 @@ def _load(
                 )
             except (ValueError, OverflowError) as error:
                 raise InvalidDataError(where=source.place(row.number),
-                                       why=f"invalid OHLCV values: {error}") from None
+                                       why=f"invalid OHLCV values: {_why(error)}") from None
             try:
                 writer.write(candle, check_range=False)
             except ValueError as error:
@@ -846,8 +850,8 @@ class _JsonSource(_Source):
     :param date_field: Explicit date field for split timestamps.
     :param time_field: Explicit time field for split timestamps.
     :param mapping: Optional logical-to-source field mapping.
-    :raises InvalidDataError: If the file holds no array of records.
-    :raises ValueError: If a required field is missing.
+    :raises InvalidDataError: If the file holds no array of records or a required field is
+        missing.
     """
 
     row_name = "record"
@@ -863,7 +867,7 @@ class _JsonSource(_Source):
         super().__init__(path)
         self._records = _json_records(self.path)
         if not self._records:
-            raise ValueError("The JSON array is empty")
+            raise InvalidDataError(where=str(self.path), why="the JSON array is empty")
         supplied = mapping or {}
         if date_field is None:
             timestamp_field = supplied.get("timestamp", timestamp_field)
@@ -880,6 +884,7 @@ class _JsonSource(_Source):
             time_column=time_field,
             given={name: self._fields.index(supplied[name])
                    for name in (*_PRICE_FIELDS, "volume") if name in supplied},
+            where=str(self.path),
         )
         self._ask_names = [supplied.get(name, name) for name in _ASK_NAMES]
 

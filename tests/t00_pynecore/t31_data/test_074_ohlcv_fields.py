@@ -220,11 +220,11 @@ def __test_csv_import_names_the_row_it_cannot_read__(tmp_path, row, message):
 
 def __test_columns_a_file_cannot_do_without__():
     """A file needs a time column and either four prices or one value a row."""
-    with pytest.raises(ValueError, match="Timestamp column not found"):
+    with pytest.raises(ValueError, match="timestamp column not found"):
         find_columns(["open", "high", "low", "close"])
-    with pytest.raises(ValueError, match="Missing required column: high"):
+    with pytest.raises(ValueError, match="missing required column: high"):
         find_columns(["time", "open", "low", "close"])
-    with pytest.raises(ValueError, match="Missing required column: open"):
+    with pytest.raises(ValueError, match="missing required column: open"):
         find_columns(["time", "symbol", "value"])
     columns = find_columns(["time", "open", "high", "low", "close", "Volume Weighted Average"])
     assert columns.volume is None
