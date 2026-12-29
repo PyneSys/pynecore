@@ -376,6 +376,40 @@ def __test_journal_cancel_audit_event_sequence__(tmp_path: Path) -> None:
             ctx.close()
 
 
+def __test_journal_cancel_retry_never_targets_a_command_row__(tmp_path: Path) -> None:
+    """A cancel retried after a lost answer targets the orders, not itself or an amend."""
+    path = tmp_path / "broker.sqlite"
+    with BrokerStore(path, plugin_name=PLUGIN) as store:
+        ctx = _open_run(store)
+        try:
+            t1_coid = _coid(ctx, "T1", kind_char='w')
+            _seed_target_row(ctx, coid=t1_coid, kind_extra='working')
+            _seed_target_row(ctx, coid=_coid(ctx, "Amend"), kind_extra=KIND_MODIFY_EXIT,
+                             state=STATE_DISPOSITION_UNKNOWN, exchange_order_id=None)
+            coid = _coid(ctx, "Long")
+            journal = DispatchJournal(ctx)
+            lost = _FakeCancelHooks(exc=OrderDispositionUnknownError(
+                "answer lost", client_order_id=coid))
+            for _ in range(2):
+                try:
+                    _run(journal.run_cancel(
+                        coid=coid, intent=_make_cancel_intent(),
+                        targets=list(ctx.iter_live_orders()), hooks=lost,
+                    ))
+                except OrderDispositionUnknownError:
+                    pass
+                else:
+                    raise AssertionError("expected OrderDispositionUnknownError")
+                row = ctx.get_order(coid)
+                assert row is not None
+                assert row.state == STATE_DISPOSITION_UNKNOWN
+                assert row.extras['target_coids'] == [t1_coid]
+                assert row.qty == 1.0
+            assert lost.calls == [f"cancel:{coid}:1"] * 2
+        finally:
+            ctx.close()
+
+
 # === Modify entry path tests ==============================================
 
 def __test_journal_modify_entry_happy_path__(tmp_path: Path) -> None:

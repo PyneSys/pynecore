@@ -43,6 +43,7 @@ from pynecore.core.broker.models import (
     ExitIntent,
 )
 from pynecore.core.broker.store_helpers import (
+    COMMAND_KINDS,
     KIND_CANCEL,
     KIND_FULL_CLOSE,
     KIND_MODIFY_ENTRY,
@@ -1275,6 +1276,12 @@ class DispatchJournal:
         ``reason_path`` from the outcome. The per-target REST calls
         and target-row mutations are owned by the hook.
 
+        A command row among the targets is left out: it carries the Pine
+        ids of the orders it acts on, so a lookup by those ids finds it
+        too. A cancel whose answer was lost is retried under the same COID
+        and would otherwise list itself, and a cancel waiting for itself
+        never ends.
+
         :param coid: Cancel dispatch COID.
         :param intent: The :class:`CancelIntent` being dispatched.
         :param targets: Live rows the dispatch should cancel.
@@ -1282,6 +1289,8 @@ class DispatchJournal:
         :param audit_payload: Optional extras for the
             ``dispatch_submitted`` event payload.
         """
+        targets = [r for r in targets
+                   if (r.extras or {}).get('kind') not in COMMAND_KINDS]
         target_coids = [r.client_order_id for r in targets]
         agg_qty = sum(max(0.0, r.qty - r.filled_qty) for r in targets)
         primary_side = targets[0].side if targets else 'buy'

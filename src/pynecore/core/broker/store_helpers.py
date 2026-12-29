@@ -48,6 +48,7 @@ __all__ = [
     'KIND_MODIFY_ENTRY',
     'KIND_MODIFY_EXIT',
     'CLOSE_KINDS',
+    'COMMAND_KINDS',
     'STATE_SUBMITTED',
     'STATE_SERVER_REF_SEEN',
     'STATE_CONFIRMED',
@@ -261,6 +262,13 @@ KIND_MODIFY_ENTRY = 'modify_entry'
 # bracket leg rows that mirror the resulting TP / SL state remain
 # under the plugin's leg state machine for the duration of M4.
 KIND_MODIFY_EXIT = 'modify_exit'
+
+# Kinds of the rows that record a command (a close, a cancel or an amend).
+# Such a row shares the Pine ids of the orders it acts on, but it is no order
+# itself: nothing at the venue can be cancelled through it.
+COMMAND_KINDS: frozenset[str] = CLOSE_KINDS | {
+    KIND_CANCEL, KIND_MODIFY_ENTRY, KIND_MODIFY_EXIT,
+}
 
 
 # === Canonical states ======================================================
