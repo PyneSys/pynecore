@@ -13,6 +13,7 @@ import math
 import time
 from collections import OrderedDict, deque
 from dataclasses import dataclass, field, replace
+from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Sequence
 
 from pynecore import lib
@@ -337,7 +338,8 @@ class BrokerPosition(PositionBase):
         # id(trade) -> the fill ids whose fee target holds the trade:
         '_fee_refs',
         # Restored trades closed out at their entry price, waiting for the
-        # close fill that re-prices them (see :meth:`close_out_restored_held`):
+        # close fill that re-prices them, oldest first and no longer than
+        # ``retention_ms`` (see :meth:`close_out_restored_held`):
         '_held_closed_out',
         # How long a closed trade stays listed after it closed (ms), ``None``
         # for ever (see :meth:`observe_bar`):
@@ -1379,9 +1381,17 @@ class BrokerPosition(PositionBase):
         They move to :attr:`_evicted`, unchanged, so every total stays; the
         ones nothing can change any more fold into :attr:`_stats_base` and
         their stored rows go with the next write (:meth:`_fold_evicted`).
+        A trade closed out before the cutoff stops waiting for its close fill
+        (:attr:`~BrokerPosition._held_closed_out`): the store's journal reaches
+        back no further, so none will come, and waiting on would keep every
+        trade closed after it from folding.
 
         :param cutoff_ms: The retention cutoff (epoch ms).
         """
+        if self._held_closed_out and self._held_closed_out[0].booked_ms < cutoff_ms:
+            self._held_closed_out = [close for close in self._held_closed_out
+                                     if close.booked_ms >= cutoff_ms]
+            self._fold_evicted()
         closed = self.closed_trades
         if not closed or closed[0].exit_time >= cutoff_ms:
             return
@@ -3111,6 +3121,59 @@ class BrokerPosition(PositionBase):
             self.open_trades.insert(at, fill_trade(placed, carried))
         return max(0.0, left)
 
+    @staticmethod
+    def _held_close_event(trade: Trade, price: float, timestamp: float,
+                          exit_id: str | None = None) -> OrderEvent:
+        """The fee-less closing fill a restored trade is booked closed with.
+
+        :param trade: The restored trade, closed whole.
+        :param price: The exit price.
+        :param timestamp: The exit time (epoch seconds).
+        :param exit_id: The exit's id, when known.
+        """
+        qty = abs(trade.size)
+        order = ExchangeOrder(
+            id='', symbol='', side='sell' if trade.sign > 0.0 else 'buy',
+            order_type=OrderType.MARKET, qty=qty, filled_qty=qty, remaining_qty=0.0,
+            price=None, stop_price=None, average_fill_price=price,
+            status=OrderStatus.FILLED, timestamp=timestamp, fee=0.0, fee_currency='',
+        )
+        return OrderEvent(order=order, event_type='filled', fill_price=price, fill_qty=qty,
+                          timestamp=timestamp, pine_id=exit_id, leg_type=LegType.CLOSE,
+                          from_entry=trade.entry_id)
+
+    def book_restored_dust(self, below: Decimal) -> list[Trade]:
+        """Close what a booked close left of the restored trades the venue no longer holds.
+
+        A spot close is floored to the venue's quantity grid, so a sale made
+        while no bot ran leaves a remainder no order can trade and no fill will
+        report. It closes with the last close of its trade: at that price, bar
+        and time, without a fee, like the remainder of a close this process
+        books (:meth:`~BrokerPosition.flatten_nontradable_dust`). The booking is final: nothing
+        waits to re-price it. A restored trade without a booked close is left
+        alone, however small. Nothing of the position moves.
+
+        :param below: The least quantity the venue can trade.
+        :return: The remainders closed.
+        """
+        closed: list[Trade] = []
+        for trade in list(self._restored_held):
+            if Decimal(str(abs(trade.size))) >= below:
+                continue
+            last = next((c for c in reversed(self._kept_closed())
+                         if c.entry_id == trade.entry_id and c.entry_time == trade.entry_time
+                         and c.entry_price == trade.entry_price and c.sign == trade.sign), None)
+            if last is None:
+                continue
+            self._restored_held.remove(trade)
+            event = self._held_close_event(
+                trade, last.exit_price, last.exit_time / 1000.0, last.exit_id)
+            self._close_trade(trade, last.exit_price, event, fee_share=0.0,
+                              exit_bar_index=last.exit_bar_index)
+            self._count_close_profit(trade.profit, 1)
+            closed.append(trade)
+        return closed
+
     def close_out_restored_held(self, timestamp: float) -> list[Trade]:
         """Close out the restored trades the venue no longer holds that no close consumed.
 
@@ -3132,16 +3195,7 @@ class BrokerPosition(PositionBase):
             count_base = self.closed_trades_count
             entry_commission = trade.commission
             qty = abs(trade.size)
-            order = ExchangeOrder(
-                id='', symbol='', side='sell' if trade.sign > 0.0 else 'buy',
-                order_type=OrderType.MARKET, qty=qty, filled_qty=qty, remaining_qty=0.0,
-                price=None, stop_price=None, average_fill_price=trade.entry_price,
-                status=OrderStatus.FILLED, timestamp=timestamp, fee=0.0, fee_currency='',
-            )
-            event = OrderEvent(order=order, event_type='filled',
-                               fill_price=trade.entry_price, fill_qty=qty,
-                               timestamp=timestamp, leg_type=LegType.CLOSE,
-                               from_entry=trade.entry_id)
+            event = self._held_close_event(trade, float(trade.entry_price), timestamp)
             self._close_trade(trade, float(trade.entry_price), event, fee_share=0.0)
             self._count_close_profit(trade.profit, 1)
             self._held_closed_out.append(ProvisionalClose(

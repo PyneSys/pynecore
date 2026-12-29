@@ -7892,6 +7892,10 @@ class OrderSyncEngine:
         close fill a plugin delivers later re-prices them to its own price and
         fee, once (its receipt).
 
+        On spot, what a delivered close left of its trade below the least
+        sellable quantity is no lost close: it is booked closed with that
+        close (:meth:`~BrokerPosition.book_restored_dust`).
+
         :param exch_pos: The venue position this reconcile pass read.
         """
         position = self._position
@@ -7913,6 +7917,19 @@ class OrderSyncEngine:
         if now - observed[1] < grace:
             return
         self._restored_held_observed = None
+        dust_threshold = getattr(
+            getattr(self._broker, 'spot_inventory_port', None),
+            'position_dust_threshold', Decimal(0))
+        if isinstance(dust_threshold, Decimal) and dust_threshold > 0:
+            dust = position.book_restored_dust(dust_threshold)
+            if dust:
+                _blog_info(
+                    "the close of restored trade(s) %s left non-tradable dust (below the "
+                    "least sellable %s) — booked closed with it",
+                    [(trade.entry_id, float(trade.size)) for trade in dust], dust_threshold,
+                )
+            if not position.restored_held:
+                return
         held = [(trade.entry_id, float(trade.size), float(trade.entry_price))
                 for trade in position.restored_held]
         closed = position.close_out_restored_held(time.time())

@@ -13,6 +13,7 @@ import shutil
 import sqlite3
 import time
 from dataclasses import dataclass, field, replace
+from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -897,6 +898,47 @@ def __test_a_close_out_takes_every_slice_of_its_close__(
         proc.ctx.close()
 
 
+@pytest.mark.parametrize("sold, least, exit_price, waits", [
+    (0.9995, "0.003", 51_000.0, False),
+    (0.9, "0.003", 50_000.0, True),
+    (None, "2", 50_000.0, True),
+])
+def __test_only_the_unsellable_rest_of_a_close_is_booked_with_it__(
+        tmp_path: Path, sold: float | None, least: str, exit_price: float, waits: bool) -> None:
+    """On spot the rest of a floored close takes its price for good; a lost close is closed out.
+
+    The journaled take-profit sold ``sold`` of the restored L1 (``None``: no
+    close is delivered at all) and the venue sells no less than ``least``.
+    """
+    with BrokerStore(tmp_path / "b.sqlite", plugin_name=PLUGIN) as store:
+        proc, t0 = _restart_over_an_unstored_take_profit(store)
+        proc.venue.spot_inventory_port = SimpleNamespace(  # type: ignore[attr-defined]
+            position_dust_threshold=Decimal(least))
+        filled = t0 + 2 * BAR_MS + 2_000
+        if sold is not None:
+            _deliver(proc, _journaled_take_profit(sold, 51_000.0, filled, "sale"))
+        _settle(proc)
+        pos = proc.pos
+        assert list(pos.restored_held) == [] and pos.size == 0.0
+        assert pos.closed_trades_count == (1 if sold is None else 2)
+        rest = pos.closed_trades[-1]
+        assert rest.exit_price == exit_price
+        assert bool(pos._held_closed_out) is waits  # type: ignore[attr-defined]
+        audit = proc.ctx.latest_event_for_run_id(('restored_trade_close_adopted',))
+        assert (audit is not None) is waits
+        if not waits:
+            assert (rest.exit_id, rest.exit_time, rest.exit_bar_index) == ("L1-X", filled, 2)
+            assert pos.netprofit == pytest.approx(990.0)
+            assert pos.wintrades == 2
+            proc.engine.sync(t0 + 4 * BAR_MS)
+            proc.ctx.close()
+            proc = _start(store, 0.0)
+            assert list(proc.pos.restored_held) == []
+            assert proc.pos.closed_trades_count == 2
+            assert proc.pos.netprofit == pytest.approx(990.0)
+        proc.ctx.close()
+
+
 # --- The closed-trade window ---------------------------------------------------
 
 
@@ -989,6 +1031,25 @@ def __test_closed_trades_past_the_retention_go_and_the_aggregates_stay__(
         proc.engine.sync(now + 2 * BAR_MS)
         assert stored_numbers() == [5]
         proc.ctx.close()
+
+
+def __test_a_close_out_waits_for_its_fill_no_longer_than_the_retention__(tmp_path: Path) -> None:
+    """A close-out from before the retention folds with the trades after it; a recent one waits."""
+    now = int(time.time() * 1000)
+    old = now - 200 * DAY_MS
+    with BrokerStore(tmp_path / "b.sqlite", plugin_name=PLUGIN) as store:
+        pos = _start(store, 0.0).pos
+        held = pos._restored_held  # type: ignore[attr-defined]
+        held.append(_trade(1, old - BAR_MS))
+        pos.close_out_restored_held(old / 1000.0)
+        _close_trades(pos, 2, first=1, exit_ms=lambda i: old + i, fill_ids=False)
+        held.append(_trade(5, now - 2 * DAY_MS))
+        pos.close_out_restored_held((now - DAY_MS) / 1000.0)
+        pos.observe_bar(6, now)
+        [waiting] = pos._held_closed_out  # type: ignore[attr-defined]
+        assert waiting.booked_ms == now - DAY_MS
+        assert list(pos._evicted) == []  # type: ignore[attr-defined]
+        assert list(pos.closed_trades) == waiting.trades and pos.closed_trades_count == 4
 
 
 # The closed-trade window and the fee-target memory of the late-fee runs, scaled
