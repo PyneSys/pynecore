@@ -6,7 +6,6 @@ from collections.abc import (  # underscore-aliased, as above
 import logging as _logging  # underscore-aliased: kept out of the module-property registry
 import sys as _sys  # underscore-aliased: kept out of the module-property registry
 import math
-import struct
 from abc import ABC, abstractmethod
 from datetime import datetime, UTC
 from decimal import Decimal, Context, ROUND_FLOOR, ROUND_HALF_UP
@@ -4417,39 +4416,34 @@ class SimPosition(PositionBase):
         margin = mvs * margin_ratio
         available_funds = equity - margin
 
-        # From 1e9 equity ticks upward (see _in_tick_regime) the margin-call
-        # trigger is an integer-tick comparison on the STRICT side: it fires
-        # once the truncated equity tick-count no longer covers the required
-        # margin rounded half-up to a tick, even while the float difference
-        # is still a positive surplus. Measured on BINANCE:BTCUSDT 30m,
-        # Hybrid 2025-10-02 16:00: available funds +0.0047 USD at every bar
-        # price, yet TV liquidated one whole contract at H=120300 — exactly
-        # the first walk point where this comparison fails (open and low
-        # both pass it). From 1e10 margin ticks upward the margin rounds to
-        # the nearest multiple of 10 ticks instead (Hybrid 2026-02-28 20:30:
-        # available funds +0.0132 USD at the bar low, yet TV liquidated one
-        # whole contract — the margin rounded up to the next multiple of 10
-        # ticks while the equity truncated 4 ticks below it; the open and
-        # high of the same bar stayed on grid and passed). The cover is sized
-        # from the same tick shadow on CAPITALCOM:EURUSD 30m, where 1e5 USD is
-        # already 1e10 ticks: Trailing Take Profit Trailing Stop Loss
-        # 2025-12-22 08:00 UTC liquidated 13 x 4 lots (1.64204 USD tick shortfall
-        # / 1.17289), where the float shortfall gives 14.00025 lots.
+        # From 1e9 equity ticks upward (see _in_tick_regime) TV rounds the required
+        # margin half-up to 10 significant decimal digits (the grid of
+        # _sig10_money) and fires once the raw equity is below that, even while the
+        # float difference is still a positive surplus. MEASURED on
+        # CAPITALCOM:EURUSD 30m, trigger bar and price of 237 of 237 positions: 90 of
+        # SuperTrend STRATEGY and 2 of a probe tuned to a surplus of a few grid units
+        # at 1e7 USD (grid 0.01 USD), 112 of the probe at 1e6 USD (0.001 USD) and 33
+        # at 1e5 USD (0.0001 USD). Three of the last sit exactly on half a unit
+        # (88056.6 * 1.14075 = 100450.56645), which goes UP. On BINANCE:BTCUSDT 30m
+        # the grid was first seen as one tick (Hybrid 2025-10-02 16:00, +0.0047 USD
+        # at every bar price, liquidated at H=120300) and 10 ticks (Hybrid 2026-02-28
+        # 20:30, +0.0132 USD at the bar low). The cover is sized from the same rounded
+        # margin against the truncated equity tick count: Trailing Take Profit
+        # Trailing Stop Loss on CAPITALCOM:EURUSD 30m, 2025-12-22 08:00 UTC, liquidated
+        # 13 x 4 lots (1.64204 USD shortfall / 1.17289), where the float shortfall gives
+        # 14.00025 lots.
         mintick = syminfo.mintick
-        big_equity = _in_tick_regime(equity, mintick)
         big_margin = False
         equity_ticks = 0.0
         margin_ticks = 0.0
-        if big_equity:
-            equity_ticks = math.floor(equity / mintick)
-            margin_ticks = margin / mintick
-            big_margin = margin_ticks >= 1e10
-            if big_margin:
-                margin_ticks = 10.0 * round(margin_ticks / 10.0)
-            else:
-                margin_ticks = math.floor(margin_ticks + 0.5)
-            if equity_ticks >= margin_ticks:
+        if _in_tick_regime(equity, mintick):
+            # The rounding adds at most half a unit, 5e-10 of the margin.
+            if available_funds > margin * 1e-9 or equity >= _sig10_money(margin):
                 return False
+            big_margin = margin / mintick >= 1e10
+            if big_margin:
+                equity_ticks = math.floor(equity / mintick)
+                margin_ticks = _money_ticks(margin, mintick)
         elif available_funds >= 0:
             return False
 
@@ -4460,11 +4454,9 @@ class SimPosition(PositionBase):
         # force-closing a minimum of one whole contract.
         rfactor = syminfo._size_round_factor  # noqa
         if big_margin:
-            # Above 1e10 margin ticks the cover comes from the same tick-shadow
-            # shortfall as the trigger, then a plain truncation with no float
-            # snap (Hybrid 2026-02-16 15:30 and 2026-02-20 13:30 both round the
-            # margin up to an odd tick-count that a half-up or half-to-even
-            # rounding would keep down).
+            # Above 1e10 margin ticks the cover comes from the shortfall of the
+            # rounded margin, then a plain truncation with no float snap (Hybrid
+            # 2026-02-16 15:30 and 2026-02-20 13:30).
             shortfall = (margin_ticks - equity_ticks) * mintick
             loss = shortfall / margin_ratio
             cover_lots = int(loss / (mark * pv) * rfactor)
@@ -4786,10 +4778,9 @@ class SimPosition(PositionBase):
         budget = _default_entry_budget(float(fill_price), order.budget_pv)
         if budget is None:
             qty = lib._script.default_qty_value
-            money = None
         else:
             money = order.budget_money if order.budget_money is not None else budget[0]
-            qty = _sig10_money(money) / budget[1]
+            qty = money / budget[1]
         if not (0.0 < qty < math.inf):  # unsizable_qty
             order.size = 0.0
             return
@@ -4813,17 +4804,9 @@ class SimPosition(PositionBase):
                 order.size = 0.0
                 return
             unit = 1.0 / rfactor
-            qty = money_lots * unit
-            flip_extra = flip_lots * unit
             size = _size_units((money_lots + flip_lots) * unit * order.sign)
         else:
             size = _size_floor((qty + flip_extra) * order.sign)
-        if size != 0.0 and qty > 0.0:
-            # The big-money sizing judgment applies to the money-sized part of
-            # the order only; the reversal flip component is the old position,
-            # already an exact lot multiple.
-            flip = flip_extra * order.sign
-            size = _judge_money_entry(size - flip, float(fill_price), money=money) + flip
         order.size = size
         # A default-sized entry that resolves LARGER than its placement estimate
         # would strand a sliver: the bracket's no-qty "rest" leg reserved off the
@@ -7866,6 +7849,20 @@ def _default_entry_budget(price: float, pv: float | None = None) -> tuple[float,
     Returns ``(money, unit_cost)`` so that the raw quantity is
     ``money / unit_cost``, or None for fixed sizing (not money-based).
 
+    TradingView rounds two amounts half-up to 10 significant decimal digits
+    (:func:`_sig10_money`) before it divides and floors to the lot: the budget,
+    before a cash-per-order fee comes off it, and the unit cost that carries a
+    percent commission. A unit cost without one, or with a cash-per-contract
+    fee, is used as it is, however many digits an account rate gives it. The
+    price is the double of its own tick product.
+
+    MEASURED on TradingView, 39997 of 39997 entries whose budget lay within
+    about one unit of a lot boundary (30m, fifteen probes, 9e5 to 1.3e8 of
+    equity): CAPITALCOM:EURUSD with 0.015% and 0.037% commission, none, both
+    cash fees, slippage, limit entries, ``strategy.cash`` and 33.3% of equity;
+    BINANCE:BTCUSDT with 0.015% and none, in a USD and in an EUR account. With the
+    unit cost left unrounded 0.015% on EURUSD at 1e7 USD scores 1868 of 2186.
+
     Both sides are in the account currency: the budget because equity and
     ``default_qty_value`` are, the unit cost because the point value carries the rate.
     Measured on TradingView with a JPY account on BINANCE:BTCUSDT --
@@ -7885,11 +7882,15 @@ def _default_entry_budget(price: float, pv: float | None = None) -> tuple[float,
     if pv is None:
         pv = _account_point_value()
 
+    if syminfo.mintick > 0.0 and -math.inf < price < math.inf:
+        price = _tick_snap(price)
+
     if default_qty_type == percent_of_equity:
-        target_investment = script.position.equity * script.default_qty_value * 0.01
-        if script.commission_type == _commission.percent:
+        target_investment = _sig10_money(
+            script.position.equity * script.default_qty_value * 0.01)
+        if script.commission_type == _commission.percent and script.commission_value != 0.0:
             commission_multiplier = 1.0 + script.commission_value * 0.01
-            return target_investment, price * pv * commission_multiplier
+            return target_investment, _sig10_money(price * pv * commission_multiplier)
         if script.commission_type == _commission.cash_per_contract:
             # The cash fee is already in the account currency, so it is added unscaled.
             return target_investment, price * pv + script.commission_value
@@ -7899,7 +7900,7 @@ def _default_entry_budget(price: float, pv: float | None = None) -> tuple[float,
         return target_investment, price * pv
 
     if default_qty_type == cash:
-        return script.default_qty_value, price * pv
+        return _sig10_money(script.default_qty_value), price * pv
 
     raise _InvalidOptionError(option='default_qty_type',
                               why=f"`{default_qty_type}` is not a `strategy` quantity type")
@@ -7930,7 +7931,7 @@ def _default_entry_qty(price: float) -> float:
         # A price that snaps to zero leaves no unit cost to divide the budget by.
         # An unsizable order is dropped by the callers' finite-qty gate.
         return na_float
-    return _sig10_money(money) / unit_cost
+    return money / unit_cost
 
 
 def default_entry_qty(fill_price: PyneFloat) -> PyneFloat:
@@ -7959,26 +7960,17 @@ def default_entry_qty(fill_price: PyneFloat) -> PyneFloat:
 
 
 def _sig10_money(money: float) -> float:
-    """Quantize a sizing money budget to 10 significant decimal digits.
+    """Quantize an account-currency amount to 10 significant decimal digits.
 
-    :param money: The money budget in account currency
-    :return: The budget rounded half-up to 10 significant decimals
+    :param money: The amount in account currency
+    :return: The amount rounded half-up to 10 significant decimals
     """
-    # TV rounds the money side of default sizing to 10 significant decimal
-    # digits (half-up) before dividing by the unit cost. Measured on
-    # BINANCE:SHIBUSDT 1h flat-cycle probes at five percent levels (9, 22.5,
-    # 45, 67.5, 90) whose 1e-3 lots on ~1e9 contracts resolve ~1e-8 of the
-    # budget: 5777/5785 sizing events reproduce exactly (the rest are 1-lot
-    # razor ties at exact lot boundaries), while the raw budget scores under
-    # 30/5785. The grid follows the budget's decimal exponent (1e-6 near 9e3,
-    # 1e-5 near 3e4..9e4, 1e-4 above 1e5), which also explains every snap-up
-    # band measured earlier on BINANCE:BTCUSDT — the 0.05/0.005 tick edges at
-    # money 1e6/1.2e5 and the 0.5/5/50 tick grids of the >=1e7 gate are all
-    # exactly half of this grid expressed in ticks, including the previously
-    # unmapped ON point at cost 1.25e8 ticks. Applied at every magnitude: the
-    # >=1e7 MASTER-X gate reads the same quantized budget, which is what puts
-    # the four 5e7-budget sizing events of `Fractal Breakout Strategy [KL]`
-    # on TradingView's side (see :func:`_judge_money_entry`).
+    # TV keeps money on this grid in default sizing (see _default_entry_budget)
+    # and in the margin checks of the tick regime (see _in_tick_regime). First
+    # measured on BINANCE:SHIBUSDT 1h flat-cycle probes at five percent levels (9,
+    # 22.5, 45, 67.5, 90) whose 1e-3 lots on ~1e9 contracts resolve ~1e-8 of the
+    # budget: 5777/5785 sizing events reproduce exactly, while the raw budget
+    # scores under 30/5785.
     if not (money > 0.0):
         return money
     dec = Decimal(repr(money))
@@ -8009,66 +8001,6 @@ def _money_ticks(money: float, mintick: float) -> float:
                              else _WHY_SPECIAL) from None
 
 
-# Distance threshold (in ticks) of the big-money gate's down-step in the
-# price >= 1e5 regime: an inflated threshold landing on an even grid
-# multiple steps down one grid unit only when it cleared the inflated cost
-# by more than this. Bracketed in (0.0783, 0.1034) ticks on TV probes;
-# 3/32 is the binary-exact candidate. Below price 1e5 the down-step has
-# no such guard (a probe filled 0.056 ticks below the even cell).
-_GATE_DOWN_STEP_DELTA = 0.09375
-
-
-def _ceil_to_grid(value: float, grid: float) -> tuple[int, float]:
-    """Exact smallest multiple of ``grid`` that is >= ``value``.
-
-    ``value / grid`` alone can round across an integer near a grid point; the
-    correction loops re-check with ``k * grid`` products, which are exact for
-    the tick grids (0.5, 5, 50) and magnitudes (< 2^53) involved.
-
-    :param value: The value to quantize upward
-    :param grid: The grid step
-    :return: ``(k, k * grid)`` where ``k * grid`` is the quantized value
-    """
-    k = math.ceil(value / grid)
-    while (k - 1) * grid >= value:
-        k -= 1
-    while k * grid < value:
-        k += 1
-    return k, k * grid
-
-
-def _price_f32_offset_k(price: float) -> int:
-    """The odd number of float32-ULP/25 quanta ``price`` sits above its
-    float32 lower neighbour, or 0 when the relationship does not hold.
-
-    TV's big-money gate inflates its cost threshold only on bars whose close
-    has this float32 relationship within seven quanta (measured 38/38 on
-    BINANCE:BTCUSDT 30m; in the [2^16, 2^17) binade the quantum is 1/32
-    tick). A close exactly representable in float32 (offset 0) does not
-    inflate. The quantum count feeds the membership predicate in
-    :func:`_gate_entry_lots` (only offsets small relative to the price
-    inflate), so the count itself is returned.
-
-    :param price: The bar close driving the gate
-    :return: The odd quantum count (1/3/5/7), or 0 when not an odd-offset bar
-    """
-    if price <= 0.0 or not math.isfinite(price):
-        return 0
-    f32 = struct.unpack('<f', struct.pack('<f', price))[0]
-    bits = struct.unpack('<I', struct.pack('<f', f32))[0]
-    if f32 > price:
-        bits -= 1
-        f32 = struct.unpack('<f', struct.pack('<I', bits))[0]
-    ulp = struct.unpack('<f', struct.pack('<I', bits + 1))[0] - f32
-    if ulp <= 0.0 or not math.isfinite(ulp):
-        return 0
-    quanta = (price - f32) * 25.0 / ulp
-    k = round(quanta)
-    if k % 2 == 1 and k <= 7 and abs(quanta - k) < 0.25:
-        return k
-    return 0
-
-
 def _in_tick_regime(money: float, mintick: float) -> bool:
     """Tell whether TV judges an account-currency amount on the integer tick grid.
 
@@ -8088,103 +8020,14 @@ def _in_tick_regime(money: float, mintick: float) -> bool:
       Loss, 2025-12-22 08:00 UTC, liquidated 13 x 4 lots from the tick
       shortfall where the float shortfall gives 14.
 
-    The money-sized entry gate (:func:`_judge_money_entry`) stays on its money
-    threshold: switched to ticks it lifts a 20% percent_of_equity entry of
-    Nadaraya-Watson Envelope Strategy (Non-Repainting) Log Scale (2025-11-27
-    19:30 UTC) to 173560.0 contracts where TV sizes 173559.9. The fill-time
-    check has no EURUSD witness either way and stays as measured on BTC.
+    The fill-time check switches with them (:func:`_fill_margin_refused`). Default
+    sizing has no threshold (:func:`_default_entry_budget`).
 
     :param money: The amount in account currency
     :param mintick: The instrument's tick size
     :return: True when the amount reaches 1e9 ticks
     """
     return mintick > 0.0 and money / mintick >= 1e9
-
-
-def _gate_entry_lots(equity_ticks: float, lots: int, rfactor: float,
-                     unit_cost: float, mintick: float, price: float) -> int | None:
-    """Judge an entry of ``lots`` lots against TV's big-money margin gate.
-
-    From 1e9 cost ticks upward TV quantizes the order cost onto a tick grid
-    (0.5 tick, 5 ticks from 1e10 cost ticks, 50 ticks from 1e11 — decimal
-    decade steps; the 1e11 switch bracketed in (8.79e10, 1.2945e11] with the
-    binary 2^37 candidate refuted at 1.2945e11) and compares the raw equity
-    tick count against the quantized threshold:
-
-    - equity >= threshold: the entry fills as sized;
-    - equity below threshold but at least the plain grid ceiling of the cost
-      (possible only when the threshold was inflated): the entry is rejected;
-    - equity below the plain grid ceiling: the parity of the grid multiple
-      decides — even rejects, odd fills one lot less.
-
-    On odd-float32-offset bars (see :func:`_price_f32_offset_k`) whose
-    offset is small relative to the price (offset / price < 3 * 2^-27,
-    i.e. 8 * k below 75 times the price's binary fraction) the threshold
-    is the grid ceiling of an inflated cost: the cost times (1 + 2^-31)
-    for closes >= 1e5, or the cost plus an absolute 5e-6 account currency
-    per contract for closes below 1e5. An inflated threshold landing on
-    an EVEN grid multiple steps one grid unit down (never below the plain
-    ceiling, and not when the cost sits exactly on the grid); in the
-    >= 1e5 regime the step additionally requires clearing the inflated
-    cost by more than ``_GATE_DOWN_STEP_DELTA``. Reverse-engineered on
-    BINANCE:BTCUSDT 30m one-shot probes: 19,613 of 19,614 measurements
-    reproduced at >= 1e5 (boundary decade 21/22), 378 of 378 in the
-    2026-07-30/31 sub-1e5 census (membership band edges bracketed at
-    k=5 close 69,826..69,980 and k=7 close 97,849..97,912; per-contract
-    inflation windows intersect in (4.9975e-6, 5.0555e-6]).
-
-    The sub-1e5 constant is applied only at mintick 0.01, where it was
-    measured and where a USD and a tick constant coincide: on
-    CAPITALCOM:EURUSD 30m (mintick 1e-5) 5e-6 USD per contract is 0.5 tick,
-    which would reject the 2025-01-03 first entry of UT Bot v2 - ATR Trailing
-    Stop that TV fills.
-
-    This is the gate of the money-sized entry (:func:`_judge_money_entry`).
-    The creation-time check of an order runs :func:`_tick_gate_admits`, whose
-    probes this law reproduces only in part.
-
-    :param equity_ticks: Raw equity tick count (equity / mintick)
-    :param lots: Entry size in lot units
-    :param rfactor: Lots per contract (``syminfo._size_round_factor``)
-    :param unit_cost: Account-currency cost of one contract
-    :param mintick: Tick size
-    :param price: The bar close driving the gate (inflation selector)
-    :return: Granted lot count (``lots`` or ``lots - 1``) or None when the
-        entry is rejected
-    """
-    cost = lots / rfactor * unit_cost / mintick
-    grid = 50.0 if cost >= 1e11 else 5.0 if cost >= 1e10 else 0.5
-    k0, m0 = _ceil_to_grid(cost, grid)
-    m_eff = m0
-    k_off = _price_f32_offset_k(price)
-    # Membership: the threshold inflates only when the close's float32
-    # offset is small relative to the price — offset / price < 3 * 2^-27
-    # with offset = k * ulp32 / 25 reduces to the binade-free predicate
-    # 8 * k < 75 * frac, where price = frac * 2^exp (frac in [0.5, 1)).
-    # Magnitude: 2^-31 relative for closes >= 1e5; below 1e5 an absolute
-    # 5e-6 account currency per contract instead, and the down-step loses
-    # its delta guard (probe census 2026-07-30/31, 378/378 reproduced). The
-    # sub-1e5 constant is only applied at the mintick it was measured on.
-    if (k_off and 8.0 * k_off < 75.0 * math.frexp(price)[0]
-            and (price >= 1e5 or mintick == 0.01)):
-        if price >= 1e5:
-            inflated = cost * (1.0 + 2.0 ** -31)
-            delta = _GATE_DOWN_STEP_DELTA
-        else:
-            inflated = cost + lots / rfactor * (5e-6 / mintick)
-            delta = 0.0
-        k_eff, m_eff = _ceil_to_grid(inflated, grid)
-        if k_eff % 2 == 0 and m_eff - inflated > delta:
-            down = m_eff - grid
-            if not (down == m0 == cost):
-                m_eff = max(m0, down)
-    if equity_ticks >= m_eff:
-        return lots
-    if equity_ticks >= m0:
-        return None
-    if k0 % 2 == 0:
-        return None
-    return lots - 1
 
 
 # noinspection PyShadowingNames
@@ -8228,11 +8071,8 @@ def _tick_gate_admits(equity: float, lots: int, rfactor: float, point_value: flo
       0.1 to 0.27) 212, BINANCE:LTCUSDT 30m (prices 31 to 75) 191 and
       BINANCE:ETHUSDT 30m (prices 1280 to 2800) 214.
 
-    The float32 membership and the 2^-31 inflation the money-sized gate
-    (:func:`_gate_entry_lots`) was fitted with score 222 of 284 and 266 of 313
-    on the two BTC probes. Not measured: a point value other than 1 (taken as
-    part of the value), margin ratios other than 1 and 0.5, and resting
-    orders.
+    Not measured: a point value other than 1 (taken as part of the value),
+    margin ratios other than 1 and 0.5, and resting orders.
 
     :param equity: The raw equity in account currency
     :param lots: Entry size in lot units
@@ -8297,120 +8137,6 @@ def _fill_margin_refused(equity: float, margin: float) -> bool:
     unit = Decimal(1).scaleb(need.adjusted() - 9)
     return (Decimal(repr(equity)).quantize(unit, rounding=ROUND_HALF_UP)
             < need.quantize(unit, rounding=ROUND_FLOOR))
-
-
-def _judge_money_entry(size: float, price: float, market: bool = False,
-                       money: float | None = None) -> float:
-    """Apply TV's big-money sizing and margin gate to a money-sized entry.
-
-    From 1e7 account-currency units of order money upward (equivalently 1e9
-    ticks at mintick 0.01; the gate is bracketed in (9.0e6, 1.01e7] and is
-    indistinguishable between the two at mintick 0.01) TV re-judges the
-    floor-sized quantity: when the truncated money tick count reaches one
-    grid unit below the NEXT lot's quantized cost, the gate is evaluated at
-    that larger size (which its own cost then always exceeds, so the outcome
-    is the parity branch: reject or fill the floor size); otherwise the gate
-    runs at the floor size directly. See :func:`_gate_entry_lots` for the
-    gate itself and the measurement provenance.
-
-    The budget itself is quantized at the sizing source for every magnitude:
-    ``_default_entry_qty`` floors from ``_sig10_money(money)``, whose
-    10-significant-digit decimal grid reproduces every snap edge measured
-    below 1e7 by one-shot equity-injection sweeps on BINANCE:BTCUSDT 30m (the
-    0.05-tick edges of the 2026-07-08 cost cluster at [1e8, 1.16e8] ticks
-    including the 1.25e8 ON point the band model could not map, and the
-    0.005-tick Fabio Pro Scalper bisection edge at money ticks
-    12451249.295 on 2026-07-10) as half of that decimal grid in ticks, and it
-    carries the four big-money sizing events of the wild corpus script
-    `Fractal Breakout Strategy [KL]` (5% of a 1e9 account, so 5e7 of budget)
-    that the raw quotient misses -- three one-lot snaps on 2025-03-11 05:30,
-    2026-01-31 08:00 and 2026-03-29 10:00, plus the 2026-08-25 18:30 entry
-    whose raw budget lands 0.05 tick under its own cost ceiling and which
-    TradingView fills at the full 632.93356 contracts.
-
-    A quantized size then faces the ordinary
-    creation-time margin check at the placement close: at 100%
-    percent_of_equity sizing the snapped cost always exceeds equity, so the
-    entry cancels at placement even when the fill open would fit (measured:
-    the Gaussian Channel razor cancel and the 2025-01-02 19:30 flat100 probe
-    cancel, where the open HAD gapped down far enough) — which is how the
-    Gaussian Channel corpus divergence resolves. In the tick regime
-    (:func:`_in_tick_regime`) that check is the big-money gate itself, and a
-    reversal it rejects keeps its closing leg
-    (see :func:`_suppress_opening_leg`).
-
-    :param size: Signed floor-sized quantity in contracts
-    :param price: The sizing/gate price (placement close for market entries,
-        fill price for price-based orders resolving at execution)
-    :param market: True when judging a market entry at placement (enables
-        the sub-1e7 last-lot drop; price-based fills keep the plain floor)
-    :param money: Placement-frozen money budget of a deferred fill; None
-        derives the budget from the current equity (market entries)
-    :return: The granted signed quantity, or 0.0 when the entry is rejected
-    """
-    budget = _default_entry_budget(price)
-    if budget is None:
-        return size
-    if money is None:
-        money = budget[0]
-    unit_cost = budget[1]
-    mintick = syminfo.mintick
-    if not mintick or mintick <= 0:
-        return size
-    rfactor = syminfo._size_round_factor  # noqa
-    lots = round(abs(size) * rfactor)
-    if lots <= 0:
-        return size
-    if money < 1e7:
-        if not market:
-            return size
-        # Sub-1e7 last-lot drop: on a bar whose sizing price is an ODD number
-        # of ticks TV inflates the floored size's cost by 2^-33 and drops one
-        # lot when the money no longer covers it (resize, not cancel) — the
-        # sub-1e7 mirror of the >=1e7 MASTER-X s-slope inflation. Measured by
-        # 20 one-shot equity-injection probes on BINANCE:BTCUSDT 30m
-        # (2026-08-13, SuperTrend d6fba11d fork): on the 2026-03-23 11:00 bar
-        # (C=70702.57, 7070257 ticks, odd) the drop edge is bracketed in
-        # relative headroom (1.10e-10, 1.17e-10] around 2^-33 = 1.164e-10,
-        # while the 2026-07-14 12:30 bar (C=63960.00, even ticks) fills even
-        # at 0.8e-10 headroom. Slope selector below C<1e5 beyond these two
-        # bars is unmeasured; even-tick bars are treated as s=0.
-        # Both measured bars sit near 7e6 ticks; BINANCE:SHIBUSDT refutes the
-        # drop far below that (odd closes of 967..1038 ticks fill the full
-        # floored size even at 5e-12 relative headroom), so the mechanism is
-        # scoped to the measured magnitude until more bars are mapped.
-        if lots > 1 and round(price / mintick) % 2 == 1 and price / mintick >= 1e6:
-            floor_cost = lots / rfactor * unit_cost
-            # The drop was measured in the regime where the floored size's
-            # cost sits at or below the raw budget; a size floored from the
-            # sig10-rounded-UP budget has floor_cost above the raw money and
-            # is NOT dropped.
-            if floor_cost <= money < floor_cost * (1.0 + 2.0 ** -33):
-                lots -= 1
-                sign = 1.0 if size > 0 else -1.0
-                size = sign * lots / rfactor
-        # The sub-1e7 snap-up to the next lot is the half-grid image of the
-        # 10-significant-digit money quantization and now happens at the
-        # source: ``_default_entry_qty`` sizes from ``_sig10_money(money)``,
-        # so a budget within half a decimal grid unit below the next lot's
-        # cost already floors to the larger size (and one just above a lot
-        # boundary correctly rounds DOWN, which the one-way snap never
-        # could). The 0.05/0.005 tick edges measured on BINANCE:BTCUSDT
-        # (2026-07-08/10: the 1.0200e8/1.1575e8 cost cluster, the Fabio Pro
-        # Scalper 12451249.295 bisection, the flat100 and Gaussian Channel
-        # razor cancels) are exactly that half grid in ticks.
-        return size
-    money_ticks = _money_ticks(money, mintick)
-    next_cost = (lots + 1) / rfactor * unit_cost / mintick
-    next_grid = 50.0 if next_cost >= 1e11 else 5.0 if next_cost >= 1e10 else 0.5
-    _, next_m0 = _ceil_to_grid(next_cost, next_grid)
-    if math.floor(money_ticks) >= next_m0 - next_grid:
-        lots += 1
-    granted = _gate_entry_lots(money_ticks, lots, rfactor, unit_cost, mintick, price)
-    if granted is None or granted <= 0:
-        return 0.0
-    sign = 1.0 if size > 0 else -1.0
-    return sign * granted / rfactor
 
 
 # noinspection PyProtectedMember,PyShadowingNames,PyShadowingBuiltins,unused-parameter,DuplicatedCode
@@ -8494,7 +8220,6 @@ def entry(id: str, direction: direction.Direction, qty: int | PyneFloat = na_flo
     # 240m, slippage=5: close+signed-slip fits 47/47 sized entries, raw
     # close only 44/47 — the misses are all one lot step high).
     deferred_default = not (qty == qty)  # is_na_arg
-    market_sizing_price: float | None = None
     exec_price = 0.0  # only meaningful when deferred_default
     if deferred_default:
         exec_price = position.c
@@ -8507,19 +8232,17 @@ def entry(id: str, direction: direction.Direction, qty: int | PyneFloat = na_flo
             slippage = lib._script.slippage
             if slippage > 0 and isinstance(position, SimPosition):
                 exec_price = float(exec_price) + direction_sign * syminfo.mintick * slippage
-            market_sizing_price = float(exec_price)
         qty = _default_entry_qty(exec_price)
 
     # qty must be a positive FINITE number. The range test also drops NaN and
     # infinity, which a plain ``qty <= 0.0`` test lets through: default sizing
     # hands back NaN when it has nothing to compute from (an na
     # ``default_qty_value``, or an equity gone NaN), and both non-finite values
-    # then blow up the integer conversion inside ``_size_round`` /
-    # ``_judge_money_entry``, halting the whole script. An unsizable order is
-    # dropped like a zero-sized one below. This is PyneCore robustness, not a
-    # TradingView rule: ``default_qty_value`` is a const float that rejects na at
-    # compile time (CE10034 on a TV probe), so a compiled script cannot reach
-    # this state -- hand-written Pyne code can.
+    # then blow up the integer conversion inside ``_size_round``, halting the
+    # whole script. An unsizable order is dropped like a zero-sized one below.
+    # This is PyneCore robustness, not a TradingView rule: ``default_qty_value``
+    # is a const float that rejects na at compile time (CE10034 on a TV probe),
+    # so a compiled script cannot reach this state -- hand-written Pyne code can.
     # An explicit qty of exactly 0 is NOT dropped here: TradingView treats it as
     # a quantity that snaps to zero lots (see below), so it still reverses an
     # opposite position and still removes the pending order of the same id.
@@ -8576,21 +8299,6 @@ def entry(id: str, direction: direction.Direction, qty: int | PyneFloat = na_flo
                 position._remove_order(existing_entry)
             return
 
-    # Market entries keep their placement-close sizing (price-based orders
-    # re-resolve at fill), so the big-money sizing gate is judged here. A
-    # sub-1e7 snapped-up size deliberately falls through to the creation-time
-    # margin check below: TV cancels a snapped entry whose snapped cost can
-    # no longer be margined at the placement close even when the fill open
-    # would permit it (measured: the Gaussian Channel razor cancel at
-    # 100% sizing, and the 2025-01-02 19:30 flat100 probe cancel where the
-    # open HAD gapped down far enough to fit).
-    if market_sizing_price is not None:
-        size = _judge_money_entry(float(size), market_sizing_price, market=True)
-        if size == 0.0:
-            _suppress_opening_leg(position, id, direction_sign, oca_name, oca_type,
-                                  comment, alert_message)
-            return
-
     # Creation-time margin check for entry orders (TradingView backtest behavior).
     # TV cancels an entry order it cannot open: required margin is evaluated at
     # the CURRENT price (the "LastPrice" of its margin formula), with the order
@@ -8634,17 +8342,14 @@ def entry(id: str, direction: direction.Direction, qty: int | PyneFloat = na_flo
             # From 1e9 equity ticks upward (see _in_tick_regime) TV runs this
             # creation-time check as a quantized gate (see _tick_gate_admits):
             # the order is cancelled unless the equity reaches the grid
-            # threshold of the required margin. A money-sized market entry
-            # already passed _judge_money_entry and is judged here once more;
-            # the two gates were measured apart, and no corpus row shows this
-            # one refusing a size the other granted. Explicit-qty and resting
-            # orders are judged only here (the placement estimate —
-            # price-based orders re-size at fill).
+            # threshold of the required margin. At 100% of equity a budget that
+            # rounded up can buy a size the raw equity does not cover, which is
+            # refused here. A price-based order is judged on its placement
+            # estimate and re-sized at the fill.
             # Measured on BINANCE:BTCUSDT 30m: Hybrid 2025-08-25 05:00
             # (equity 18.58M, surplus 0.19 tick) was rejected on TV and
             # refilled one bar later; MAB corpus entries at 1.06M/1.32M
-            # equity fill despite the same tick geometry, bracketing the gate
-            # below 1e7 together with the sizing-law gate in (9.0e6, 1.01e7].
+            # equity fill despite the same tick geometry.
             # The tick grid below divides an account-currency equity by the SYMBOL's
             # mintick. That was measured on a chart whose quote currency is the account
             # currency, so the mismatch never showed; with an account rate != 1 the grid's
@@ -9618,7 +9323,6 @@ def order(id: str, direction: direction.Direction, qty: int | PyneFloat = na_flo
     # executable (including slippage, see strategy.entry), the limit/stop
     # price while it rests.
     deferred_default = not (qty == qty)  # is_na_arg
-    market_sizing_price: float | None = None
     exec_price = 0.0  # only meaningful when deferred_default
     if deferred_default:
         exec_price = float(lib.close)
@@ -9631,7 +9335,6 @@ def order(id: str, direction: direction.Direction, qty: int | PyneFloat = na_flo
             slippage = lib._script.slippage
             if slippage > 0 and isinstance(position, SimPosition):
                 exec_price += direction_sign * syminfo.mintick * slippage
-            market_sizing_price = exec_price
         qty = _default_entry_qty(exec_price)
 
     # qty must be a non-negative finite number; an unsizable NaN or infinite qty
@@ -9661,13 +9364,6 @@ def order(id: str, direction: direction.Direction, qty: int | PyneFloat = na_flo
             existing_order = position.entry_orders.get(id)
             if existing_order is not None:
                 position._remove_order(existing_order)
-            return
-
-    # Market orders keep their placement-close sizing (price-based orders
-    # re-resolve at fill), so the big-money sizing gate is judged here.
-    if market_sizing_price is not None:
-        size = _judge_money_entry(float(size), market_sizing_price)
-        if size == 0.0:
             return
 
     # Create the order with _order_type_normal

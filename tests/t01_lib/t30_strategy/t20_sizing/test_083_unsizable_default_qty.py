@@ -66,9 +66,9 @@ def __test_unsizable_qty_places_no_order__(script_path, module_key):
     """
     Every unsizable placement is skipped, and the run survives it.
 
-    Before the fix the very first entry raised ValueError from the size rounding
-    inside ``_judge_money_entry``, so the strategy never reached bar 1; the
-    infinite quantities raised OverflowError from the same rounding.
+    Without the skip the very first entry raises ValueError from the size
+    rounding, so the strategy never reaches bar 1; the infinite quantities raise
+    OverflowError from the same rounding.
     """
     import sys
     from pathlib import Path
