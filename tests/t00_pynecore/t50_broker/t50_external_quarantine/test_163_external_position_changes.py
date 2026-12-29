@@ -32,7 +32,14 @@ import pytest
 
 from pynecore import lib
 from pynecore.core.broker import sync_engine as sync_engine_module
+from pynecore.core.broker.attached_stop import (
+    ATTACHED_STOP_FIRED,
+    attached_stop_extras,
+    mark_attached_stop,
+)
 from pynecore.core.broker.models import (
+    AttachedStop,
+    CapabilityLevel,
     DispatchEnvelope,
     EntryIntent,
     ExchangeCapabilities,
@@ -1260,6 +1267,41 @@ def __test_a_late_fill_of_the_adopted_reduction_is_not_booked_twice__(tmp_path: 
         assert engine._adopted_reduction_qty == 0.0  # noqa: SLF001
         engine.reconcile()
         assert pos.size == pytest.approx(0.6)
+        ctx.close()
+
+
+class _AttachingBroker(_Broker):
+    """A venue whose market entries carry the script's stop."""
+
+    @staticmethod
+    def get_capabilities() -> ExchangeCapabilities:
+        return ExchangeCapabilities(market_entry_stop=CapabilityLevel.NATIVE)
+
+
+def __test_a_late_fill_of_an_attached_stop_is_not_booked_twice__(tmp_path: Path) -> None:
+    """The stop an entry carried fired in a stream gap; no exit of the run answers for it."""
+    with BrokerStore(tmp_path / "broker.sqlite", plugin_name=PLUGIN) as store:
+        ctx = _open_ctx(store)
+        _entry_row(ctx, "row-l", "L", 1.0, extras=attached_stop_extras(
+            AttachedStop(exit_id="L-X", level=49_000.0, reference=50_000.0)))
+        broker = _AttachingBroker(position=_long(1.0))
+        engine, pos = _engine(broker, ctx)
+        engine.reconcile()
+        _go_periodic(engine)
+        broker.position = _long(0.6)
+        _confirm_shrink(engine)
+        assert pos.size == pytest.approx(0.6)
+
+        row = ctx.get_order("row-l")
+        assert row is not None
+        mark_attached_stop(ctx, row, ATTACHED_STOP_FIRED)
+        engine._event_queue.put(_exit_fill(0.4, leg_type=LegType.STOP_LOSS))  # noqa: SLF001
+        engine.reconcile()
+        assert pos.size == pytest.approx(0.6), "held, not booked"
+        _settle_held_reduction_fills(engine)
+
+        assert pos.size == pytest.approx(0.6)
+        assert _settled(ctx) == ['already_booked']
         ctx.close()
 
 

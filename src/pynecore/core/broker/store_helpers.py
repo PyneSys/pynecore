@@ -31,10 +31,11 @@ from collections.abc import Iterable, Iterator, Mapping, Sequence
 from time import time as epoch_time
 from typing import Any, TYPE_CHECKING
 
+from pynecore.core.broker.attached_stop import attached_stop_extras
 from pynecore.types.strategy import ADOPTED_STARTUP_EXTRA_KEY
 
 if TYPE_CHECKING:
-    from pynecore.core.broker.models import PositionLeg
+    from pynecore.core.broker.models import AttachedStop, PositionLeg
     from pynecore.core.broker.ownership_journal import OwnershipJournal
     from pynecore.core.broker.storage import OrderRow, RunContext
 
@@ -861,6 +862,7 @@ def create_entry_order_row(
         pine_entry_id: str,
         kind: str,
         order_type: str,
+        attached_stop: 'AttachedStop | None' = None,
 ) -> None:
     """Insert the initial ``submitted`` row for an entry dispatch.
 
@@ -883,6 +885,8 @@ def create_entry_order_row(
     :param order_type: The ``OrderType`` enum's ``.value`` (``'market'``,
         ``'limit'``, ``'stop'``). Persisted into extras so recovery can
         replay an entry without re-deriving it from the intent.
+    :param attached_stop: The stop loss the order is sent with, ``None`` when
+        it goes out without one.
     """
     if kind not in (ENTRY_KIND_POSITION, ENTRY_KIND_WORKING):
         raise ValueError(
@@ -916,7 +920,7 @@ def create_entry_order_row(
         state=STATE_SUBMITTED,
         intent_key=intent_key,
         pine_entry_id=pine_entry_id,
-        extras={'kind': kind, 'order_type': order_type},
+        extras={'kind': kind, 'order_type': order_type, **attached_stop_extras(attached_stop)},
     )
 
 

@@ -111,6 +111,7 @@ from time import time_ns
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING
 
+from pynecore.core.broker.attached_stop import attached_stop_of
 from pynecore.core.broker.emulator import (
     LegClose,
     aggregate_positions,
@@ -2089,8 +2090,7 @@ class OneWayEmulator:
             prior_row = self._own_active_row(own_coid)
             # Judged before this attach writes its own row: a leg none of
             # whose rows records a venue bracket of this run holds none.
-            venue_bracket_possible = self._leg_venue_bracket_possible(
-                intent.symbol, leg.leg_id)
+            venue_bracket_possible = self._leg_venue_bracket_possible(leg)
             create_bracket_ownership_row(
                 self._ownership,
                 coid=own_coid,
@@ -2500,7 +2500,7 @@ class OneWayEmulator:
         if confirmed is not None:
             venue_bracket_possible = confirmed[0] != _LegLevels()
         elif venue_bracket_possible is None:
-            venue_bracket_possible = self._leg_venue_bracket_possible(leg.symbol, leg.leg_id)
+            venue_bracket_possible = self._leg_venue_bracket_possible(leg)
         if venue_bracket_possible:
             await self._amend_leg(
                 port, leg.symbol, leg.leg_id, side, _LegLevels(), coid,
@@ -2603,14 +2603,23 @@ class OneWayEmulator:
                 levels.tp_price, levels.sl_price, levels.trail_offset,
             )
 
-    def _leg_venue_bracket_possible(self, symbol: str, leg_id: str) -> bool:
-        """May ``leg_id`` hold a venue bracket this run wrote, going by its ownership rows?
+    def _leg_venue_bracket_possible(self, leg: PositionLeg) -> bool:
+        """May ``leg`` hold a venue bracket this run wrote, going by the journal?
 
         ``True`` when a live ownership row of the leg (``active`` or
         ``clearing``) lacks the software flag: its attach wrote a venue
-        bracket, or the flag was dropped ahead of one. A leg without any row
-        was never written by this run.
+        bracket, or the flag was dropped ahead of one. ``True`` as well while
+        the stop its entry order carried
+        (:class:`~pynecore.core.broker.attached_stop.AttachedStopRecord`) can
+        still stand on it. Any other leg was never written by this run.
         """
+        symbol, leg_id = leg.symbol, leg.leg_id
+        if self._store_ctx is not None:
+            for row in self._store_ctx.iter_live_orders():
+                attached = attached_stop_of(row)
+                if (attached is not None and attached.standing and row.side == leg.side
+                        and leg.entry_id in (None, row.pine_entry_id)):
+                    return True
         for row in iter_active_bracket_ownerships(self._ownership):
             extras = row.extras or {}
             if (row.symbol == symbol
@@ -5186,6 +5195,10 @@ class OneWayEmulator:
             leave it live (:meth:`run_reversal` absorbs the unsent one).
         :return: The orders the open produced; empty when it did not open.
         """
+        # A recovery pass drops the open when the venue refuses it, so nothing
+        # that is not the entry itself may cause a refusal: it goes out without
+        # the stop its entry was given.
+        envelope = replace(envelope, intent=replace(envelope.intent, attached_stop=None))
         if entry_coid is not None:
             if self._store_ctx is None:
                 # The in-memory counterpart of ``place_leg``'s persist-first

@@ -897,6 +897,7 @@ class DispatchJournal:
                 pine_entry_id=intent.pine_id,
                 kind=kind,
                 order_type=intent.order_type.value,
+                attached_stop=intent.attached_stop,
             )
             submit_payload = {'kind': kind, 'order_type': intent.order_type.value}
             if audit_payload:

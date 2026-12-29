@@ -1275,6 +1275,25 @@ class BrokerPlugin(LiveProviderPlugin[BrokerConfigT], ABC):
             "get_residual_orders_after_bracket_attach_reject()"
         )
 
+    async def clear_attached_stop(self, client_order_id: str) -> bool:
+        """Remove the stop loss an entry order carried from the position it opened.
+
+        The engine calls it when the script withdrew the exit the stop came from
+        before that exit reached the venue. Repeating it is harmless: a stop or a
+        position that is already gone counts as removed.
+
+        :param client_order_id: The id the entry was sent under; its journal row
+            holds the stop (:func:`~pynecore.core.broker.attached_stop.attached_stop_of`).
+        :return: ``True`` once the position is seen without the stop, ``False``
+            to be asked again on the next sync.
+        :raises NotImplementedError: Unless overridden. A plugin that declares
+            :attr:`~ExchangeCapabilities.market_entry_stop` must override it.
+        """
+        raise NotImplementedError(
+            "clear_attached_stop() must be overridden by plugins that declare "
+            "market_entry_stop"
+        )
+
     # === Modify (upsert/replace) ===
 
     async def modify_entry(

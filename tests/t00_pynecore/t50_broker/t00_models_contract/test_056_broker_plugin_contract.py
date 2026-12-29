@@ -318,6 +318,21 @@ def __test_amend_declared_without_modify_override__():
     assert errors == []
 
 
+@pytest.mark.parametrize("level", [CapabilityLevel.NATIVE, CapabilityLevel.PARTIAL_NATIVE])
+def __test_entry_stop_declared_without_its_removal__(level):
+    """A stop sent with the entry needs clear_attached_stop overridden."""
+    class _StopClaim(_ConformingPlugin):
+        capabilities = _caps(market_entry_stop=level)
+
+    class _Clearing(_StopClaim):
+        async def clear_attached_stop(self, client_order_id):
+            return True
+
+    errors, _ = validate_plugin_contract(_StopClaim())
+    assert len(errors) == 1 and 'clear_attached_stop' in errors[0]
+    assert validate_plugin_contract(_Clearing()) == ([], [])
+
+
 # === Override pairs ===
 
 

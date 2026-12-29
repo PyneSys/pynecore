@@ -128,6 +128,11 @@ class ExchangeOrderRejectedError(BrokerError):
         quarantining. For a single-level STOP or LIMIT entry it means the
         quote already crossed the entry level, which Pine fills at once: the
         engine sends the entry at market instead of dropping the signal.
+    :ivar attached_stop_refused: ``True`` when the venue refused an entry
+        because of the stop loss it carried
+        (:attr:`~EntryIntent.attached_stop`), and nothing opened. The engine
+        sends the entry once more without the stop: a protective level must
+        never cost the script its entry.
     """
 
     def __init__(
@@ -136,10 +141,12 @@ class ExchangeOrderRejectedError(BrokerError):
             order: 'ExchangeOrder | None' = None,
             *,
             level_crossed: bool = False,
+            attached_stop_refused: bool = False,
     ) -> None:
         super().__init__(message)
         self.order = order
         self.level_crossed = level_crossed
+        self.attached_stop_refused = attached_stop_refused
 
 
 class InsufficientMarginError(ExchangeOrderRejectedError):

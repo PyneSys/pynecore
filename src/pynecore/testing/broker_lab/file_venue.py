@@ -28,6 +28,9 @@ class WorkingOrder:
         fills, the others shrink by.
     :ivar status: ``"open"``, ``"filled"`` or ``"cancelled"``.
     :ivar cancelled_by: ``"owner"`` or ``"venue"``.
+    :ivar stop: The stop loss the order carries: what it opens is protected at
+        this price from its execution on.
+    :ivar parent: On such a stop, the id of the order that carried it.
     """
 
     id: str
@@ -42,6 +45,8 @@ class WorkingOrder:
     status: str = "open"
     cancelled_by: str | None = None
     ts_ms: int = 0
+    stop: float | None = None
+    parent: str | None = None
 
     @property
     def remaining(self) -> float:
@@ -155,6 +160,15 @@ class FileVenue:
         self._write(book)
         return cancelled
 
+    def drop_carried_stop(self, client_id: str) -> None:
+        """Take the stop off the position the order with this client id opened."""
+        book = self._read()
+        carriers = {order.id for order in book.orders if order.client_id == client_id}
+        for order in book.orders:
+            if order.status == "open" and order.parent in carriers:
+                order.status, order.cancelled_by = "cancelled", "owner"
+        self._write(book)
+
     # === What the market does ===
 
     def execute(self, order_id: str, price: float, qty: float | None = None) -> VenueExecution:
@@ -220,6 +234,13 @@ class FileVenue:
                 book.entry_price = (abs(before) * book.entry_price + qty * price) / abs(after)
             book.position = after
         self._settle_siblings(book, order, qty)
+        if order.stop is not None and book.position * signed > 0.0:
+            book.serial += 1
+            book.orders.append(WorkingOrder(
+                id=f"o{book.serial}", client_id=None,
+                side="sell" if order.side == "buy" else "buy",
+                qty=min(qty, abs(book.position)), kind="stop", price=order.stop,
+                reduce_only=True, ts_ms=execution.ts_ms, parent=order.id))
         return execution
 
     @staticmethod

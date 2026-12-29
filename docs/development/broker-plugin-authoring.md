@@ -985,6 +985,49 @@ raw exchange support:
   below the venue position it is written on, `SOFTWARE` when the venue
   bracket always covers the whole position (see "Protecting less than the
   whole leg" below). Leaving it `UNSUPPORTED` behaves like `SOFTWARE`.
+- `market_entry_stop`: declare it when a MARKET entry can carry the
+  script's stop loss (see "A stop sent with the entry" below). `NATIVE`
+  when the stop belongs to the position that entry opens and to nothing
+  else; `PARTIAL_NATIVE` when the venue keeps one stop for the whole
+  position, so only an entry from flat may carry one. The engine attaches
+  no stop at any other level. The level may depend on the account and is
+  read at every entry, so return the right one once you are connected.
+
+### A stop sent with the entry
+
+A script that calls `strategy.exit()` on the bar of its entry has already
+said where the stop is. Without `market_entry_stop` the engine can write it
+only after the entry filled, so the position is unprotected in between, and
+stays so if the connection drops at that moment. With the capability
+declared, the engine fills `EntryIntent.attached_stop` and the plugin sends
+it as a field of the entry order.
+
+The attached stop is temporary. The exit is dispatched after the fill as
+always, and replaces it. The plugin has five duties:
+
+- **Journal it before the send**: pass the stop as sent to
+  `create_entry_order_row(attached_stop=...)`. After a restart or a lost
+  answer the row is the only proof that the stop is the bot's own.
+- **Send what the venue asks for**: `AttachedStop.distance` is set when the
+  script gave the stop in ticks (`loss=`), `level` always is. A venue that
+  measures the stop from the fill needs a distance, others take the level.
+- **Tell the protection guard** (1b). The guard expects no protection on a
+  freshly filled position, so an unannounced stop there reads as someone
+  else's. Do not require it either: a venue may drop a stop that is too
+  close to the price without a word. Accept the position as bare until a
+  view shows the stop, then hold it as the bot's own
+  (`mark_attached_stop(..., ATTACHED_STOP_SEEN)`).
+- **Report a refusal the stop caused** with
+  `ExchangeOrderRejectedError(attached_stop_refused=True)`, only when
+  nothing opened. The engine then sends the entry once more without it.
+- **Override `clear_attached_stop()`**. The engine calls it when the script
+  withdrew the exit before that exit reached the venue.
+
+A fire of the attached stop is the exit it stands in for: report it with
+`pine_id` set to `AttachedStop.exit_id`, `from_entry` to the entry's id and
+`leg_type=LegType.STOP_LOSS`. Where the exit's stop is an order of its own
+and not the position's stop, the plugin removes the attached one once the
+exit's stop leg is confirmed, never before.
 
 ## Idempotency: the client-order-id chain
 
@@ -1984,6 +2027,7 @@ turns the machine-checkable slice of this guide into fail-fast errors:
 | `idempotency=UNSUPPORTED`                                               | error    |
 | Supported `watch_orders` capability without method override             | error    |
 | `NATIVE` / `PARTIAL_NATIVE` `amend_order` without a `modify_*` override | error    |
+| Declared `market_entry_stop` without a `clear_attached_stop` override   | error    |
 | Non-`None` `position_port` missing port methods                         | error    |
 | Non-`None` `spot_inventory_port` missing port members                   | error    |
 | Spot port set with an invalid `on_inventory_conflict` policy            | error    |

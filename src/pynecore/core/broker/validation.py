@@ -268,7 +268,9 @@ def validate_plugin_contract(
       sites); a supported ``watch_orders`` needs the method actually
       overridden; a NATIVE / PARTIAL_NATIVE ``amend_order`` claim needs at
       least one of ``modify_entry`` / ``modify_exit`` overridden (the
-      inherited defaults are cancel+recreate, which the declaration denies).
+      inherited defaults are cancel+recreate, which the declaration denies);
+      a NATIVE / PARTIAL_NATIVE ``market_entry_stop`` needs
+      :meth:`~pynecore.core.plugin.broker.BrokerPlugin.clear_attached_stop`.
     - **Idempotency floor** — ``idempotency=UNSUPPORTED`` means restart /
       timeout retries can double-fill; live trading is refused
       (:class:`CapabilityLevel` documents this rejection, this is where it
@@ -369,6 +371,17 @@ def validate_plugin_contract(
             f"inherited defaults are cancel+recreate (an unprotected window "
             f"the declaration claims not to have). Override at least one "
             f"with the exchange's in-place amend, or declare SOFTWARE."
+        )
+
+    if ('market_entry_stop' not in bad_fields
+            and caps.market_entry_stop in (
+                CapabilityLevel.NATIVE, CapabilityLevel.PARTIAL_NATIVE)
+            and not overridden('clear_attached_stop')):
+        errors.append(
+            f"{name} declares market_entry_stop={caps.market_entry_stop.name} but "
+            f"does not override clear_attached_stop() — the stop an entry carried "
+            f"could not be removed once the script withdraws its exit. Implement "
+            f"it, or declare UNSUPPORTED."
         )
 
     # --- Client-id budget ---

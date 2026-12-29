@@ -10,7 +10,9 @@ are journaled before the startup reconcile reads the position and delivered as
 ``PYNE_LAB_DIE_AT`` names the point at which the process kills itself. With
 ``PYNE_LAB_DELIVERY=startup`` the first read of the position fails and the next one
 waits for the executions of the downtime, so the engine books them in its startup
-reconcile; otherwise they usually wait for the first live bar.
+reconcile; otherwise they usually wait for the first live bar. With
+``PYNE_LAB_ATTACH=1`` a market entry carries the script's stop, which the plugin
+takes off once the exit's own stop rests.
 """
 
 import asyncio
@@ -21,6 +23,13 @@ from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from pathlib import Path
 
+from pynecore.core.broker.attached_stop import (
+    ATTACHED_STOP_FIRED,
+    ATTACHED_STOP_SEEN,
+    attached_stop_extras,
+    attached_stop_of,
+    mark_attached_stop,
+)
 from pynecore.core.broker.exceptions import ExchangeConnectionError
 from pynecore.core.broker.idempotency import KIND_CLOSE, KIND_ENTRY, KIND_EXIT_SL, KIND_EXIT_TP
 from pynecore.core.broker.models import (
@@ -98,6 +107,7 @@ class RestartLabPlugin(BrokerPlugin[RestartLabConfig]):
         self._venue = FileVenue(Path(os.environ["PYNE_LAB_VENUE"]), fee_per_unit=FEE_PER_UNIT)
         self._account_id = "restart-lab-account"
         self._legs_apart = os.environ.get("PYNE_LAB_LEGS") == "apart"
+        self._attaches = os.environ.get("PYNE_LAB_ATTACH") == "1"
         self._connected = False
         self._last_open_ms = 0
         self._journaled: set[str] = set()
@@ -167,11 +177,14 @@ class RestartLabPlugin(BrokerPlugin[RestartLabConfig]):
     def _journal_sent(self, envelope: DispatchEnvelope, coid: str, order: WorkingOrder,
                       **fields) -> None:
         store = self._store
+        intent = envelope.intent
+        attached = intent.attached_stop if isinstance(intent, EntryIntent) else None
         store.release_inherited_dispatch(coid)
         store.reopen_order(coid)
         store.upsert_order(
             coid, symbol="LABUSD", side=order.side, qty=order.qty, filled_qty=0.0,
-            state="submitted", intent_key=envelope.intent.intent_key, extras={}, **fields)
+            state="submitted", intent_key=intent.intent_key,
+            extras=attached_stop_extras(attached), **fields)
 
     def _journal_landed(self, order: WorkingOrder) -> None:
         coid = str(order.client_id)
@@ -207,10 +220,19 @@ class RestartLabPlugin(BrokerPlugin[RestartLabConfig]):
             "pine_id": row.pine_entry_id if row is not None else None,
             "from_entry": row.from_entry if row is not None else None,
         }
+        if order.parent is not None:
+            carrier = self._store.find_by_ref("order_id", order.parent)
+            assert carrier is not None
+            carried = attached_stop_of(carrier)
+            assert carried is not None
+            record["pine_id"] = carried.stop.exit_id
+            record["from_entry"] = carrier.pine_entry_id
+            mark_attached_stop(self._store, carrier, ATTACHED_STOP_FIRED)
         if leg is LegType.ENTRY:
             assert row is not None
             self._store.upsert_order(row.client_order_id, exchange_order_id=order.id,
                                      state="confirmed", filled_qty=row.filled_qty + execution.qty)
+            mark_attached_stop(self._store, row, ATTACHED_STOP_SEEN)
         else:
             self._retire(execution.side, execution.qty, record["from_entry"])
             if row is not None and order.status == "filled":
@@ -312,7 +334,8 @@ class RestartLabPlugin(BrokerPlugin[RestartLabConfig]):
         while True:
             for event in events:
                 yield event
-                if event.fill_id is not None and event.order.client_order_id is None:
+                if (event.fill_id is not None and event.pine_id is None
+                        and event.order.client_order_id is None):
                     self.report_external_intervention(
                         "somebody else traded the bot's position", {"order": event.order.id},
                         exchange_order_id=event.order.id,
@@ -342,7 +365,9 @@ class RestartLabPlugin(BrokerPlugin[RestartLabConfig]):
         assert isinstance(intent, EntryIntent)
         placed = await self._execute_market(
             envelope, WorkingOrder(id="", client_id=envelope.client_order_id(KIND_ENTRY),
-                                   side=intent.side, qty=intent.qty, kind="market"),
+                                   side=intent.side, qty=intent.qty, kind="market",
+                                   stop=(intent.attached_stop.level
+                                         if intent.attached_stop is not None else None)),
             pine_entry_id=intent.pine_id)
         return [self._exchange_order(placed)]
 
@@ -369,7 +394,16 @@ class RestartLabPlugin(BrokerPlugin[RestartLabConfig]):
         _die_at("exit_sent")
         for order in placed:
             self._journal_landed(order)
+        if intent.sl_price is not None:
+            for row in list(self._store.iter_live_orders()):
+                if row.pine_entry_id == intent.from_entry and attached_stop_of(row) is not None:
+                    self._venue.drop_carried_stop(row.client_order_id)
         return [self._exchange_order(order) for order in placed]
+
+    async def clear_attached_stop(self, client_order_id):
+        self.ensure_venue_writes_allowed("attached stop")
+        self._venue.drop_carried_stop(client_order_id)
+        return True
 
     async def execute_close(self, envelope):
         intent = envelope.intent
@@ -454,4 +488,6 @@ class RestartLabPlugin(BrokerPlugin[RestartLabConfig]):
             fetch_position=CapabilityLevel.NATIVE,
             idempotency=CapabilityLevel.SOFTWARE,
             short_selling=CapabilityLevel.NATIVE,
+            market_entry_stop=(CapabilityLevel.PARTIAL_NATIVE if self._attaches
+                               else CapabilityLevel.UNSUPPORTED),
         )

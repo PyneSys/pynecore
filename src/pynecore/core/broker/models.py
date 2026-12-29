@@ -46,6 +46,7 @@ __all__ = [
     'Quote',
     'VenueTime',
     'ExchangeCapabilities',
+    'AttachedStop',
     'EntryIntent',
     'ExitIntent',
     'CloseIntent',
@@ -821,8 +822,46 @@ class ExchangeCapabilities:
     # that never declares the field is still safe.
     sized_leg_bracket: CapabilityLevel = CapabilityLevel.UNSUPPORTED
 
+    # === Stop attached to the entry order ===
+    # Can a MARKET entry carry the script's stop loss itself
+    # (:attr:`EntryIntent.attached_stop`), so that the position is protected
+    # from its fill on instead of from the exit's own write?
+    # NATIVE = the stop belongs to the position this entry opens and to
+    # nothing else (one venue position per entry): every market entry may
+    # carry one.
+    # PARTIAL_NATIVE = the venue keeps one stop for the whole position, so an
+    # add would move the stop of what is already held: only an entry that
+    # opens a position from flat, with no other entry under way, carries one.
+    # SOFTWARE / UNSUPPORTED = the core never attaches a stop.
+    # A plugin that declares it journals the stop with the entry row before the
+    # send (``create_entry_order_row(attached_stop=...)``), tells its
+    # protection guard about it, implements
+    # ``BrokerPlugin.clear_attached_stop`` and reports a refusal the stop
+    # caused with ``ExchangeOrderRejectedError(attached_stop_refused=True)``.
+    market_entry_stop: CapabilityLevel = CapabilityLevel.UNSUPPORTED
+
 
 # === Pine Script intents ===
+
+@dataclass(frozen=True)
+class AttachedStop:
+    """The stop loss an entry order carries until the script's exit replaces it.
+
+    :ivar exit_id: The ``strategy.exit`` id the stop was taken from; a fire of
+        the stop is booked as that exit.
+    :ivar level: The stop price.
+    :ivar reference: The price the entry was expected to fill at when the stop
+        was chosen.
+    :ivar distance: The distance from the fill price, when the script gave the
+        stop in ticks (``loss=``); ``None`` when it gave a price. A venue that
+        measures the stop from the fill keeps the distance exactly; one that
+        takes a price gets ``level``.
+    """
+    exit_id: str
+    level: float
+    reference: float
+    distance: float | None = None
+
 
 @dataclass(frozen=True)
 class EntryIntent:
@@ -871,6 +910,12 @@ class EntryIntent:
     # (:meth:`~pynecore.core.broker.sync_engine.OrderSyncEngine._resize_waited_dispatch`).
     # ``compare=False``: ``qty`` already carries it.
     flip_qty: float = field(default=0.0, compare=False)
+    # The stop loss to send on the entry order itself, chosen by the sync engine
+    # at the moment of the send (:func:`~pynecore.core.broker.attached_stop.choose_attached_stop`)
+    # and only for a plugin that declares
+    # :attr:`ExchangeCapabilities.market_entry_stop`. ``compare=False``: the
+    # script's exit is the state the diff syncs, this is a stand-in for it.
+    attached_stop: AttachedStop | None = field(default=None, compare=False)
 
     @property
     def intent_key(self) -> str:

@@ -60,7 +60,8 @@ def main():
 #: Bot type -> the size it holds when it is complete, and its trading rules. Every
 #: rule reads only the position, so a restarted bot goes on where the last stopped.
 #: ``once`` places its exit together with the entry and never again, as a script does
-#: that calls ``strategy.exit`` on its signal bar.
+#: that calls ``strategy.exit`` on its signal bar. ``carried`` is the same script on a
+#: venue whose market entries carry the stop.
 _BOTS: dict[str, tuple[float, str]] = {
     "bracket": (2.0, '''
     if strategy.position_size == 0.0:
@@ -70,6 +71,11 @@ _BOTS: dict[str, tuple[float, str]] = {
         strategy.exit("X", from_entry="L", stop=price + STOP, limit=price + FAR)
 '''),
     "once": (2.0, '''
+    if strategy.position_size == 0.0:
+        strategy.entry("L", strategy.{side}, qty=2.0)
+        strategy.exit("X", from_entry="L", stop=close + STOP, limit=close + FAR)
+'''),
+    "carried": (2.0, '''
     if strategy.position_size == 0.0:
         strategy.entry("L", strategy.{side}, qty=2.0)
         strategy.exit("X", from_entry="L", stop=close + STOP, limit=close + FAR)
@@ -133,7 +139,12 @@ def _possible(case: dict[str, Any]) -> bool:
     A bot killed before it sent its exits leaves nothing for the market to trigger,
     and one killed before it sent the stop leaves only the target. The exit of
     ``once`` is known only to the process that placed it until the first leg is sent.
+    The entry of ``carried`` brought its stop, so the market can always reach that.
     """
+    if case["bot"] == "carried":
+        return ((case["end"] != "take_profit_sent" or case["legs"] == "apart")
+                and (case["act"] != "first_target"
+                     or case["end"] not in ("entry_sent", "fill_journaled")))
     if case["end"] in ("entry_sent", "fill_journaled"):
         return (case["act"] in ("nothing", "foreign_close", "foreign_reduce")
                 and case["bot"] != "once")
@@ -147,7 +158,7 @@ class _Bot:
     """One ``pyne run`` process, read line by line."""
 
     def __init__(self, root: Path, metadata: Path, venue: FileVenue, delivery: str,
-                 legs: str, die_at: str = "") -> None:
+                 legs: str, attach: bool, die_at: str = "") -> None:
         self.output: list[str] = []
         inherited = os.environ.get("PYTHONPATH", "")
         self._process = subprocess.Popen(
@@ -160,6 +171,7 @@ class _Bot:
                     part for part in (str(metadata), str(_FIXTURES), inherited) if part),
                 "PYNE_LAB_VENUE": str(venue.path), "PYNE_LAB_DIE_AT": die_at,
                 "PYNE_LAB_DELIVERY": delivery, "PYNE_LAB_LEGS": legs,
+                "PYNE_LAB_ATTACH": str(int(attach)),
                 "PYNE_NO_COLOR_LOG": "1", "PYTHONFAULTHANDLER": "1", "PYTHONUNBUFFERED": "1"})
         self._timer = threading.Timer(_PROCESS_TIMEOUT, self._process.kill)
         self._timer.daemon = True
@@ -269,7 +281,7 @@ def _restart(root: Path, metadata: Path, *, bot: str, side: str, end: str, act: 
     size = _write_bot(root, bot, side)
     venue = FileVenue(root / "venue.json")
     venue.fee_per_unit = 0.25
-    start = partial(_Bot, root, metadata, venue, delivery, legs)
+    start = partial(_Bot, root, metadata, venue, delivery, legs, bot == "carried")
     bots: list[_Bot] = []
 
     def fail(problem: str) -> None:

@@ -153,6 +153,19 @@ strategy.close_all()
 strategy.exit("Exit", "Long", profit=100, loss=50)
 ```
 
+When you trade live, call `strategy.exit()` on the same bar as `strategy.entry()`:
+
+```python
+if long_signal:
+    strategy.entry("Long", strategy.long)
+    strategy.exit("Long exit", "Long", stop=close - 2 * atr, limit=close + 3 * atr)
+```
+
+The stop is then known when the entry is sent. A broker plugin that supports it sends the stop
+with a market entry, and the position is protected from the moment it fills. If the exit is only
+given once `strategy.position_size` has changed, the position stands without a stop until the
+script runs again, and for as long as the connection is down if it drops in between.
+
 For more detailed information on entries and exits, see the
 [strategy reference](/docs/reference/lib/strategy/).
 
