@@ -401,6 +401,35 @@ def __test_exit_reaching_the_venue_replaces_the_attached_stop__(ctx):
     assert broker.clear_calls == []
 
 
+def __test_software_exits_replace_the_attached_stop_only_with_the_failsafe__(ctx):
+    """Software legs stand on no venue: the stop stays until the fail-safe's was taken."""
+    broker, engine, pos = _engine(ctx, partial_exit=CapabilityLevel.SOFTWARE)
+    stops: list[float | None] = []
+    link_up = False
+
+    def dispatch(snapshot):
+        if not link_up:
+            raise ExchangeConnectionError("link down")
+        stops.append(snapshot.stop_level)
+
+    engine.set_native_bracket_dispatcher(dispatch)
+    pos.entry_orders["L"] = _entry_order("L", 1.0)
+    for name in ("X1", "X2"):
+        pos.exit_orders[(name, "L")] = _exit_order("L", -0.5, name, stop=49_000.0)
+    engine.sync(BAR_TS, last_price=PRICE)
+    exits = [key for key in engine._active_intents if key != "L"]
+    assert len(exits) == 2 and all(engine._order_mapping[key] for key in exits)
+    assert _state(ctx, broker) == ATTACHED_STOP_SENT
+    _fill(ctx, broker, engine)
+    engine.sync(BAR_TS + 60_000, last_price=PRICE)
+    assert _state(ctx, broker) == ATTACHED_STOP_SENT
+    link_up = True
+    engine.sync(BAR_TS + 120_000, last_price=PRICE)
+    assert stops == [49_000.0]
+    assert _state(ctx, broker) == ATTACHED_STOP_REPLACED
+    assert broker.clear_calls == []
+
+
 def __test_attached_stop_stays_while_its_exit_has_an_unknown_outcome__(ctx):
     """An exit that may not have landed does not end the stop that protects meanwhile."""
     broker, engine, pos = _engine(ctx, raise_on_next_exit=OrderDispositionUnknownError(

@@ -291,6 +291,11 @@ class NativeStopState:
     # fires. Set ``True`` in :meth:`record_put_success` and reset with the batch
     # in :meth:`_clear_outstanding`.
     batch_put_acked: bool = False
+    # The venue took a stop for this parent at least once: a PUT carrying one was
+    # acknowledged, or a snapshot confirmed one. Never reset with the batch: from
+    # then on the venue carries what the engine wrote there, not the stop the
+    # parent's entry order may have carried itself.
+    stop_landed: bool = False
     # Reason tag for a ``degraded`` state, used to scope automatic recovery. A
     # PUT-failure ``degraded`` (``None``) is re-armed by the bot itself
     # (:meth:`NativeFailsafeManager.heal_degraded`). A confirmation-timeout ``degraded`` may instead recover to
@@ -803,6 +808,8 @@ class NativeFailsafeManager:
         # real acked-but-not-yet-reconciled broker stop that a snapshot must
         # confirm within ``stale_window_ms`` (see :meth:`_tick_confirmation_timeout`).
         state.batch_put_acked = True
+        if state.desired_level is not None:
+            state.stop_landed = True
         # Only drop the queued snapshot when the generation matches —
         # a newer desired might have queued behind it while this PUT was
         # in flight; that one must still be dispatched.
@@ -988,6 +995,8 @@ class NativeFailsafeManager:
         if match:
             state.accept_first_observation = False
             state.last_confirm_ts_ms = now_ms
+            if stop_level is not None:
+                state.stop_landed = True
             # The broker now carries the LATEST desired triple — every
             # outstanding entry (baseline + all dispatched levels) is consumed
             # and must not exempt a later mismatch. Clearing the list also

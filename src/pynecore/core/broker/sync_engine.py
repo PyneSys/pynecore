@@ -5186,7 +5186,6 @@ class OrderSyncEngine:
         if self._resume_pending_ids and self._resume_reassert == {}:
             self._complete_operator_resume()
         self._rearm_exits_without_target()
-        self._settle_attached_stops()
         # Fill-time short-gate safety net AFTER the diff: a cross-restart
         # recovered resting sell lands in ``_order_mapping`` (via
         # :meth:`_verify_pending_dispatches`) but NOT ``_active_intents`` — the
@@ -5235,6 +5234,9 @@ class OrderSyncEngine:
         # no plugin dispatcher is installed or the manager has nothing
         # queued.
         self.drive_native_failsafe(now_ms=self._native_failsafe_now_ms())
+        # After the fail-safe: its stop is what replaces an entry's own stop
+        # when the exits are software legs.
+        self._settle_attached_stops()
         # End-of-sync clear: the defensive-close markers populated during
         # this sync (whether by an ``apply_async_events`` drain on this
         # bar or by the in-line ``_drain_events`` above) have now been
@@ -28086,7 +28088,8 @@ class OrderSyncEngine:
 
         A stop stays while its exit is on the way, is refused or waits: it is
         then all the protection there is. It is done with once an exit of the
-        entry stands on the venue, whose write took its place. An exit the
+        entry stands on the venue (:meth:`_exit_stands`), whose write took its
+        place. An exit the
         script no longer asks for takes the stop with it, provided this process
         saw the exit: after a restart the script may never repeat an exit it
         placed on its signal bar, and the stop is then kept. A removal that did
@@ -28103,7 +28106,7 @@ class OrderSyncEngine:
             exits = [each for each in self._script_exits if each.from_entry == entry_id]
             if exits:
                 self._attached_stop_exit_seen.add(entry_id)
-            if any(self._exit_stands(each.intent_key) for each in exits):
+            if any(self._exit_stands(each.intent_key, row.client_order_id) for each in exits):
                 mark_attached_stop(self._store_ctx, row, ATTACHED_STOP_REPLACED)
                 continue
             if (exits or entry_id not in self._attached_stop_exit_seen
@@ -28121,12 +28124,21 @@ class OrderSyncEngine:
             for row in self._store_ctx.iter_live_orders()
             if (record := attached_stop_of(row)) is not None and record.standing)
 
-    def _exit_stands(self, key: str) -> bool:
-        """Whether the venue confirmed the exit under ``key``.
+    def _exit_stands(self, key: str, entry_ref: str) -> bool:
+        """Whether the venue holds the protection of the exit under ``key``.
 
         An exit parked with an unknown outcome is active too, but no venue order
-        is mapped to it before it is seen there.
+        is mapped to it before it is seen there. The software legs of a partial
+        exit are mapped from the moment they are armed, often before the entry
+        filled, yet none of them is on the venue: what stands there for them is
+        the native fail-safe stop, once the venue took it.
+
+        :param entry_ref: The client order id of the entry the exit belongs to.
         """
+        failsafe = self._native_failsafe_manager.get_state(entry_ref)
+        if (failsafe is not None
+                or self._partial_bracket_engine.has_active_legs_for_intent(key)):
+            return failsafe is not None and failsafe.stop_landed
         return key in self._active_intents and bool(self._order_mapping.get(key))
 
     def _remove_attached_stop(self, row: OrderRow, record: AttachedStopRecord) -> bool:

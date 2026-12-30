@@ -1003,7 +1003,7 @@ declared, the engine fills `EntryIntent.attached_stop` and the plugin sends
 it as a field of the entry order.
 
 The attached stop is temporary. The exit is dispatched after the fill as
-always, and replaces it. The plugin has five duties:
+always, and replaces it. The plugin has six duties:
 
 - **Journal it before the send**: pass the stop as sent to
   `create_entry_order_row(attached_stop=...)`. After a restart or a lost
@@ -1017,6 +1017,11 @@ always, and replaces it. The plugin has five duties:
   close to the price without a word. Accept the position as bare until a
   view shows the stop, then hold it as the bot's own
   (`mark_attached_stop(..., ATTACHED_STOP_SEEN)`).
+- **Keep it out of the native fail-safe feed.** Do not pass a view that
+  still shows the attached stop to `native_failsafe_observed_sink`: the
+  engine never sent that level through the fail-safe and would take it for
+  someone else's edit. Report the position once the fail-safe's own write
+  is in the view.
 - **Report a refusal the stop caused** with
   `ExchangeOrderRejectedError(attached_stop_refused=True)`, only when
   nothing opened. The engine then sends the entry once more without it.
