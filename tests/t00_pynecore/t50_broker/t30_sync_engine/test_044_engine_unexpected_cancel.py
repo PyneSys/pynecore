@@ -652,7 +652,8 @@ def __test_parked_modify_promoted_live_id_cancel_fires_policy__():
 
     # The venue's open-orders view proves the amended order LIVE under
     # the parked COID — verification promotes it and retires the marker.
-    b.open_orders = [_live_working_order("coid-L-amend", order_id=deal_id)]
+    b.open_orders = [replace(_live_working_order("coid-L-amend", order_id=deal_id),
+                             price=51_000.0)]
     engine.sync(BAR_TS + 120_000)
     assert len(engine.pending_verification) == 0
     assert deal_id in engine.order_mapping["L"]

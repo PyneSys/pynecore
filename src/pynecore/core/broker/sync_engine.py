@@ -3057,6 +3057,12 @@ class OrderSyncEngine:
         # serialisation contract; not worth the surface area until a
         # real restart-during-park incident motivates it.
         self._modify_old_intents: dict[str, Intent] = {}
+        #: Client order ids of parked in-place amends (the plugin declared it
+        #: cancelled no predecessor); see :meth:`_verify_pending_dispatches`.
+        self._parked_amends: set[str] = set()
+        #: Intent keys whose amend lost its answer while the order rests on:
+        #: the diff sends the amend once more (:meth:`_repeat_amend`).
+        self._amends_to_repeat: set[str] = set()
 
         # The plugin causes (:meth:`_note_plugin_cause`) reported again since
         # the last reconcile resolved its causes: such a cause cannot end in
@@ -5548,6 +5554,12 @@ class OrderSyncEngine:
         ``'rejected'`` clears the park *and* drops the active intent so the
         next sync re-dispatches the original Pine intent.
 
+        A parked in-place amend is different: its order rests on the exchange
+        whether or not the amend arrived, and of a bracket's two legs perhaps
+        only the first was amended. The open order ends the park, never proves
+        the amend, so the amend is sent once more (:meth:`_repeat_amend`)
+        unless the order shows the terms it asked for.
+
         A pending entry that does *not* show up stays parked — the engine
         deliberately does not re-dispatch because the original may still land
         (slow network round-trip). The user can inspect
@@ -5559,15 +5571,23 @@ class OrderSyncEngine:
             return
         orders = self._run_async_read(self._broker.get_open_orders(self._symbol))
         by_coid = {o.client_order_id: o for o in orders if o.client_order_id}
+        by_id = {o.id: o for o in orders}
         for coid in list(self._pending_verification):
             order = by_coid.get(coid)
+            if order is None:
+                order = self._amended_order(coid, by_id)
             if order is None:
                 continue
             envelope = self._pending_verification.pop(coid)
             key = envelope.intent.intent_key
             current = self._order_mapping.setdefault(key, [])
+            before_amend = self._modify_old_intents.pop(key, None)
             if order.id not in current:
                 current.append(order.id)
+            elif (before_amend is not None
+                    and not self._shows_amended_entry(order, before_amend, envelope.intent)):
+                self._amends_to_repeat.add(key)
+            self._parked_amends.discard(coid)
             if self._store_ctx is not None:
                 self._owe_unpark(coid)
             self._maybe_attach_defensive_close_ref(key, order.id)
@@ -5611,6 +5631,8 @@ class OrderSyncEngine:
             if order is None:
                 continue
             anchor = self._persisted_pending_anchors.pop(coid)
+            if anchor.dispatch_kind == 'modify' and order.id in anchor.order_ids:
+                self._amends_to_repeat.add(anchor.key)
             current = self._order_mapping.setdefault(anchor.key, [])
             if order.id not in current:
                 current.append(order.id)
@@ -6317,6 +6339,40 @@ class OrderSyncEngine:
                 "wait while the bot reads the order's execution from the venue and books it",
                 format_intent_key(key), coid, order_id, single_line=True,
             )
+
+    def _amended_order(
+            self, coid: str, open_orders: dict[str, ExchangeOrder],
+    ) -> ExchangeOrder | None:
+        """The resting order of an amend parked under an id of its own.
+
+        A venue whose amends carry their own id never lists an order under it.
+        A plugin that journals its amend commands judges them itself
+        (:meth:`~pynecore.core.broker.storage.RunContext.record_resolution`).
+
+        :param coid: The parked client order id.
+        :param open_orders: The venue's open orders by venue id.
+        """
+        if (coid not in self._parked_amends
+                or (self._store_ctx is not None and self._store_ctx.get_order(coid) is not None)):
+            return None
+        key = self._pending_verification[coid].intent.intent_key
+        return next((open_orders[order_id] for order_id in self._order_mapping.get(key, ())
+                     if order_id in open_orders), None)
+
+    def _shows_amended_entry(self, order: ExchangeOrder, old: Intent, new: Intent) -> bool:
+        """Whether a resting entry order shows the terms its amend asked for.
+
+        ``False`` when the order alone cannot tell: an exit has a second leg, a
+        stop-limit a second price, and a changed size may be rounded by the venue.
+        """
+        if (not isinstance(old, EntryIntent) or not isinstance(new, EntryIntent)
+                or old.qty != new.qty):
+            return False
+        shown, wanted = ((order.price, new.limit) if new.order_type is OrderType.LIMIT
+                         else (order.stop_price, new.stop))
+        return (shown is not None and wanted is not None
+                and (new.limit is None or new.stop is None)
+                and abs(shown - wanted) <= 0.5 * self._mintick * (1.0 + 1e-6))
 
     def _consume_plugin_resolutions(self) -> None:
         """Apply plugin-driven resolutions written via ``record_resolution``.
@@ -15674,6 +15730,7 @@ class OrderSyncEngine:
         # first-park-wins ``setdefault`` would otherwise resurrect the
         # STALE snapshot into a later, unrelated park reusing this key.
         self._modify_old_intents.pop(key, None)
+        self._amends_to_repeat.discard(key)
         # Drop the recovered-close-anchor tag in lockstep with the
         # envelope. The tag was seeded by
         # :meth:`_verify_pending_dispatches` (or its persisted-anchor
@@ -24846,7 +24903,10 @@ class OrderSyncEngine:
                     # next diff would observe Pine == active and skip
                     # arming the engine legs.
                     continue
+                self._amends_to_repeat.discard(key)
                 self._active_intents[key] = intent
+            elif key in self._amends_to_repeat:
+                self._repeat_amend(key, intent)
             elif isinstance(intent, EntryIntent):
                 # Value-equal re-emission of an active entry: either the
                 # sticky sentinel of a consumed fill, or a genuine
@@ -24856,6 +24916,43 @@ class OrderSyncEngine:
                     key, intent, skipped_entry_ids_this_sync,
                 )
             # else: unchanged — skip
+
+    def _repeat_amend(self, key: str, intent: Intent) -> None:
+        """Send an amend whose answer was lost once more, with the same terms.
+
+        A leg that has them already takes the repeat as unchanged. It waits
+        while something else is under way with the position, and ends with an
+        order that has nothing left to amend.
+        """
+        if isinstance(intent, ExitIntent):
+            if (intent.from_entry in self._pending_defensive_close
+                    or intent.from_entry in self._cancel_disposition_pending
+                    or self._reversal_close_consuming(intent.from_entry) is not None):
+                return
+        elif (not isinstance(intent, EntryIntent)
+                or self._entry_cycle_consumed(key, intent.qty)):
+            self._amends_to_repeat.discard(key)
+            return
+        self._amends_to_repeat.discard(key)
+        if not self._order_mapping.get(key):
+            return
+        _blog_info("the answer to the amend of %s was lost — sending it once more",
+                   format_intent_key(key))
+        try:
+            self._dispatch_modify(intent, intent)
+        except OrderSkippedByPlugin as e:
+            self._log_plugin_skip(e)
+            self._active_intents.pop(key, None)
+        except (_MarketClosedModifyDeferred, _ParentEntryParkedModifyDeferred,
+                _PartialBracketModifyDeferred, _QuarantineModifyDeferred):
+            self._amends_to_repeat.add(key)
+        except _RejectedModifyDeferred:
+            # The order stays on its previous terms, and the refused ones are
+            # not sent again until the script changes them.
+            pass
+        except Exception:
+            self._amends_to_repeat.add(key)
+            raise
 
     def _entry_cycle_consumed(self, key: str, qty: float) -> bool:
         """Whether the entry cycle tracked under ``key`` has nothing left working.
@@ -25795,6 +25892,10 @@ class OrderSyncEngine:
         # never appear in ``get_open_orders`` (e.g. Capital.com
         # position-attached brackets).
         self._consumed_attached_coids.discard(coid)
+        if kind == 'modify' and error.predecessor_cancel_ids == ():
+            self._parked_amends.add(coid)
+        else:
+            self._parked_amends.discard(coid)
         if kind == 'modify' and old_intent is not None:
             # First-park-wins: a chained modify (Pine flips parameters
             # while a previous amend is still parked) overwrites the
