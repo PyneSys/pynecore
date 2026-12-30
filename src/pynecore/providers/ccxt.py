@@ -73,6 +73,34 @@ _DOWNLOAD_RETRY_BASE_DELAY: float = 1.0
 _DEFAULT_MINTICK: float = 1e-8
 
 
+def _candle_to_ohlcv(row: list[Any], *, is_closed: bool = True) -> OHLCV:
+    """Convert a CCXT candle to an :class:`OHLCV` record.
+
+    Coinbase sends some candles of a period without trades with zero volume and only the
+    open price filled in. Such a candle is flat: its missing prices are the open.
+
+    :param row: CCXT candle: Unix millisecond timestamp, open, high, low, close, volume.
+    :param is_closed: Whether the candle is final.
+    :return: The candle as an OHLCV record.
+    """
+    # CCXT candle timestamps are Unix milliseconds, which is also the OHLCV
+    # storage unit — no rescaling.
+    timestamp, open_, high, low, close, volume = row[:6]
+    if volume == 0:
+        high = open_ if high is None else high
+        low = open_ if low is None else low
+        close = open_ if close is None else close
+    return OHLCV(
+        timestamp=int(timestamp),
+        open=float(open_),
+        high=float(high),
+        low=float(low),
+        close=float(close),
+        volume=float(volume),
+        is_closed=is_closed,
+    )
+
+
 def add_space_before_uppercase(s):
     return re.sub(r'(?<!^)([A-Z])', r' \1', s)
 
@@ -714,23 +742,11 @@ class CCXTProvider(LiveProviderPlugin[CCXTConfig]):
                     tf += timedelta(days=1)
 
                 for r in res:
-                    # CCXT candle timestamps are Unix milliseconds, which is
-                    # also the OHLCV storage unit — no rescaling.
-                    t = int(r[0])
-                    dt = datetime.fromtimestamp(t / 1000, UTC).replace(tzinfo=None)
+                    dt = datetime.fromtimestamp(int(r[0]) / 1000, UTC).replace(tzinfo=None)
                     if dt > tt:
                         raise StopIteration
 
-                    ohlcv = OHLCV(
-                        timestamp=t,
-                        open=float(r[1]),
-                        high=float(r[2]),
-                        low=float(r[3]),
-                        close=float(r[4]),
-                        volume=float(r[5]),
-                    )
-
-                    self.save_ohlcv_data(ohlcv)
+                    self.save_ohlcv_data(_candle_to_ohlcv(r))
                     tf = dt + timedelta(minutes=1)
 
         except StopIteration:
@@ -844,19 +860,8 @@ class CCXTProvider(LiveProviderPlugin[CCXTConfig]):
 
         while True:
             candles = await self._async_client.watch_ohlcv(symbol, xchg_tf)
-            last = candles[-1]
-            # CCXT streams Unix millisecond timestamps, the OHLCV storage unit.
-            timestamp = int(last[0])
-
-            current_ohlcv = OHLCV(
-                timestamp=timestamp,
-                open=float(last[1]),
-                high=float(last[2]),
-                low=float(last[3]),
-                close=float(last[4]),
-                volume=float(last[5]),
-                is_closed=False,
-            )
+            current_ohlcv = _candle_to_ohlcv(candles[-1], is_closed=False)
+            timestamp = current_ohlcv.timestamp
 
             if (self._last_bar_timestamp is not None
                     and timestamp != self._last_bar_timestamp):
@@ -867,9 +872,7 @@ class CCXTProvider(LiveProviderPlugin[CCXTConfig]):
                 # than the last update seen of it
                 for row in reversed(candles[:-1]):
                     if int(row[0]) == self._last_bar_timestamp:
-                        closed_bar = closed_bar._replace(
-                            open=float(row[1]), high=float(row[2]), low=float(row[3]),
-                            close=float(row[4]), volume=float(row[5]))
+                        closed_bar = _candle_to_ohlcv(row)
                         break
                 self._last_bar_timestamp = timestamp
                 self._last_bar_ohlcv = current_ohlcv
@@ -919,15 +922,7 @@ class CCXTProvider(LiveProviderPlugin[CCXTConfig]):
                 if scheduled_close_ms(timestamp, timeframe) > now_ms:
                     reached_forming = True
                     break
-                recovered.append(OHLCV(
-                    timestamp=timestamp,
-                    open=float(row[1]),
-                    high=float(row[2]),
-                    low=float(row[3]),
-                    close=float(row[4]),
-                    volume=float(row[5]),
-                    is_closed=True,
-                ))
+                recovered.append(_candle_to_ohlcv(row))
             if reached_forming or newest is None or newest < cursor:
                 break
             cursor = newest + 1

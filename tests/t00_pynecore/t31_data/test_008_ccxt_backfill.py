@@ -151,6 +151,38 @@ def __test_rollover_closes_with_the_final_record_of_the_batch__():
     assert (closed_next.close, closed_next.volume) == (111.0, 3.0)
 
 
+def __test_candle_without_prices_is_flat__():
+    """A candle without trades that has only an open price is flat in the fill and the stream"""
+    provider = _provider()
+    forming = (int(time.time() * 1000) // _MINUTE_MS) * _MINUTE_MS
+    idle = forming - _MINUTE_MS
+    provider._async_client = _FakeClient([[idle, 10.0, None, None, None, 0.0]])
+
+    bars = _run(provider, idle - _MINUTE_MS)
+
+    assert bars == [OHLCV(idle, 10.0, 10.0, 10.0, 10.0, 0.0, is_closed=True)]
+
+    class _Socket:
+        def __init__(self, batches: list[list[list[float | None]]]):
+            self.batches = batches
+
+        async def watch_ohlcv(self, _symbol, _timeframe):
+            return self.batches.pop(0)
+
+    provider._async_client = _Socket([
+        [[idle, 10.0, None, None, None, 0.0]],
+        [[idle, 10.0, None, None, None, 0.0], [forming, 10.5, 10.5, 10.5, 10.5, 2.0]],
+    ])
+
+    async def _updates() -> list[OHLCV]:
+        return [await provider.watch_ohlcv("BTC/USDT", "1") for _ in range(2)]
+
+    update, closed = asyncio.run(_updates())
+
+    assert update == OHLCV(idle, 10.0, 10.0, 10.0, 10.0, 0.0, is_closed=False)
+    assert closed == OHLCV(idle, 10.0, 10.0, 10.0, 10.0, 0.0, is_closed=True)
+
+
 def __test_monthly_close_follows_the_calendar__():
     """A monthly candle closes at the start of the next month, not after 30.4 days"""
     from datetime import datetime, UTC

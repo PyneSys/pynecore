@@ -467,3 +467,32 @@ def __test_ccxt_symbol_list_on_a_shared_client_loads_the_options__():
     assert browser._client is chart._client
     assert 'BTC/USDT:USDT-271231-50000-C' in browser.get_list_of_symbols()
     assert loads == [False, True]
+
+
+def __test_ccxt_download_fills_candle_without_prices__(tmp_path):
+    """A Coinbase candle without trades has only an open price: it is stored flat"""
+    pytest.importorskip("ccxt")
+    from datetime import datetime, UTC
+    from pynecore.core.ohlcv import OHLCVReader
+
+    symbol = "COINBASE:LDO/USD"
+    provider = CCXTProvider(symbol=symbol, timeframe="5", ohlcv_dir=tmp_path)
+    first = 1769803800000
+    # LDO/USD, 2026-01-30 20:10 UTC, as CCXT returns it
+    candles = [
+        [first, 0.473, 0.474, 0.473, 0.474, 591.79],
+        [first + 300_000, 0.473, None, None, None, 0.0],
+        [first + 600_000, 0.47, 0.472, 0.469, 0.471, 10110.46],
+    ]
+    provider._client.fetch_ohlcv = lambda symbol, timeframe, since, limit: [
+        c for c in candles if c[0] >= since]
+
+    with provider:
+        provider.download_ohlcv(datetime.fromtimestamp(first / 1000, UTC),
+                                datetime.fromtimestamp(first / 1000 + 601, UTC))
+
+    with OHLCVReader(str(provider.get_ohlcv_path(symbol, "5", tmp_path))) as reader:
+        stored = [[b.timestamp, b.open, b.high, b.low, b.close, b.volume] for b in reader]
+    expected = [candles[0], [first + 300_000, 0.473, 0.473, 0.473, 0.473, 0.0], candles[2]]
+    # The file keeps high, low and close relative to the open, in single precision
+    assert stored == [pytest.approx(candle, rel=1e-8) for candle in expected]
