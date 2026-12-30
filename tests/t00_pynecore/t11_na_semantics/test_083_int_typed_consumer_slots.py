@@ -38,8 +38,12 @@ NORMALIZERS = {"int", "_native_int_or", "_trade_index", "_na_size", "_coord"}
 # ``size`` is a mask's grouping size, likewise a ``len()`` of a pattern slice.
 # ``open_seq`` / ``entry_seq`` are the engine's entry sequence numbers, which the
 # coin-flip bookkeeping keys a dict by; the engine passes them, never a script.
+# ``node`` is the engine's own node of the bar walk, 0 to 3.
 ALLOWED = {
     ("strategy/__init__.py", "_settle_close_pass_trades", "closed_before"),
+    ("strategy/__init__.py", "_arm_follow_up_call", "closed_before"),
+    ("strategy/__init__.py", "_return_moved_trails", "node"),
+    ("strategy/__init__.py", "_tick_trails", "node"),
     ("strategy/__init__.py", "flip", "open_seq"),
     ("strategy/__init__.py", "filled", "entry_seq"),
     ("string.py", "_round_digits_fast", "decimals"),

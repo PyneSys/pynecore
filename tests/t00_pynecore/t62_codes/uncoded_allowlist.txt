@@ -129,10 +129,12 @@ lib/__init__.py _intraday_session_bounds assert 1
 lib/__init__.py _intraday_session_wall_ms assert 1
 lib/_timeframe_change.py change assert 1
 lib/strategy/__init__.py SimPosition._close_leg_trigger assert 1
+lib/strategy/__init__.py SimPosition._cover_entry assert 1
 lib/strategy/__init__.py SimPosition._limit_level assert 1
 lib/strategy/__init__.py SimPosition._stop_trigger assert 1
 lib/strategy/__init__.py SimPosition._trigger_stop_limit assert 1
 lib/strategy/__init__.py SimPosition.process_orders_live_tick assert 1
+lib/strategy/__init__.py exit assert 2
 lib/string.py _format_number_general assert 1
 lib/syminfo.py __getattr__ AttributeError 1
 types/matrix.py _eigen_general _ZeroNorm 1
