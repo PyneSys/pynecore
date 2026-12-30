@@ -25,7 +25,9 @@
 //! The parts:
 //!
 //! - [`facts`]: what the statements of `main()` and of the functions it reaches
-//!   read, write and mutate, the alias classes, and the slice itself;
+//!   read, write and mutate, and the alias classes;
+//! - [`program`]: the slice itself, over `main()` and the helpers defined in it, and
+//!   what a clone leaves out of a helper;
 //! - [`reach`]: whether a context's write runs on every execution of the child's
 //!   code, and the `varip` scan behind `closed_shift`;
 //! - [`forcer`]: the rewrite making the guarded writes unconditional;
@@ -38,6 +40,7 @@
 
 mod facts;
 mod forcer;
+mod program;
 mod reach;
 
 use std::collections::{HashMap, HashSet};
@@ -47,6 +50,7 @@ use pyne_ast::walk::{clone, copy_location, descendants};
 use pyne_ast::{Ast, Constant, ExprContext, Kind, NodeId, Unsupported};
 
 use self::facts::Collector;
+use self::program::{Program, Trim};
 use self::reach::{Reach, declares_varip, pynecore_imported_names, rebound_names};
 use super::dynamic_default::is_script_entry;
 use super::export_once::export_names;
@@ -107,8 +111,19 @@ type Member = (usize, String, NodeId);
 /// The contexts one clone is built for.
 type Unit = Vec<Member>;
 
-/// A unit and the indexes of the statements of `main()` its slice keeps.
-type Plan = (Unit, Option<Vec<usize>>);
+/// A unit, the indexes of the statements of `main()` its slice keeps, and what the
+/// helpers lose.
+type Plan = (Unit, Option<Vec<usize>>, Vec<Trim>);
+
+/// A clone to build: the plan it comes from, whether it holds the whole `main()`, and
+/// the contexts whose write has to be forced in it.
+struct Build {
+    unit: Unit,
+    kept: Vec<usize>,
+    trims: Vec<Trim>,
+    is_whole: bool,
+    guarded: HashSet<String>,
+}
 
 /// Whether a node is a function definition.
 fn is_def(ast: &Ast, node: NodeId) -> bool {
@@ -441,38 +456,47 @@ fn emit_clones(
     let mut plans: Vec<Plan> =
         if disabled { Vec::new() } else { sliced_units(ast, module, main, &entries) };
     let covered: HashSet<String> =
-        plans.iter().flat_map(|(unit, _)| unit.iter().map(|(_, sid, _)| sid.clone())).collect();
+        plans.iter().flat_map(|(unit, ..)| unit.iter().map(|(_, sid, _)| sid.clone())).collect();
     let whole: Vec<usize> = (0..main_body.len()).collect();
-    plans.extend(whole_units(ast, &entries, &covered).into_iter().map(|unit| (unit, None)));
+    plans.extend(
+        whole_units(ast, &entries, &covered).into_iter().map(|unit| (unit, None, Vec::new())),
+    );
 
     // A clone is a copy of ``main()``'s kept statements, so the writes it would
     // reach are judged on ``main()``'s own statements -- whose facts every unit
     // shares -- and a whole unit with nothing to force is dropped before paying for
     // the copy.
-    let mut builds: Vec<(Unit, Vec<usize>, bool, HashSet<String>)> = Vec::new();
-    for (unit, kept) in plans {
+    let mut builds: Vec<Build> = Vec::new();
+    for (unit, kept, trims) in plans {
         match kept {
             None => {
                 let guarded = guarded_sids(ast, &unit, &main_body, reach);
                 if !guarded.is_empty() {
-                    builds.push((unit, whole.clone(), true, guarded));
+                    builds.push(Build {
+                        unit,
+                        kept: whole.clone(),
+                        trims,
+                        is_whole: true,
+                        guarded,
+                    });
                 }
             }
             Some(kept) => {
                 let stmts: Vec<NodeId> = kept.iter().map(|&index| main_body[index]).collect();
                 let guarded = guarded_sids(ast, &unit, &stmts, reach);
-                builds.push((unit, kept, false, guarded));
+                builds.push(Build { unit, kept, trims, is_whole: false, guarded });
             }
         }
     }
 
     let mut clones: Vec<NodeId> = Vec::new();
     let mut sliced: HashMap<String, Vec<NodeId>> = HashMap::new();
-    for (unit, kept, is_whole, guarded) in builds {
+    for Build { unit, kept, trims, is_whole, guarded } in builds {
         // The unit's first member names the clone: its index is its own, so no
         // other unit can pick the same name.
         let name = format!("{CLONE_PREFIX}{}{CLONE_SUFFIX}", unit[0].0);
         let clone = build_clone(ast, main, &main_body, &kept, &name)?;
+        program::trim_helpers(ast, clone, &trims);
         let forced =
             !guarded.is_empty() && forcer::force_conditional_writes(ast, module, clone, &guarded)?;
         if is_whole && !forced {
@@ -537,8 +561,8 @@ fn sliced_units(
         }
     }
     let rebound = rebound_names(ast, &nodes);
-    let mut library_calls: HashSet<String> =
-        pynecore_imported_names(ast, &statements).difference(&rebound).cloned().collect();
+    let pyne_imported = pynecore_imported_names(ast, &statements);
+    let mut library_calls: HashSet<String> = pyne_imported.difference(&rebound).cloned().collect();
     library_calls.extend(MARKER_CALLS.iter().map(|name| name.to_string()));
     let mut collector = Collector::new(ast, &scopes, import_names, library_calls);
     // Module level binds names too (``store = array.new_float(1)`` followed by
@@ -548,29 +572,34 @@ fn sliced_units(
     for key in &reachable {
         collector.record_aliases(key);
     }
-    let summaries = facts::function_summaries(&mut collector, &scopes, &reachable, &main_key);
-
-    let main_body = match ast.kind(main) {
-        Kind::FunctionDef { body, .. } => body.clone(),
-        _ => unreachable!(),
-    };
-    let index = facts::build_index(
+    let bound: HashSet<String> = rebound.union(&pyne_imported).cloned().collect();
+    let helpers = program::sliced_helpers(
+        &collector,
+        main,
+        &main_key,
+        &reachable,
+        &nodes,
+        &bound,
+        &export_decorators,
+    );
+    let whole: Vec<String> =
+        reachable.iter().filter(|key| !helpers.contains_key(*key)).cloned().collect();
+    let summaries = facts::function_summaries(&mut collector, &scopes, &whole, &main_key);
+    let program = Program::new(
         ast,
-        &main_body,
+        main,
+        &main_key,
+        &helpers,
         &mut collector,
         &summaries,
-        &main_key,
         &export_decorators,
     );
     if collector.unresolved {
         return Vec::new();
     }
-    let written: HashSet<String> =
-        index.iter().flat_map(|entry| entry.write_sids.iter().cloned()).collect();
-    let definers = facts::definers(&index);
 
     let mut plans = Vec::new();
-    for unit in slice_units(ast, entries, &written) {
+    for unit in slice_units(ast, entries, &program.written_sids) {
         let mut keep_reads: HashSet<String> = HashSet::new();
         for (_, sid, ctx) in &unit {
             keep_reads.insert(sid.clone());
@@ -578,8 +607,8 @@ fn sliced_units(
             keep_reads.extend(sid_list(ast, *ctx, "late_reads"));
         }
         let write_sids: HashSet<String> = unit.iter().map(|(_, sid, _)| sid.clone()).collect();
-        if let Some(kept) = facts::slice(&index, &definers, &write_sids, &keep_reads) {
-            plans.push((unit, Some(kept)));
+        if let Some((kept, trims)) = program::slice(&program, &write_sids, &keep_reads) {
+            plans.push((unit, Some(kept), trims));
         }
     }
     plans

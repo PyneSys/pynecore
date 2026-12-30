@@ -1,15 +1,12 @@
 //! What the statements of `main()` and of the functions it reaches read, write and
-//! mutate (`_Facts`, `_Collector`), the alias classes (`_Aliases`), and the backward
-//! slice over them (`_build_index`, `_slice`).
+//! mutate (`_Facts`, `_Collector`), and the alias classes (`_Aliases`).
 
 use std::collections::{HashMap, HashSet};
 
 use indexmap::IndexMap;
 use pyne_ast::{Ast, ExprContext, Kind, NodeId};
 
-use super::{
-    Aliases, EXTERNAL, PROTOCOL_CALLS, chain_root_name, is_def, own, protocol_sid, stmt_nodes,
-};
+use super::{Aliases, EXTERNAL, PROTOCOL_CALLS, chain_root_name, own, protocol_sid};
 use crate::pine_type_rules::{BOOL, FLOAT, INT, STR, get_ty};
 use crate::steps::export_once::is_export;
 use crate::steps::security::collection::{arg_name, function_args};
@@ -26,46 +23,21 @@ const MAX_ROUNDS: usize = 1000;
 /// alias tracking.
 const IMMUTABLE_SCALARS: [&str; 4] = [INT, FLOAT, BOOL, STR];
 
-/// Per top-level statement of `main()`, the facts every slice needs (`_StmtIndex`).
-///
-/// A name's value is what its last binding left in it, and the object it names is
-/// changed by a mutation through any alias of it. So a read depends on the
-/// statements that rebind that very name and on those that mutate its alias class,
-/// while rebinding an alias (`alias = other`) leaves the object the read reaches as
-/// it was.
-#[derive(Default)]
-pub(super) struct StmtIndex {
-    /// Qualified names the statement reads
-    reads: HashSet<String>,
-    /// Alias classes of the names it reads
-    read_classes: HashSet<String>,
-    /// Qualified names it rebinds
-    rebinds: HashSet<String>,
-    /// Alias classes it may mutate
-    mutates: HashSet<String>,
-    /// Sids whose `__sec_read__` the statement holds
-    read_sids: HashSet<String>,
-    /// Sids whose `__sec_write__` the statement holds
-    pub(super) write_sids: HashSet<String>,
-    /// A definition or an early exit: kept in every slice
-    mandatory: bool,
-}
-
 /// What one statement (or one function body) does to the names around it (`_Facts`).
 #[derive(Clone, Default)]
 pub(super) struct Facts {
     /// Qualified names whose VALUE the code reads
-    reads: HashSet<String>,
+    pub(super) reads: HashSet<String>,
     /// Qualified names the code rebinds
-    writes: HashSet<String>,
+    pub(super) writes: HashSet<String>,
     /// Qualified names whose object the code may mutate in place
-    mutates: HashSet<String>,
+    pub(super) mutates: HashSet<String>,
     /// Scope keys of the user functions the code calls
-    calls: HashSet<String>,
+    pub(super) calls: HashSet<String>,
     /// Sids the code reads through `__sec_read__`
-    read_sids: HashSet<String>,
+    pub(super) read_sids: HashSet<String>,
     /// Sids the code writes through `__sec_write__`
-    write_sids: HashSet<String>,
+    pub(super) write_sids: HashSet<String>,
 }
 
 impl Facts {
@@ -274,9 +246,9 @@ pub(super) fn module_imports(ast: &Ast, statements: &[NodeId]) -> HashSet<String
 
 /// Builds the [`Facts`] and alias classes of the statements of a scope (`_Collector`).
 pub(super) struct Collector<'s, 'a> {
-    ast: &'a Ast,
-    scopes: &'s DependencyAnalyzer<'a>,
-    aliases: Aliases,
+    pub(super) ast: &'a Ast,
+    pub(super) scopes: &'s DependencyAnalyzer<'a>,
+    pub(super) aliases: Aliases,
     imports: HashSet<String>,
     library_calls: HashSet<String>,
     returns: HashMap<String, Vec<String>>,
@@ -305,7 +277,7 @@ impl<'s, 'a> Collector<'s, 'a> {
         }
     }
 
-    fn qualify(&self, name: &str, scope: &str) -> String {
+    pub(super) fn qualify(&self, name: &str, scope: &str) -> String {
         self.scopes.q(name, Some(scope))
     }
 
@@ -612,14 +584,41 @@ impl<'s, 'a> Collector<'s, 'a> {
     // --- facts ---
 
     /// Collect what the given nodes do, not entering nested definitions (`facts`).
-    fn facts(&mut self, nodes: &[NodeId], scope: &str) -> Facts {
+    /// `without` says how many occurrences of a node below them to leave out (a tree
+    /// may hold one node in two places).
+    pub(super) fn facts(
+        &mut self,
+        nodes: &[NodeId],
+        scope: &str,
+        mut without: HashMap<NodeId, usize>,
+    ) -> Facts {
         let mut facts = Facts::default();
         for &top in nodes {
             for sub in own(self.ast, top) {
+                if let Some(left) = without.get_mut(&sub)
+                    && *left > 0
+                {
+                    *left -= 1;
+                    continue;
+                }
                 self.visit(sub, scope, &mut facts);
             }
         }
         facts
+    }
+
+    /// The scope key of the user function a node calls and its `(argument,
+    /// parameter)` pairs, `None` when the node is no such call (`bound_call`).
+    pub(super) fn bound_call(
+        &self,
+        node: NodeId,
+        scope: &str,
+    ) -> Option<(String, Vec<(NodeId, String)>)> {
+        let Kind::Call { func, .. } = self.ast.kind(node) else { return None };
+        let Kind::Name { id, .. } = self.ast.kind(*func) else { return None };
+        let key = self.scopes.lookup_func_from(id, scope)?;
+        let bound = self.bound_args(node, &key)?;
+        Some((key, bound))
     }
 
     fn visit(&mut self, node: NodeId, scope: &str, facts: &mut Facts) {
@@ -792,7 +791,7 @@ pub(super) fn function_summaries(
             continue;
         }
         let body = scopes.scopes[key].body.clone();
-        let facts = collector.facts(&body, key);
+        let facts = collector.facts(&body, key, HashMap::new());
         summaries.insert(key.clone(), facts);
     }
     for _ in 0..MAX_ROUNDS {
@@ -831,7 +830,7 @@ pub(super) fn function_summaries(
 /// isolation pass). What a callee rebinds is the statement's write only when the
 /// name belongs to a scope outside the callees (a `nonlocal` / `global` write); what
 /// it mutates always is.
-fn expand(mut facts: Facts, summaries: &IndexMap<String, Facts>) -> Facts {
+pub(super) fn expand(mut facts: Facts, summaries: &IndexMap<String, Facts>) -> Facts {
     let mut seen: HashSet<String> = HashSet::new();
     let mut work: Vec<String> = facts.calls.iter().cloned().collect();
     while let Some(key) = work.pop() {
@@ -850,132 +849,4 @@ fn expand(mut facts: Facts, summaries: &IndexMap<String, Facts>) -> Facts {
         facts.writes.retain(|name| !bound_in(name, &seen));
     }
     facts
-}
-
-/// Build the context-independent [`StmtIndex`] of `main()`'s body (`_build_index`).
-pub(super) fn build_index(
-    ast: &Ast,
-    body: &[NodeId],
-    collector: &mut Collector<'_, '_>,
-    summaries: &IndexMap<String, Facts>,
-    main_key: &str,
-    export_decorators: &HashSet<String>,
-) -> Vec<StmtIndex> {
-    let mut index = Vec::with_capacity(body.len());
-    for &stmt in body {
-        let facts = expand(collector.facts(&stmt_nodes(ast, stmt), main_key), summaries);
-        let aliases = &collector.aliases;
-        let Facts { mut reads, writes, mutates, read_sids, write_sids, .. } = facts;
-        let mutates = aliases.classes(&mutates);
-        // An export is called by the library's importers, so no statement kept here
-        // calls it: the names around it that its body reads are read by the
-        // definition itself.
-        if is_export(ast, stmt, export_decorators)
-            && let Some(summary) =
-                collector.scopes.key_of.get(&stmt).and_then(|key| summaries.get(key))
-        {
-            reads.extend(summary.reads.iter().cloned());
-        }
-        let read_classes = aliases.classes(&reads);
-        let mandatory = if is_def(ast, stmt) {
-            // A definition costs nothing per bar and may be called by anything the
-            // slice keeps.
-            true
-        } else {
-            // An early exit decides whether a later write block is reached.
-            own(ast, stmt).into_iter().any(|sub| matches!(ast.kind(sub), Kind::Return { .. }))
-        };
-        index.push(StmtIndex {
-            reads,
-            read_classes,
-            rebinds: writes,
-            mutates,
-            // The sids come from the same expansion as the names: a protocol call
-            // inside a helper belongs to the STATEMENT THAT CALLS the helper, not to
-            // the ``def`` that only binds it -- dropping the call site would leave
-            // the write block unreached and the context silently unwritten.
-            read_sids,
-            write_sids,
-            mandatory,
-        });
-    }
-    index
-}
-
-/// The positions of the statements that define what a read depends on
-/// (`_definers`): per qualified name, the statements rebinding it, and per alias
-/// class, the statements that may mutate it.
-pub(super) struct Definers {
-    rebinders: HashMap<String, Vec<usize>>,
-    mutators: HashMap<String, Vec<usize>>,
-}
-
-pub(super) fn definers(index: &[StmtIndex]) -> Definers {
-    let mut rebinders: HashMap<String, Vec<usize>> = HashMap::new();
-    let mut mutators: HashMap<String, Vec<usize>> = HashMap::new();
-    for (position, entry) in index.iter().enumerate() {
-        for name in &entry.rebinds {
-            rebinders.entry(name.clone()).or_default().push(position);
-        }
-        for class in &entry.mutates {
-            mutators.entry(class.clone()).or_default().push(position);
-        }
-    }
-    Definers { rebinders, mutators }
-}
-
-/// Backward slice of `main()`'s top-level statements for one unit (`_slice`).
-///
-/// A statement is kept when it rebinds a name a kept statement reads, or may mutate
-/// the alias class of one. Each name and each class is followed once, from the
-/// moment the first kept statement reads it, to every statement defining it.
-/// Answers the sorted indexes of the kept statements, or `None` when nothing was
-/// dropped.
-pub(super) fn slice(
-    index: &[StmtIndex],
-    definers: &Definers,
-    sids: &HashSet<String>,
-    keep_reads: &HashSet<String>,
-) -> Option<Vec<usize>> {
-    let mut kept: HashSet<usize> = HashSet::new();
-    for (position, entry) in index.iter().enumerate() {
-        if entry.mandatory
-            || !entry.write_sids.is_disjoint(sids)
-            || !entry.read_sids.is_disjoint(keep_reads)
-        {
-            kept.insert(position);
-        }
-    }
-    let mut needed_names: HashSet<&str> = HashSet::new();
-    let mut needed_classes: HashSet<&str> = HashSet::new();
-    let mut work: Vec<usize> = kept.iter().copied().collect();
-    while let Some(position) = work.pop() {
-        let entry = &index[position];
-        for name in &entry.reads {
-            if !needed_names.insert(name) {
-                continue;
-            }
-            for &definer in definers.rebinders.get(name).into_iter().flatten() {
-                if kept.insert(definer) {
-                    work.push(definer);
-                }
-            }
-        }
-        for class in &entry.read_classes {
-            if !needed_classes.insert(class) {
-                continue;
-            }
-            for &definer in definers.mutators.get(class).into_iter().flatten() {
-                if kept.insert(definer) {
-                    work.push(definer);
-                }
-            }
-        }
-    }
-    if kept.len() == index.len() {
-        return None;
-    }
-    let mut kept: Vec<usize> = kept.into_iter().collect();
-    kept.sort_unstable();
-    Some(kept)
 }

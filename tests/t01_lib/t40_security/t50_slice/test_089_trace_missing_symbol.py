@@ -3,7 +3,7 @@
 
 ``PYNE_SECURITY_TRACE`` names a missing feed by its ``--security`` key
 """
-from pynecore.lib import close, input, plot, request, script
+from pynecore.lib import close, input, plot, request, script, syminfo
 
 
 @script.indicator(title="Missing Trace Symbol", shorttitle="MTS")
@@ -16,6 +16,11 @@ def main(
     chosen = request.security("", tf, close)
     plot(fixed, "fixed")
     plot(chosen, "chosen")
+    # The bare ticker, which TradingView reads as its default listing
+    bare_fixed = request.security(syminfo.ticker, "120", close)
+    bare_chosen = request.security(syminfo.ticker, tf, close)
+    plot(bare_fixed, "bare fixed")
+    plot(bare_chosen, "bare chosen")
 
 
 __test_helper_t0 = 1_735_689_600_000  # 2025-01-01T00:00:00 UTC, Unix MILLISECONDS
@@ -105,12 +110,26 @@ def __test_a_missing_chart_symbol_context_is_traced_by_its_security_key__(runner
     assert [(row["symbol"], row["timeframe"], row["missing"]) for row in rows] == [
         ("PYTEST:TEST", "120", True),
         ("PYTEST:TEST", "60", True),
+        ("PYTEST:TEST", "120", True),
+        ("PYTEST:TEST", "60", True),
     ]
 
-    feeds = {f"{row['symbol']}:{row['timeframe']}":
-             __test_helper_write_feed(tmp_path, row["timeframe"], int(row["timeframe"]))
-             for row in rows}
+    feeds = {f"{symbol}:{timeframe}":
+             __test_helper_write_feed(tmp_path, timeframe, int(timeframe))
+             for symbol, timeframe in {(row["symbol"], row["timeframe"]) for row in rows}}
     rows = __test_helper_traced_run(runner, trace, feeds)
     assert [(row["timeframe"], row["missing"]) for row in rows] == [("120", False),
-                                                                    ("60", False)]
-    log.info("both empty-symbol contexts traced by the key that provisions them")
+                                                                    ("60", False)] * 2
+    log.info("every chart-symbol context traced by the key that provisions them")
+
+
+def __test_a_missing_bare_ticker_context_keeps_the_requested_spelling__(runner, tmp_path, log):
+    """A missing context requested by the bare ticker says so in ``requested``
+
+    TradingView resolves the bare ticker to its default listing (FX_IDC:EURUSD on a
+    CAPITALCOM:EURUSD chart), so a data vendor has to tell it from a request for the
+    chart's own instrument, which the searched pair names either way.
+    """
+    rows = __test_helper_traced_run(runner, tmp_path / "trace.jsonl")
+    assert [row["requested"] == "TEST" for row in rows] == [False, False, True, True]
+    log.info("the bare ticker's requests are told apart from the chart instrument's")

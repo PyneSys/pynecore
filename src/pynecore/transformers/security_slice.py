@@ -35,6 +35,15 @@ optimization for the module (the child then runs ``main()`` as before).
 the transform pipeline digest, so chart and child can never load bytecode built
 under the other setting.
 
+The functions of the script defined in ``main()`` are sliced along with it
+(:class:`_Program`): a helper that requests a context and then draws with the
+result keeps, in the clone, what the request depends on, and loses the rest of
+its body, the parameters only that rest reads and the values it returns to
+nobody. Code TradingView does not evaluate in the context would otherwise run on
+the context's own bars, where it may raise: a visible-range test
+(``time == chart.left_visible_bar_time``) never holds on weekly bars, so the
+array it fills stays empty and an index into it fails.
+
 A ``request.security_lower_tf`` context is sliced like any other. Its child runs
 the entry once per INTRABAR, which makes the slice matter most there: a whole
 ``main()`` costs every chart-side statement once per intrabar, and a chart-side
@@ -52,6 +61,7 @@ whole ``main()``, with nothing dropped.
 import ast
 import copy
 import itertools
+from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from typing import Any
 
@@ -59,7 +69,9 @@ from . import ast_walk
 from .emission_settings import PYNE_RESERVED_NAME_CHAR, security_slice_disabled
 from .export_once import export_names, is_export
 from .locations import fix_locations
-from .pine_type_rules import COLOR, OBJECT, SCALARS, STR, get_ty, stamp_lowering
+from .pine_type_rules import (
+    COLOR, FLOAT, INT, OBJECT, SCALARS, STR, TYPELESS, get_ty, stamp_lowering,
+)
 from .script_entry import is_script_entry
 from .security_dependencies import (
     _COLLECTION_NAMESPACES, _COLLECTION_READERS, _DependencyAnalyzer, _UNMODELLED_NODES,
@@ -180,10 +192,12 @@ class _StmtIndex:
     :ivar read_sids: sids whose ``__sec_read__`` the statement holds
     :ivar write_sids: sids whose ``__sec_write__`` the statement holds
     :ivar mandatory: a definition or an early exit — kept in every slice
+    :ivar sites: the calls of the helpers sliced along with ``main()``; the
+        other sets leave out what such a call does and what its arguments read
     """
 
     __slots__ = ('reads', 'read_classes', 'rebinds', 'mutates', 'read_sids', 'write_sids',
-                 'mandatory')
+                 'mandatory', 'sites')
 
     def __init__(self) -> None:
         self.reads: set[str] = set()
@@ -193,6 +207,28 @@ class _StmtIndex:
         self.read_sids: set[str] = set()
         self.write_sids: set[str] = set()
         self.mandatory: bool = False
+        self.sites: list[_CallSite] = []
+
+
+class _CallSite:
+    """A call of a helper whose own body is sliced too.
+
+    :ivar callee: scope key of the helper
+    :ivar args: per parameter, the names its argument reads and their alias
+        classes: needed only where the helper needs the parameter. An argument
+        doing more than reading is not here, the statement's own facts have it.
+    :ivar targets: the qualified names the returned value is bound to, empty
+        when it is dropped, None when the code uses it in any other way
+    :ivar unpacked: whether the targets take one element of the value each
+    """
+
+    __slots__ = ('callee', 'args', 'targets', 'unpacked')
+
+    def __init__(self, callee: str, targets: list[str] | None, unpacked: bool) -> None:
+        self.callee = callee
+        self.args: dict[str, tuple[set[str], set[str]]] = {}
+        self.targets = targets
+        self.unpacked = unpacked
 
 
 class _Facts:
@@ -640,13 +676,39 @@ class _Collector:
 
     # --- facts ---
 
-    def facts(self, nodes: list[ast.AST], scope: str) -> _Facts:
-        """Collect what the given nodes do, not entering nested definitions."""
+    def facts(self, nodes: Iterable[ast.AST], scope: str,
+              without: Counter[int] | None = None) -> _Facts:
+        """Collect what the given nodes do, not entering nested definitions.
+
+        :param nodes: the nodes
+        :param scope: key of the scope they run in
+        :param without: per node identity, how many of its occurrences below
+            the nodes to leave out (a tree may hold one node in two places)
+        :return: the facts
+        """
         facts = _Facts()
         for top in nodes:
             for sub in self._walks.own(top):
+                if without is not None and without[id(sub)] > 0:
+                    without[id(sub)] -= 1
+                    continue
                 self._visit(sub, scope, facts)
         return facts
+
+    def bound_call(self, node: ast.AST, scope: str) -> tuple[str, list[tuple[ast.expr, str]]] | None:
+        """The user function a node calls and its arguments by parameter.
+
+        :param node: any node
+        :param scope: key of the scope it stands in
+        :return: the function's scope key and its ``(argument, parameter)``
+            pairs, or None when the node is no such call
+            (:meth:`_bound_args`)
+        """
+        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name):
+            return None
+        key = self._scopes.func_key(node.func.id, scope)
+        bound = None if key is None else self._bound_args(node, key)
+        return None if key is None or bound is None else (key, bound)
 
     def _visit(self, node: ast.AST, scope: str, facts: _Facts) -> None:
         if isinstance(node, ast.Name):
@@ -813,34 +875,35 @@ class SecuritySliceTransformer(ast_walk.NodeTransformer):
         # the write is a matter of what the child computes, not of how much of
         # ``main()`` it may skip, so it cannot depend on the slice succeeding.
         plans = self._sliced_units(node, main, entries, reach)
-        covered = {sid for unit, _kept in plans for _index, sid, _ctx in unit}
+        covered = {sid for unit, _kept, _trims in plans for _index, sid, _ctx in unit}
         whole = list(range(len(main.body)))
-        plans.extend((unit, None) for unit in _whole_units(entries, covered))
+        plans.extend((unit, None, []) for unit in _whole_units(entries, covered))
 
         # A clone is a copy of ``main()``'s kept statements, so the writes it
         # would reach are judged on ``main()``'s own statements — whose facts
         # every unit shares — and a whole unit with nothing to force is dropped
         # before paying for the copy.
-        builds: list[tuple[list[tuple[int, str, ast.Dict]], list[int], bool, set[str]]] = []
-        for unit, kept in plans:
+        builds: list[tuple[_Unit, list[int], list[_Trim], bool, set[str]]] = []
+        for unit, kept, trims in plans:
             if kept is None:
                 guarded = _guarded_sids(unit, main.body, reach)
                 if guarded:
-                    builds.append((unit, whole, True, guarded))
+                    builds.append((unit, whole, trims, True, guarded))
             else:
                 guarded = _guarded_sids(unit, [main.body[index] for index in kept], reach)
-                builds.append((unit, kept, False, guarded))
+                builds.append((unit, kept, trims, False, guarded))
         source = (_CloneSource(main)
                   if len(builds) > 1 and _CloneSource.usable(main, reach.walks) else None)
 
         clones: list[ast.stmt] = []
         sliced: dict[str, list[ast.stmt]] = {}
-        for position, (unit, kept, is_whole, guarded) in enumerate(builds):
+        for position, (unit, kept, trims, is_whole, guarded) in enumerate(builds):
             # The unit's first member names the clone: its index is its own,
             # so no other unit can pick the same name.
             name = f'{CLONE_PREFIX}{unit[0][0]}{CLONE_SUFFIX}'
             clone = (source.build(kept, name, last=position == len(builds) - 1)
                      if source is not None else _build_clone(main, kept, name))
+            _trim_helpers(clone, trims)
             forced = bool(guarded) and _force_conditional_writes(node, clone, guarded)
             if is_whole and not forced:
                 # Nothing to gain: the clone would be ``main()`` itself.
@@ -864,15 +927,15 @@ class SecuritySliceTransformer(ast_walk.NodeTransformer):
 
     def _sliced_units(self, node: ast.Module, main: ast.FunctionDef,
                       entries: list[tuple[int, tuple[str, ast.Dict]]], reach: '_Reach',
-                      ) -> list[tuple[list[tuple[int, str, ast.Dict]], list[int] | None]]:
+                      ) -> 'list[tuple[_Unit, list[int] | None, list[_Trim]]]':
         """The units a backward slice serves, each with the statements it keeps.
 
         :param node: the lowered module
         :param main: the script's ``main()``
         :param entries: ``(index, (sid, context dict))`` in context order
         :param reach: the module's reachability cache
-        :return: ``(unit, kept indexes)`` per sliced unit; empty when the module
-            cannot be sliced at all (see
+        :return: ``(unit, kept indexes, cut helpers)`` per sliced unit; empty
+            when the module cannot be sliced at all (see
             :attr:`~SecuritySliceTransformer.module_skip`)
         """
         if security_slice_disabled():
@@ -897,11 +960,12 @@ class SecuritySliceTransformer(ast_walk.NodeTransformer):
         # of every definition, most of which the scans above have made.
         statements = list(ast_walk.walk_statements(node))
         import_names = _module_imports(statements)
-        nodes = itertools.chain(reach.walks.own(node), *(
+        nodes = list(itertools.chain(reach.walks.own(node), *(
             reach.walks.own(stmt) for stmt in statements
-            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef))))
-        library_calls = frozenset(
-            (_pynecore_imported_names(statements) - _rebound_names(nodes)) | _MARKER_CALLS)
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)))))
+        pyne_imported = _pynecore_imported_names(statements)
+        rebound = _rebound_names(nodes)
+        library_calls = frozenset((pyne_imported - rebound) | _MARKER_CALLS)
         aliases = _Aliases()
         collector = _Collector(scopes, aliases, import_names, library_calls, reach.walks)
         # Module level binds names too (``store = array.new_float(1)`` followed
@@ -909,30 +973,28 @@ class SecuritySliceTransformer(ast_walk.NodeTransformer):
         # runtime, so its bindings join the alias classes as well.
         for key in ['', *reachable]:
             collector.record_aliases(key)
-        summaries = _function_summaries(collector, scopes, reachable, main_key)
-
-        index_of_stmt = _build_index(main.body, collector, aliases, summaries, main_key, reach,
-                                     scopes, export_decorators)
+        helpers = _sliced_helpers(main, main_key, reachable, scopes, collector, nodes,
+                                  rebound | pyne_imported, export_decorators, reach.walks)
+        summaries = _function_summaries(
+            collector, scopes, [key for key in reachable if key not in helpers], main_key)
+        program = _Program(main, main_key, helpers, collector, aliases, summaries, reach,
+                           scopes, export_decorators)
         if collector.unresolved is not None:
             self.module_skip = collector.unresolved
             return []
-        written_sids: set[str] = set()
-        for entry in index_of_stmt:
-            written_sids |= entry.write_sids
-        definers = _definers(index_of_stmt)
 
-        plans: list[tuple[list[tuple[int, str, ast.Dict]], list[int] | None]] = []
-        for unit in _slice_units(entries, written_sids, self.skipped):
+        plans: list[tuple[_Unit, list[int] | None, list[_Trim]]] = []
+        for unit in _slice_units(entries, program.written_sids, self.skipped):
             keep_reads: set[str] = set()
             for _index, sid, ctx in unit:
                 keep_reads |= {sid} | _sid_list(ctx, 'depends') | _sid_list(ctx, 'late_reads')
             write_sids = {sid for _index, sid, _ctx in unit}
-            kept = _slice(index_of_stmt, definers, write_sids, keep_reads)
-            if kept is None:
+            sliced = _Slicer(program, write_sids, keep_reads).slice()
+            if sliced is None:
                 for _index, sid, _ctx in unit:
                     self.skipped[sid] = 'nothing_dropped'
                 continue
-            plans.append((unit, kept))
+            plans.append((unit, *sliced))
         return plans
 
 
@@ -1394,6 +1456,9 @@ def _rebound_names(nodes: Iterable[ast.AST]) -> set[str]:
                     names.add(sub.id)
     return names
 
+
+#: The contexts one clone is built for: ``(index, sid, context dict)`` each.
+_Unit = list[tuple[int, str, ast.Dict]]
 
 #: Test deciding whether a node IS the target whose reachability is judged: the
 #: sid's ``__sec_write__`` call (:func:`_sid_write`) or, while the static call
@@ -2001,24 +2066,261 @@ def _stmt_nodes(stmt: ast.stmt) -> list[ast.AST]:
     return [stmt]
 
 
-def _build_index(body: list[ast.stmt], collector: _Collector, aliases: _Aliases,
-                 summaries: dict[str, _Facts], main_key: str,
-                 reach: _Reach, scopes: _SliceScopes,
-                 export_decorators: frozenset[str]) -> list[_StmtIndex]:
-    """Build the context-independent :class:`_StmtIndex` of ``main()``'s body."""
-    index: list[_StmtIndex] = []
-    for stmt in body:
+class _Body:
+    """The statements of ``main()`` or of one helper, as the slice sees them.
+
+    :ivar node: the function
+    :ivar key: its scope key
+    :ivar entries: the facts of each statement of its body
+    :ivar params: the names of its parameters, in order
+    :ivar fixed: the parameters some call gives an argument that does more than
+        read, so the helper keeps them
+    :ivar return_at: position of its ``return``, if it has one
+    :ivar returns: per element of the returned value, the names it reads and
+        their alias classes; None for one that does more than read, which the
+        statement's own facts hold
+    :ivar unpackable: whether the returned value is a tuple written out, so an
+        element of it can be left out alone
+    """
+
+    __slots__ = ('node', 'key', 'entries', 'params', 'fixed', 'return_at', 'returns',
+                 'unpackable')
+
+    def __init__(self, node: ast.FunctionDef, key: str) -> None:
+        self.node = node
+        self.key = key
+        self.entries: list[_StmtIndex] = []
+        self.params = [arg.arg for arg in node.args.args]
+        self.fixed: set[str] = set()
+        self.return_at: int | None = None
+        self.returns: list[tuple[set[str], set[str]] | None] = []
+        self.unpackable = False
+
+
+def _returned_elements(value: ast.expr | None) -> list[ast.expr]:
+    """The elements of a returned value: those of a tuple written out, or the value."""
+    if value is None:
+        return []
+    if _is_unpackable(value):
+        assert isinstance(value, ast.Tuple)
+        return value.elts
+    return [value]
+
+
+def _is_unpackable(value: ast.expr | None) -> bool:
+    """Whether a returned value is a tuple whose every element is written out."""
+    return (isinstance(value, ast.Tuple)
+            and not any(isinstance(elt, ast.Starred) for elt in value.elts))
+
+
+def _sliced_helpers(main: ast.FunctionDef, main_key: str, reachable: list[str],
+                    scopes: _SliceScopes, collector: _Collector, nodes: list[ast.AST],
+                    bound: set[str], export_decorators: frozenset[str],
+                    walks: _OwnWalks) -> dict[str, ast.FunctionDef]:
+    """The functions of ``main()`` whose bodies a slice may cut.
+
+    A helper qualifies when every use of it is known: its name means nothing
+    else in the module and is only ever called, from ``main()`` or from another
+    such helper, with arguments that each bind one parameter. Its body must run
+    from top to bottom: one ``return`` at most, not inside a block, and no
+    definition or scope declaration. Any other function is kept as it is.
+
+    :param main: the script's ``main()``
+    :param main_key: its scope key
+    :param reachable: keys of the scopes ``main()`` reaches
+    :param scopes: the module's scopes
+    :param collector: the module's fact collector
+    :param nodes: every node of the module
+    :param bound: the names an assignment, a parameter or an import binds
+    :param export_decorators: the names of the export decorator
+    :param walks: the module's own-walk cache
+    :return: the helpers by scope key, in the order of their definitions
+    """
+    defined = Counter(node.name for node in nodes
+                      if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)))
+    helpers: dict[str, ast.FunctionDef] = {}
+    for stmt in main.body:
+        if not isinstance(stmt, ast.FunctionDef):
+            continue
+        key = scopes.scope_key_of(stmt)
+        spec = stmt.args
+        if (key is None or key not in reachable or stmt.decorator_list
+                or defined[stmt.name] != 1 or stmt.name in bound
+                or is_export(stmt, export_decorators)
+                or spec.posonlyargs or spec.kwonlyargs or spec.vararg or spec.kwarg):
+            continue
+        returns = 0
+        for sub in ast_walk.walk_statements(stmt):
+            if sub is not stmt and isinstance(sub, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                                    ast.ClassDef, ast.Global, ast.Nonlocal)):
+                break
+            returns += isinstance(sub, ast.Return)
+        else:
+            if returns == sum(isinstance(sub, ast.Return) for sub in stmt.body) <= 1:
+                helpers[key] = stmt
+
+    used = Counter(node.id for node in nodes if isinstance(node, ast.Name))
+    while True:
+        called: Counter[str] = Counter()
+        for scope, func in [(main_key, main), *helpers.items()]:
+            for stmt in func.body:
+                if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    continue
+                for sub in walks.own(stmt):
+                    call = collector.bound_call(sub, scope)
+                    if call is not None:
+                        called[call[0]] += 1
+        unknown = [key for key, stmt in helpers.items() if called[key] != used[stmt.name]]
+        if not unknown:
+            return helpers
+        for key in unknown:
+            del helpers[key]
+
+
+#: A statement of the program: the position of its body and its own in there.
+_At = tuple[int, int]
+
+
+class _Program:
+    """What every slice of a module reads: ``main()`` and the helpers cut with it.
+
+    Independent of the context being sliced for, so it is built once.
+
+    :ivar bodies: ``main()``, then the helpers
+    :ivar position: per helper scope key, its position among the bodies
+    :ivar rebinders: per qualified name, the statements rebinding it
+    :ivar mutators: per alias class, the statements that may mutate it
+    :ivar callers: per body, the statements calling it
+    :ivar takers: per qualified name, the returned values it is bound to: the
+        body and the element, None for the whole value
+    :ivar param_of: per qualified parameter of a helper, its body and its name
+    :ivar written_sids: the sids whose write block ``main()`` reaches
+    """
+
+    def __init__(self, main: ast.FunctionDef, main_key: str,
+                 helpers: dict[str, ast.FunctionDef], collector: _Collector,
+                 aliases: _Aliases, summaries: dict[str, _Facts], reach: '_Reach',
+                 scopes: _SliceScopes, export_decorators: frozenset[str]) -> None:
+        self._collector = collector
+        self._aliases = aliases
+        self._summaries = summaries
+        self._reach = reach
+        self._scopes = scopes
+        self._export_decorators = export_decorators
+        self.bodies = [_Body(main, main_key),
+                       *(_Body(node, key) for key, node in helpers.items())]
+        self.position = {body.key: at for at, body in enumerate(self.bodies) if at}
+        for body in self.bodies:
+            for stmt in body.node.body:
+                body.entries.append(self._return_entry(body, stmt)
+                                    if body.key in self.position and isinstance(stmt, ast.Return)
+                                    else self._entry(body.key, stmt))
+
+        self.rebinders: dict[str, list[_At]] = {}
+        self.mutators: dict[str, list[_At]] = {}
+        self.callers: dict[int, list[_At]] = {}
+        self.takers: dict[str, list[tuple[int, int | None]]] = {}
+        self.written_sids: set[str] = set()
+        for number, body in enumerate(self.bodies):
+            for index, entry in enumerate(body.entries):
+                at = number, index
+                self.written_sids |= entry.write_sids
+                for name in entry.rebinds:
+                    self.rebinders.setdefault(name, []).append(at)
+                for alias_class in entry.mutates:
+                    self.mutators.setdefault(alias_class, []).append(at)
+                for site in entry.sites:
+                    callee = self.position[site.callee]
+                    self.callers.setdefault(callee, []).append(at)
+                    for element, name in enumerate(site.targets or ()):
+                        self.takers.setdefault(name, []).append(
+                            (callee, self._element(site, element)))
+        self.param_of = {scopes.qualify(param, body.key): (number, param)
+                         for number, body in enumerate(self.bodies) if number
+                         for param in body.params}
+
+    def _element(self, site: _CallSite, element: int) -> int | None:
+        """The element of the returned value a call's target takes, None for all of it."""
+        callee = self.bodies[self.position[site.callee]]
+        if (site.unpacked and callee.unpackable and site.targets is not None
+                and len(site.targets) == len(callee.returns)):
+            return element
+        return None
+
+    def wanted(self, site: _CallSite, needed: set[str]) -> set[int | None]:
+        """The elements of the returned value a call hands to the needed names."""
+        if site.targets is None:
+            return {None}
+        return {self._element(site, element) for element, name in enumerate(site.targets)
+                if name in needed}
+
+    def _reading(self, node: ast.AST, scope: str) -> tuple[set[str], set[str]] | None:
+        """The names an expression reads and their classes, None when it does more."""
+        facts = self._collector.facts([node], scope)
+        if (facts.writes or facts.mutates or facts.calls or facts.read_sids
+                or facts.write_sids):
+            return None
+        return facts.reads, self._aliases.classes(facts.reads)
+
+    def _sites(self, nodes: list[ast.AST], scope: str) -> tuple[list[_CallSite], Counter[int]]:
+        """The helper calls below the nodes, and the nodes of the arguments they hold."""
+        sites: list[_CallSite] = []
+        inside: Counter[int] = Counter()
+        targets: dict[int, tuple[list[str] | None, bool]] = {}
+        for top in nodes:
+            for sub in self._reach.walks.own(top):
+                if isinstance(sub, ast.Expr):
+                    targets[id(sub.value)] = [], False
+                elif isinstance(sub, ast.Assign) and len(sub.targets) == 1:
+                    targets[id(sub.value)] = self._targets(sub.targets[0], scope)
+                elif isinstance(sub, ast.AnnAssign) and sub.value is not None:
+                    targets[id(sub.value)] = self._targets(sub.target, scope)
+                call = self._collector.bound_call(sub, scope)
+                if call is None or call[0] not in self.position:
+                    continue
+                site = _CallSite(call[0], *targets.get(id(sub), (None, False)))
+                sites.append(site)
+                for arg, param in call[1]:
+                    reading = self._reading(arg, scope)
+                    if reading is None:
+                        self.bodies[self.position[call[0]]].fixed.add(param)
+                    else:
+                        site.args[param] = reading
+                        inside.update(id(node) for node in self._reach.walks.own(arg))
+        return sites, inside
+
+    def _targets(self, target: ast.expr, scope: str) -> tuple[list[str] | None, bool]:
+        """The qualified names an assignment binds, and whether it unpacks."""
+        unpacked = isinstance(target, (ast.Tuple, ast.List))
+        names: list[str] = []
+        for part in target.elts if isinstance(target, (ast.Tuple, ast.List)) else [target]:
+            if not isinstance(part, ast.Name):
+                return None, unpacked
+            names.append(self._scopes.qualify(part.id, scope))
+        return names, unpacked
+
+    def _facts_entry(self, nodes: list[ast.AST], scope: str) -> _StmtIndex:
+        """The facts of code that runs as one statement."""
         entry = _StmtIndex()
-        facts = _expand(collector.facts(_stmt_nodes(stmt), main_key), summaries)
+        entry.sites, inside = self._sites(nodes, scope)
+        facts = self._collector.facts(nodes, scope, inside)
+        facts.calls -= self.position.keys()
+        facts = _expand(facts, self._summaries)
         entry.reads = facts.reads
         entry.rebinds = facts.writes
-        entry.mutates = aliases.classes(facts.mutates)
+        entry.mutates = self._aliases.classes(facts.mutates)
         # The sids come from the same expansion as the names: a protocol call
-        # inside a helper belongs to the STATEMENT THAT CALLS the helper, not to
-        # the ``def`` that only binds it — dropping the call site would leave
-        # the write block unreached and the context silently unwritten.
+        # inside a function belongs to the STATEMENT THAT CALLS it, not to the
+        # ``def`` that only binds it — dropping the call site would leave the
+        # write block unreached and the context silently unwritten.
         entry.read_sids = facts.read_sids
         entry.write_sids = facts.write_sids
+        entry.read_classes = self._aliases.classes(entry.reads)
+        return entry
+
+    def _entry(self, scope: str, stmt: ast.stmt) -> _StmtIndex:
+        """The facts of one statement of ``main()`` or of a helper."""
+        entry = self._facts_entry(_stmt_nodes(stmt), scope)
         if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
             # A definition costs nothing per bar and may be called by anything
             # the slice keeps.
@@ -2026,79 +2328,236 @@ def _build_index(body: list[ast.stmt], collector: _Collector, aliases: _Aliases,
             # An export is called by the library's importers, so no statement
             # kept here calls it: the names around it that its body reads are
             # read by the definition itself.
-            key = scopes.scope_key_of(stmt)
-            if (isinstance(stmt, ast.FunctionDef) and is_export(stmt, export_decorators)
-                    and key in summaries):
-                entry.reads |= summaries[key].reads
-        elif reach.own(stmt).returns:
+            key = self._scopes.scope_key_of(stmt)
+            if (isinstance(stmt, ast.FunctionDef) and is_export(stmt, self._export_decorators)
+                    and key in self._summaries):
+                entry.reads |= self._summaries[key].reads
+                entry.read_classes = self._aliases.classes(entry.reads)
+        elif self._reach.own(stmt).returns:
             # An early exit decides whether a later write block is reached.
             entry.mandatory = True
-        entry.read_classes = aliases.classes(entry.reads)
-        index.append(entry)
-    return index
+        return entry
+
+    def _return_entry(self, body: _Body, stmt: ast.Return) -> _StmtIndex:
+        """The facts of a helper's ``return``, the elements that only read apart."""
+        body.return_at = body.node.body.index(stmt)
+        body.unpackable = _is_unpackable(stmt.value)
+        acting: list[ast.AST] = []
+        for element in _returned_elements(stmt.value):
+            reading = self._reading(element, body.key)
+            body.returns.append(reading)
+            if reading is None:
+                acting.append(element)
+        entry = self._facts_entry(acting, body.key)
+        entry.mandatory = True
+        return entry
 
 
-def _definers(index: list[_StmtIndex]) -> tuple[dict[str, list[int]], dict[str, list[int]]]:
-    """The positions of the statements that define what a read depends on.
+class _Trim:
+    """What a clone leaves out of one helper.
 
-    :return: per qualified name, the statements rebinding it; per alias class,
-        the statements that may mutate it
+    :ivar name: the helper's name
+    :ivar params: the names of its parameters, in order
+    :ivar kept: positions of the statements it keeps
+    :ivar dropped: the parameters it loses
+    :ivar return_at: position of its ``return`` in the whole body
+    :ivar unread: the elements of the returned value no kept statement reads
     """
-    rebinders: dict[str, list[int]] = {}
-    mutators: dict[str, list[int]] = {}
-    for position, entry in enumerate(index):
-        for name in entry.rebinds:
-            rebinders.setdefault(name, []).append(position)
-        for alias_class in entry.mutates:
-            mutators.setdefault(alias_class, []).append(position)
-    return rebinders, mutators
+
+    __slots__ = ('name', 'params', 'kept', 'dropped', 'return_at', 'unread')
+
+    def __init__(self, body: _Body, kept: list[int], needed: set[str],
+                 returned: set[int]) -> None:
+        self.name = body.node.name
+        self.params = body.params
+        self.kept = kept
+        self.dropped = [param for param in body.params if param not in needed]
+        self.return_at = body.return_at
+        self.unread = [element for element, reading in enumerate(body.returns)
+                       if reading is not None and element not in returned]
 
 
-def _slice(index: list[_StmtIndex],
-           definers: tuple[dict[str, list[int]], dict[str, list[int]]], sids: set[str],
-           keep_reads: set[str]) -> list[int] | None:
-    """Backward slice of ``main()``'s top-level statements for one unit.
+class _Slicer:
+    """Backward slice of ``main()`` and its helpers for one unit.
 
     A statement is kept when it rebinds a name a kept statement reads, or may
     mutate the alias class of one. Each name and each class is followed once,
     from the moment the first kept statement reads it, to every statement
-    defining it (:func:`_definers`).
-
-    :param index: the per-statement index of ``main()``'s body
-    :param definers: the rebinding positions per name and the mutating
-        positions per alias class
-    :param sids: the contexts the clone must write (one, or a whole group)
-    :param keep_reads: sids whose ``__sec_read__`` must run in this child
-    :return: indexes of the kept statements, or None when nothing was dropped
+    defining it. A helper's statements are held to the same rule: a kept call
+    needs an argument only where the helper needs the parameter, and an element
+    of the returned value only where the name it is bound to is needed. A
+    helper's statement kept for what it does outside the helper keeps every call
+    of it.
     """
-    rebinders, mutators = definers
-    kept: set[int] = set()
-    for position, entry in enumerate(index):
-        if (entry.mandatory or entry.write_sids & sids
-                or entry.read_sids & keep_reads):
-            kept.add(position)
 
-    needed_names: set[str] = set()
-    needed_classes: set[str] = set()
-    work = list(kept)
-    while work:
-        entry = index[work.pop()]
-        for name in entry.reads - needed_names:
-            needed_names.add(name)
-            for position in rebinders.get(name, ()):
-                if position not in kept:
-                    kept.add(position)
-                    work.append(position)
-        for alias_class in entry.read_classes - needed_classes:
-            needed_classes.add(alias_class)
-            for position in mutators.get(alias_class, ()):
-                if position not in kept:
-                    kept.add(position)
-                    work.append(position)
+    def __init__(self, program: _Program, sids: set[str], keep_reads: set[str]) -> None:
+        self._program = program
+        self._kept: set[_At] = set()
+        self._work: list[_At] = []
+        self._names: set[str] = set()
+        self._classes: set[str] = set()
+        self._called: set[int] = set()
+        self._live: set[int] = set()
+        self._params: dict[int, set[str]] = {}
+        self._returned: dict[int, set[int]] = {}
+        for number, body in enumerate(program.bodies):
+            for index, entry in enumerate(body.entries):
+                if entry.write_sids & sids or entry.read_sids & keep_reads:
+                    self._keep_acting((number, index))
+                elif number == 0 and entry.mandatory:
+                    self._keep((number, index))
 
-    if len(kept) == len(index):
-        return None
-    return sorted(kept)
+    def slice(self) -> tuple[list[int], list[_Trim]] | None:
+        """The slice.
+
+        :return: indexes of the kept statements of ``main()`` and what the
+            helpers lose, or None when nothing was dropped
+        """
+        while self._work:
+            number, index = self._work.pop()
+            entry = self._program.bodies[number].entries[index]
+            self._need(entry.reads, entry.read_classes)
+            for site in entry.sites:
+                callee = self._program.position[site.callee]
+                self._enter(callee)
+                for param in list(self._params.get(callee, ())):
+                    self._need(*site.args.get(param, ((), ())))
+                for element in self._program.wanted(site, self._names):
+                    self._need_returned(callee, element)
+
+        trims: list[_Trim] = []
+        for number in sorted(self._live):
+            body = self._program.bodies[number]
+            trim = _Trim(body, [index for index in range(len(body.entries))
+                                if (number, index) in self._kept],
+                         self._params.get(number, set()), self._returned.get(number, set()))
+            if len(trim.kept) < len(body.entries) or trim.dropped or trim.unread:
+                trims.append(trim)
+        main = len(self._program.bodies[0].entries)
+        kept = [index for index in range(main) if (0, index) in self._kept]
+        return None if len(kept) == main and not trims else (kept, trims)
+
+    def _keep(self, at: _At) -> None:
+        if at not in self._kept:
+            self._kept.add(at)
+            self._work.append(at)
+
+    def _keep_acting(self, at: _At) -> None:
+        """Keep a statement for what it does outside its function: so are its calls."""
+        self._keep(at)
+        if at[0] and at[0] not in self._called:
+            self._called.add(at[0])
+            for caller in self._program.callers.get(at[0], ()):
+                self._keep_acting(caller)
+
+    def _need(self, names: Iterable[str], classes: Iterable[str]) -> None:
+        """Keep what defines the names and the objects of the alias classes."""
+        program = self._program
+        for name in names:
+            if name in self._names:
+                continue
+            self._names.add(name)
+            for at in program.rebinders.get(name, ()):
+                self._keep(at)
+            if name in program.param_of:
+                self._need_param(*program.param_of[name])
+            for callee, element in program.takers.get(name, ()):
+                self._need_returned(callee, element)
+        for alias_class in classes:
+            if alias_class in self._classes:
+                continue
+            self._classes.add(alias_class)
+            for at in program.mutators.get(alias_class, ()):
+                self._keep_acting(at)
+
+    def _enter(self, number: int) -> None:
+        """A kept statement calls the helper: its exit and fixed parameters stay."""
+        if number in self._live:
+            return
+        self._live.add(number)
+        body = self._program.bodies[number]
+        if body.return_at is not None:
+            self._keep((number, body.return_at))
+        for param in body.fixed:
+            self._need_param(number, param)
+
+    def _need_param(self, number: int, param: str) -> None:
+        """The helper needs the parameter: so do the kept calls its argument."""
+        params = self._params.setdefault(number, set())
+        if param in params:
+            return
+        params.add(param)
+        key = self._program.bodies[number].key
+        for at in self._program.callers.get(number, ()):
+            if at in self._kept:
+                for site in self._program.bodies[at[0]].entries[at[1]].sites:
+                    if site.callee == key:
+                        self._need(*site.args.get(param, ((), ())))
+
+    def _need_returned(self, number: int, element: int | None) -> None:
+        """A kept statement reads an element of what the helper returns, None for all."""
+        body = self._program.bodies[number]
+        returned = self._returned.setdefault(number, set())
+        for wanted in range(len(body.returns)) if element is None else [element]:
+            if wanted not in returned:
+                returned.add(wanted)
+                self._need(*(body.returns[wanted] or ((), ())))
+
+
+def _trim_helpers(clone: ast.FunctionDef, trims: list[_Trim]) -> None:
+    """Cut the helpers of a clone down to what its slice keeps of them.
+
+    :param clone: the clone, modified in place
+    :param trims: what each helper loses
+    """
+    if not trims:
+        return
+    defs = {stmt.name: stmt for stmt in clone.body if isinstance(stmt, ast.FunctionDef)}
+    dropped: dict[str, _Trim] = {}
+    for trim in trims:
+        func = defs[trim.name]
+        if trim.unread:
+            assert trim.return_at is not None
+            stmt = func.body[trim.return_at]
+            assert isinstance(stmt, ast.Return) and stmt.value is not None
+            if isinstance(stmt.value, ast.Tuple) and _is_unpackable(stmt.value):
+                for element in trim.unread:
+                    stmt.value.elts[element] = _unread_value(stmt.value.elts[element])
+            else:
+                stmt.value = _unread_value(stmt.value)
+        func.body = [func.body[index] for index in trim.kept] or [
+            ast.copy_location(ast.Pass(), func)]
+        if trim.dropped:
+            dropped[trim.name] = trim
+            spec = func.args
+            plain = len(spec.args) - len(spec.defaults)
+            spec.defaults = [default for index, default in enumerate(spec.defaults)
+                             if spec.args[plain + index].arg not in trim.dropped]
+            spec.args = [arg for arg in spec.args if arg.arg not in trim.dropped]
+    if not dropped:
+        return
+    seen: set[int] = set()
+    for node in ast_walk.walk(clone):
+        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Name):
+            continue
+        trim = dropped.get(node.func.id)
+        if trim is None or id(node) in seen:
+            continue
+        seen.add(id(node))
+        node.args = [arg for param, arg in zip(trim.params, node.args)
+                     if param not in trim.dropped]
+        node.keywords = [keyword for keyword in node.keywords
+                         if keyword.arg not in trim.dropped]
+
+
+def _unread_value(value: ast.expr) -> ast.expr:
+    """The ``na`` standing where a helper returns a value nothing reads."""
+    number = get_ty(value) in (INT, FLOAT)
+    na = ast.Attribute(value=ast.Name(id='lib', ctx=ast.Load()),
+                       attr='_na_float' if number else '_na_none', ctx=ast.Load())
+    ast.copy_location(na, value)
+    ast.copy_location(na.value, value)
+    return stamp_lowering(na, FLOAT if number else TYPELESS)
 
 
 def _reaching_defs(defs: dict[str, list[ast.FunctionDef | ast.AsyncFunctionDef]],

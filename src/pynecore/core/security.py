@@ -184,7 +184,9 @@ NO_BATCH = os.environ.get("PYNE_NO_SECURITY_BATCH", "").strip().lower() in (
 # ``"missing": true`` and reads as ``na`` instead of stopping the run, so ONE
 # pass names every feed the script needs, each by the qualified symbol and the
 # timeframe the data lookup searched for (the key a ``--security`` mapping must
-# repeat, even when the script wrote ``""`` for the chart's own symbol). Each line
+# repeat, even when the script wrote ``""`` for the chart's own symbol). ``requested``
+# is the symbol as the script's request gave it: a bare ticker names TradingView's
+# default listing, which may be another exchange than the chart's. Each line
 # also carries the ``stack`` of script-side ``[file, line]`` frames, outermost
 # first, that reached the read: a helper serves several call sites, and only the
 # stack tells them apart. Read when a run builds its protocol functions, so it
@@ -3085,6 +3087,7 @@ def _trace_first_reads(read, signal_values: dict[str, tuple],
             # signal may still carry an empty symbol (the chart's own instrument)
             # or a bare chart ticker, and only the qualified spelling is a
             # ``--security`` key that provisions the feed
+            requested = symbol
             if sec_id in missing_data_ids:
                 symbol, timeframe = missing_data_ids[sec_id]
             stack = []
@@ -3099,6 +3102,7 @@ def _trace_first_reads(read, signal_values: dict[str, tuple],
                     'timeframe': None if timeframe is None else str(timeframe),
                     'same_context': sec_id in same_context_ids,
                     'missing': sec_id in missing_data_ids,
+                    'requested': None if requested is None else str(requested),
                     'stack': stack,
                 }) + '\n')
         if sec_id in missing_data_ids:
