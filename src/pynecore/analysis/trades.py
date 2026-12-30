@@ -23,7 +23,8 @@ from ..lib.strategy import _price_round
 
 if TYPE_CHECKING:
     from ..core.syminfo import SymInfo
-    from ..lib.strategy import Order, SimPosition, Trade
+    # noinspection PyProtectedMember
+    from ..lib.strategy import Order, SimPosition, Trade, _EntryBinding
 
 Unit = Literal['r', 'currency', 'percent']
 """Unit of the per-trade values: R multiples, account currency, or percent return."""
@@ -251,22 +252,24 @@ class TradeRecorder:
     Call :meth:`on_bar` once after every bar of the run. It reads the bar's closed
     trades and the exit orders resting at the end of the bar.
 
-    The initial stop of a trade is the first stop level among the exit orders bound
-    to its entry: the ones resting when the entry filled (placed together with the
-    entry), or else the ones the first script execution after the fill placed, which
-    is how a stop a ``calc_on_order_fills`` re-execution places and fills within the
-    entry's bar is seen too. A trade without either gets the first stop placed for
-    it later, also when that stop fills on the bar it was placed on. When an exit
-    carries both an absolute ``stop`` and a ``loss`` tick offset, the nearer level
-    counts, as it is the one the engine fills first. Exits placed without a
-    ``from_entry`` apply to every entry.
+    The initial stop of a trade is the first stop level among the exit orders that
+    stand on its entry: the ones it has the moment it fills (placed together with the
+    entry order, or given to it by an exit call that is still live), or else the ones
+    the first script execution after the fill placed, which is how a stop a
+    ``calc_on_order_fills`` re-execution places and fills within the entry's bar is
+    seen too. A trade without either gets the first stop placed for it later, also
+    when that stop fills on the bar it was placed on. When an exit carries both an
+    absolute ``stop`` and a ``loss`` tick offset, the nearer level counts, as it is
+    the one the engine fills first. An exit order that stands on another entry never
+    counts, also when the two entries share an id: the stop of a position a reversal
+    closes is not the stop of the position it opens.
 
     The engine's own closed-trade list is capped, so a long backtest must be
     recorded while it runs rather than read back at the end.
     """
 
-    __slots__ = ('trades', '_position', '_pointvalue', '_mintick', '_stops', '_previous',
-                 '_booked', '_last_closed')
+    __slots__ = ('trades', '_position', '_pointvalue', '_mintick', '_stops', '_entry_fills',
+                 '_at_fill', '_booked', '_last_closed')
 
     def __init__(self, position: 'SimPosition', syminfo: 'SymInfo'):
         """
@@ -279,12 +282,18 @@ class TradeRecorder:
         self._mintick = float(syminfo.mintick or 0.0)
         # Initial stop per fill; None while the fill has not had a stop yet
         self._stops: dict[_FillKey, float | None] = {}
-        # Stop levels of the exit orders resting at the end of the previous bar
-        self._previous: dict[str | None, list[_StopLevel]] = {}
-        # ``(fills before the booking, entry id, stop level)`` of every exit order
-        # booked during the current bar, in booking order
-        self._booked: list[tuple[int, str | None, _StopLevel]] = []
+        # The fill that opened each entry with an open trade, by the sequence number
+        # an exit order names its entry with
+        self._entry_fills: dict[int, int] = {}
+        # Stop levels of the exit orders an entry had the moment it filled, by that
+        # fill; holds the fills of the current bar
+        self._at_fill: dict[int, list[_StopLevel]] = {}
+        # ``(fills before the booking, fill of the order's entry, stop level)`` of
+        # every exit order booked on an open entry during the current bar, in booking
+        # order
+        self._booked: list[tuple[int, int, _StopLevel]] = []
         position.exit_listener = self._on_exit_booked
+        position.entry_listener = self._on_entry_bound
         # The closed trades recorded by the last call: a bar on which the script
         # did not run (a gap bar of a higher script timeframe) leaves the previous
         # bar's list in place
@@ -295,7 +304,6 @@ class TradeRecorder:
         Record the trades the last bar closed and update the initial stops.
         """
         position = self._position
-        current = self._stop_levels()
 
         closed = [t for t in position.new_closed_trades
                   if not any(t is seen for seen in self._last_closed)]
@@ -306,97 +314,120 @@ class TradeRecorder:
             stop = self._stops.get(key)
             if stop is None:
                 if key not in self._stops:
-                    # Opened and closed within one bar: the exits resting before
-                    # the fill protected it
-                    stop = self._resolve(trade, self._previous)
+                    # Opened and closed within one bar: the exits it had at its fill
+                    # protected it
+                    stop = self._resolve(trade, self._at_fill.get(trade.entry_fill_seq))
                 if stop is None:
                     # The first stop placed after the fill, filled on the bar it
                     # was placed on
                     stop = self._resolve(trade, self._booked_after(trade))
             self.trades.append(self._record(trade, stop))
 
+        open_fills: set[int] = set()
         for trade in position.open_trades:
+            open_fills.add(trade.entry_fill_seq)
             key = _fill_key(trade)
             known = key in self._stops
             if known and self._stops[key] is not None:
                 continue
             stop = None
             if not known:
-                stop = self._resolve(trade, self._previous)
+                stop = self._resolve(trade, self._at_fill.get(trade.entry_fill_seq))
             if stop is None:
                 stop = self._resolve(trade, self._booked_after(trade))
             if stop is None:
-                stop = self._resolve(trade, current)
+                stop = self._resolve(trade, self._standing_on(trade))
             self._stops[key] = stop
 
-        self._previous = current
+        self._at_fill.clear()
         self._booked.clear()
+        if len(self._entry_fills) > len(open_fills):
+            self._entry_fills = {seq: fill for seq, fill in self._entry_fills.items()
+                                 if fill in open_fills}
+
+    def _on_entry_bound(self, binding: '_EntryBinding') -> None:
+        """
+        Note an entry the moment it has filled, with the stop levels of its exit orders.
+
+        :param binding: The entry, with the exit orders that stand on it from its fill on
+        """
+        self._entry_fills[binding.seq] = binding.fill_seq
+        levels = [level for order in self._position.exit_orders.values()
+                  if order.entry_seq == binding.seq and (level := _stop_level(order)) is not None]
+        if levels:
+            self._at_fill[binding.fill_seq] = levels
 
     def _on_exit_booked(self, order: 'Order') -> None:
         """
         Note the stop level of an exit order the moment the position books it.
 
+        An order waiting for a pending entry order is seen when that entry fills (see
+        :meth:`_on_entry_bound`), so only an order on an open entry is noted here.
+
         :param order: The exit order
         """
+        if order.entry_seq is None:
+            return
+        fill = self._entry_fills.get(order.entry_seq)
+        if fill is None:
+            return
         level = _stop_level(order)
         if level is not None:
-            key = None if order.from_entry_na else order.order_id
-            self._booked.append((order.placed_fill_seq, key, level))
+            self._booked.append((order.placed_fill_seq, fill, level))
 
-    def _booked_after(self, trade: 'Trade') -> dict[str | None, list[_StopLevel]]:
+    def _booked_after(self, trade: 'Trade') -> list[_StopLevel]:
         """
         Stop levels of the exits the first script execution after a fill booked.
 
-        :param trade: A trade that opened on the current bar
-        :return: Stop levels by entry id (see :meth:`_stop_levels`), from the exits
-            booked first after the trade's entry fill
+        :param trade: An open or just-closed trade
+        :return: Stop levels of the exits booked first on the trade's entry during the
+            current bar
         """
         first = None
-        levels: dict[str | None, list[_StopLevel]] = {}
-        for fills, key, level in self._booked:
-            if fills < trade.entry_fill_seq:
+        levels: list[_StopLevel] = []
+        for fills, entry_fill, level in self._booked:
+            if entry_fill != trade.entry_fill_seq:
                 continue
             if first is None:
                 first = fills
             elif fills != first:
                 break
-            levels.setdefault(key, []).append(level)
+            levels.append(level)
         return levels
 
-    def _stop_levels(self) -> dict[str | None, list[_StopLevel]]:
+    def _standing_on(self, trade: 'Trade') -> list[_StopLevel]:
         """
-        Stop levels of the live exit orders, by the entry id they are bound to.
+        Stop levels of the live exit orders that stand on the entry of a trade.
 
-        :return: Stop levels per entry id; ``None`` collects the exits placed
-            without a ``from_entry``
+        :param trade: An open trade
+        :return: The stop levels of its entry's exit orders
         """
-        levels: dict[str | None, list[_StopLevel]] = {}
+        levels: list[_StopLevel] = []
         for order in self._position.exit_orders.values():
-            if order.cancelled or order.filled_by_type is not None:
+            if order.cancelled or order.filled_by_type is not None or order.entry_seq is None:
+                continue
+            if self._entry_fills.get(order.entry_seq) != trade.entry_fill_seq:
                 continue
             level = _stop_level(order)
             if level is not None:
-                key = None if order.from_entry_na else order.order_id
-                levels.setdefault(key, []).append(level)
+                levels.append(level)
         return levels
 
-    def _resolve(self, trade: 'Trade',
-                 levels: dict[str | None, list[_StopLevel]]) -> float | None:
+    def _resolve(self, trade: 'Trade', levels: list[_StopLevel] | None) -> float | None:
         """
         The stop level protecting ``trade`` among ``levels``.
 
         :param trade: An open or just-closed trade
-        :param levels: Stop levels by entry id (see :meth:`_stop_levels`)
+        :param levels: Stop levels of exit orders that stand on the trade's entry
         :return: The nearest stop level on the loss side of the entry; the nearest
             one on the wrong side when there is no other; ``None`` without any
         """
-        candidates = levels.get(trade.entry_id, []) + levels.get(None, [])
-        if not candidates:
+        if not levels:
             return None
         direction = 1.0 if trade.size > 0 else -1.0
         entry = float(trade.entry_price)
         stops: list[float] = []
-        for stop, loss_ticks, mirrored in candidates:
+        for stop, loss_ticks, mirrored in levels:
             options: list[float] = []
             if stop is not None and stop == stop:
                 options.append(float(stop))

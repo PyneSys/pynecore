@@ -24,6 +24,15 @@ def main(mode=input.int(0), every=input.int(20)):
         strategy.exit("LX", "L", stop=close + 0.25)
     if mode == 3 and bar_index % every == 4:
         strategy.close("L")
+    # A short entry of the same id reverses the long; each side places its stop once it is open
+    if mode == 4 and strategy.position_size > 0:
+        strategy.exit("LX", "L", stop=strategy.position_avg_price - 3.0,
+                      limit=strategy.position_avg_price + 40.0)
+    if mode == 4 and strategy.position_size > 0 and bar_index % every == 8:
+        strategy.entry("L", strategy.short)
+    if mode == 4 and strategy.position_size < 0:
+        strategy.exit("LX", "L", stop=strategy.position_avg_price + 2.0,
+                      limit=strategy.position_avg_price - 4.0)
 
 
 def __test_helper_bars(spread=1.5):
@@ -104,3 +113,15 @@ def __test_first_stop_filled_on_a_later_bar__(runner):
         assert t.initial_stop is not None
         assert t.initial_stop < t.entry_price
         assert t.r is not None
+
+
+def __test_stop_of_a_reversed_position_is_not_carried_over__(runner):
+    """A trade that reverses a position gets its own stop, not the one of the position it closed."""
+    trades, _ = __test_helper_record(runner, 4)
+    shorts = [t for t in trades if t.direction == -1]
+    assert len(shorts) > 3
+    for t in shorts:
+        # The long's stop still rests below the price when the short fills under the same
+        # id; the short's stop is the one the script places once the short is open
+        assert t.initial_stop is not None
+        assert abs(t.entry_price + 2.0 - t.initial_stop) < 1e-6

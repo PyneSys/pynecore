@@ -179,8 +179,10 @@ def __test_stop_limit_reversing_a_flipped_trade_keeps_its_own_exits__(runner):
     reversals = [t for t in flipped if t.direction == 1]
     assert reversals and any(t.direction == -1 for t in flipped)
     for t in reversals:
-        # The leg the script stated for its pending entry, below the long's fill
+        # The short's mirrored stop stands above the price when the long fills; the long's
+        # stop is the one the script places once the long is open, 2 below its fill
         assert t.initial_stop is not None and t.initial_stop < t.entry_price
+        assert abs(t.entry_price - 2.0 - t.initial_stop) < 0.011
         assert min(abs(t.exit_price - (t.entry_price - 2.0)),
                    abs(t.exit_price - (t.entry_price + 4.0))) < 0.011
 
