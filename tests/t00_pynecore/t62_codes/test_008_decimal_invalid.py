@@ -41,9 +41,8 @@ def __test_the_kernels_name_themselves__(monkeypatch):
     assert error.params == {'function': '_apply_booking', 'why': 'division by zero'}
     error = __test_helper_raised(strategy._sig10_money, math.inf)  # noqa
     assert error.params == {'function': '_sig10_money', 'why': 'an infinite or NaN operand'}
-    error = __test_helper_raised(strategy._money_ticks, 100.0, 0.0)  # noqa
-    assert error.params == {'function': '_money_ticks', 'why': 'division by zero'}
-    assert str(error) == "`_money_ticks`: the decimal calculation has no result (division by zero)."
+    assert str(error) == ("`_sig10_money`: the decimal calculation has no result "
+                          "(an infinite or NaN operand).")
 
 
 def __test_the_outermost_entry_point_names_the_error__(monkeypatch):

@@ -48,8 +48,10 @@ _TRADE_FLOAT_FIELDS: Final = tuple(
 )
 
 _SIDE_INT_FIELDS: Final = ('count', 'winning_count', 'bar_length_sum', 'bar_length_count')
+# ``margin_calls`` is not stored: only the backtest simulator liquidates a position itself.
 _SIDE_FLOAT_FIELDS: Final = tuple(
-    name for name in _SideClosedTradeStats.__slots__ if name not in _SIDE_INT_FIELDS
+    name for name in _SideClosedTradeStats.__slots__
+    if name not in _SIDE_INT_FIELDS and name != 'margin_calls'
 )
 _STATS_INT_FIELDS: Final = (
     'winning_count', 'losing_count', 'bar_length_sum', 'bar_length_count',

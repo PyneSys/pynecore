@@ -42,6 +42,7 @@ class _SideClosedTradeStats:
         "largest_losing_trade_percent",
         "bar_length_sum",
         "bar_length_count",
+        "margin_calls",
     )
 
     def __init__(self) -> None:
@@ -56,6 +57,9 @@ class _SideClosedTradeStats:
         self.largest_losing_trade_percent: float = 0.0
         self.bar_length_sum: int = 0
         self.bar_length_count: int = 0
+        # The trades of this side a margin call closed, wholly or in part. The
+        # liquidation counts them itself, ``add`` cannot tell them apart.
+        self.margin_calls: int = 0
 
     def add(self, profit: float, profit_percent: float, bar_length: int | None) -> None:
         """Add one finalized trade from this direction."""

@@ -1242,8 +1242,8 @@ class SimPosition(PositionBase):
         'risk_max_position_size',
         'risk_cons_loss_days', 'risk_last_trading_day', 'risk_last_day_equity', '_dd_halt_price',
         'risk_intraday_filled_orders', 'risk_intraday_start_equity',
-        '_deferred_margin_call', '_mc_stage2', '_mc_ghosts', '_bar_start_size', '_bar_start_equity',
-        '_fill_counter', '_last_fill_price', '_partial_close_bar', '_batch_waiting', '_stops_waiting',
+        '_deferred_margin_call', '_mc_follow_up', '_mc_refused', '_mc_ghosts', '_bar_start_size', '_bar_start_equity',
+        '_fill_counter', '_last_fill_price', '_batch_waiting', '_stops_waiting',
         '_open_batch_carried', '_open_exits', '_same_instant', '_flattened_sign',
         '_spent_ids',
         '_entry_book', '_entry_seq', '_act_counter', '_walk_price', '_trail_span', '_trail_hits',
@@ -1362,12 +1362,13 @@ class SimPosition(PositionBase):
 
         # Deferred margin call (mc_size==1 and AF@C<0: fire after script runs)
         self._deferred_margin_call: tuple[float, bool] | None = None
-        # Second margin-call stage — armed by a fired liquidation, consumed at the
-        # bar's next margin checkpoint (see _margin_call_stage2). Holds
-        # (bar_index, deficit, stage-1 check price, for_short, ((qty, entry_price), ...))
-        # with the legs snapshotted FIFO BEFORE the stage-1 fill.
-        self._mc_stage2: tuple[int, float, float, bool,
-                               tuple[tuple[float, float], ...]] | None = None
+        # Follow-up order of a fired margin call: (bar_index, for_short, quantity), filled
+        # at the bar's next margin checkpoint (see _arm_follow_up_call).
+        self._mc_follow_up: tuple[int, bool, float] | None = None
+        # Margin call of a short refused at the last checkpoint: (bar_index, quantity,
+        # quantity it leaves, equity). One the bar close refused is tried once more at
+        # the next open (see _fill_refused_margin_call).
+        self._mc_refused: tuple[int, float, float, float] | None = None
         # Live margin-call orders under close_entries_rule='ANY': (size, trades
         # already cut) per fired margin call, cleared when the position goes flat
         # (see _apply_mc_ghosts).
@@ -1405,11 +1406,6 @@ class SimPosition(PositionBase):
         # Price the leg being walked starts at: a limit or stop already on the
         # wrong side of it fills there (see _walk_leg).
         self._leg_start: float = 0.0
-        # Monotonic stamp source for same-bar stacking of partial closes.
-        # bar_index of the most recent filled partial strategy.close() (a stamped
-        # close with an entry id); lets a same-bar close_all clamp to flat instead
-        # of overshooting when the partial already shed part of the position.
-        self._partial_close_bar: int = -1
         # ``id()`` of every market order of the running market-order batch that has
         # not had its turn yet; empty outside the batch (see _close_outlives_position).
         self._batch_waiting: set[int] = set()
@@ -2306,17 +2302,6 @@ class SimPosition(PositionBase):
                 and not (order.gap_committed and order.exit_id is not None)):
             return
 
-        # Record same-bar partial strategy.close() fills (stamped close carrying an
-        # entry id) so a later same-bar close_all clamps to flat instead of
-        # overshooting on the size it captured before this partial shed part of it.
-        # Only a fill that actually sheds size arms the marker: a zero-size fill
-        # must NOT re-arm it, or it would wrongly clamp an unrelated
-        # deferred-margin-call close_all overshoot.
-        if (order.order_type == _order_type_close and order.order_id is not None
-                and order.book_seq is not None
-                and not order.consumed and _size_round(order.size) != 0.0):
-            self._partial_close_bar = int(lib.bar_index)
-
         self._fill_counter += 1
         self._last_fill_price = price
         self._path_node = self._walk_node
@@ -2942,20 +2927,12 @@ class SimPosition(PositionBase):
         new_size = _size_round(self.size + order.size)
         new_sign = 0.0 if new_size == 0.0 else 1.0 if new_size > 0.0 else -1.0
         if self.size != 0.0 and new_sign != self.sign and new_size != 0.0:
-            # Exit orders should never reverse position direction; only entry
-            # orders open or reverse. A close_all (order_id None) is normally
-            # allowed to overshoot — a deferred margin call can shrink the
-            # position after close_all captured its size, and TV opens the
-            # overshoot as an opposite trade. But when the shrink came from a
-            # same-bar partial strategy.close() (which stamps book_seq), TV
-            # closes only what remains, so clamp to flat instead of reversing.
-            # A priced leg without an id is a ``strategy.exit`` re-aimed at the
-            # position (see the adoption pass in _process_at_bar_open): its size
-            # was frozen when it was re-aimed, so it too closes only what remains.
-            if (order.order_type == _order_type_close or close_only) and (
-                    order.order_id is not None
-                    or order.stop is not None or order.limit is not None
-                    or self._partial_close_bar == int(lib.bar_index)):
+            # Exit orders never reverse the position direction, only entry orders open
+            # or reverse: an exit larger than what an earlier fill of its bar left
+            # closes just the rest. TV opens the overshoot of a close whose position a
+            # margin call cut at the close of the bar that placed it; that is a
+            # TradingView bug and is not copied.
+            if order.order_type == _order_type_close or close_only:
                 if order.gap_committed and order.exit_id is not None:
                     # A leg locked into a simultaneous-trigger batch runs its
                     # batch-start quantity out (see _commit_leg): the closing
@@ -3008,9 +2985,6 @@ class SimPosition(PositionBase):
 
             # Modify the original order to open a position in the new direction
             order.size = new_size
-            # close_all overshoot: change type to allow opening new trade
-            if order.order_type == _order_type_close:
-                order.order_type = _order_type_normal
             # Fill the entry order. The close half above already counted this
             # reversal toward the intraday filled-orders cap, so the open half
             # must not count it a second time.
@@ -4826,17 +4800,14 @@ class SimPosition(PositionBase):
         if margin_percent <= 0:
             return False
 
-        # A liquidation earlier this bar armed the second margin-call stage: the
-        # bar's next checkpoint runs TV's stale-credit walk instead of the real
-        # account state (which the stage-1 proceeds usually push back above
-        # water). If the walk fires, this checkpoint is done; if it credits the
-        # whole deficit (k == 0), fall through to the normal check.
-        st2 = self._mc_stage2
-        if st2 is not None:
-            self._mc_stage2 = None
-            if st2[0] == int(lib.bar_index) and st2[3] == for_short:
-                if self._margin_call_stage2(st2, check_price, for_short):
-                    return False
+        follow_up = self._mc_follow_up
+        if follow_up is not None:
+            self._mc_follow_up = None
+            if follow_up[0] == int(lib.bar_index) and follow_up[1] == for_short:
+                self._fill_margin_call(min(follow_up[2], abs(self.size)),
+                                       _margin_fill_price(check_price, for_short))
+                self._reattach_exits(check_price)
+                return False
 
         quantity = abs(self.size)
         # Convert price * quantity to account-currency for margin/equity comparisons.
@@ -4856,37 +4827,11 @@ class SimPosition(PositionBase):
         equity = script.initial_capital + self.netprofit + open_profit
         margin_ratio = margin_percent / 100.0
         margin = mvs * margin_ratio
-        available_funds = equity - margin
-
-        # From 1e9 equity ticks upward (see _in_tick_regime) TV rounds the required
-        # margin half-up to 10 significant decimal digits (the grid of
-        # _sig10_money) and fires once the raw equity is below that, even while the
-        # float difference is still a positive surplus. MEASURED on
-        # CAPITALCOM:EURUSD 30m, trigger bar and price of 237 of 237 positions: 90 of
-        # SuperTrend STRATEGY and 2 of a probe tuned to a surplus of a few grid units
-        # at 1e7 USD (grid 0.01 USD), 112 of the probe at 1e6 USD (0.001 USD) and 33
-        # at 1e5 USD (0.0001 USD). Three of the last sit exactly on half a unit
-        # (88056.6 * 1.14075 = 100450.56645), which goes UP. On BINANCE:BTCUSDT 30m
-        # the grid was first seen as one tick (Hybrid 2025-10-02 16:00, +0.0047 USD
-        # at every bar price, liquidated at H=120300) and 10 ticks (Hybrid 2026-02-28
-        # 20:30, +0.0132 USD at the bar low). The cover is sized from the same rounded
-        # margin against the truncated equity tick count: Trailing Take Profit
-        # Trailing Stop Loss on CAPITALCOM:EURUSD 30m, 2025-12-22 08:00 UTC, liquidated
-        # 13 x 4 lots (1.64204 USD shortfall / 1.17289), where the float shortfall gives
-        # 14.00025 lots.
-        mintick = syminfo.mintick
-        big_margin = False
-        equity_ticks = 0.0
-        margin_ticks = 0.0
-        if _in_tick_regime(equity, mintick):
-            # The rounding adds at most half a unit, 5e-10 of the margin.
-            if available_funds > margin * 1e-9 or equity >= _sig10_money(margin):
-                return False
-            big_margin = margin / mintick >= 1e10
-            if big_margin:
-                equity_ticks = math.floor(equity / mintick)
-                margin_ticks = _money_ticks(margin, mintick)
-        elif available_funds >= 0:
+        # The money grid moves the margin by at most 5e-10 of itself
+        if equity - margin > margin * 1e-9:
+            return False
+        shortfall = _margin_shortfall(equity, margin)
+        if shortfall is None:
             return False
 
         # One contract is worth `mark * pv` in account currency. Work in
@@ -4894,26 +4839,14 @@ class SimPosition(PositionBase):
         # TV's integer-contract truncation, while fractional-lot symbols
         # (crypto) liquidate fractional amounts the way TV does instead of
         # force-closing a minimum of one whole contract.
+        # TV truncates the fractional cover amount, however close it lands
+        # to the next lot. MEASURED on the wild corpus (26 strategies with
+        # margin calls, BINANCE:BTCUSDT): `RCI Strategy [PineIndicators]`
+        # 2018-01-04 20:00 covers 15863 lots from 15863.99994, and
+        # `Hybrid: RSI + Breakout + Dashboard` 2025-11-14 06:30 covers
+        # 103482 lots from 103482.99931.
         rfactor = syminfo._size_round_factor  # noqa
-        if big_margin:
-            # Above 1e10 margin ticks the cover comes from the shortfall of the
-            # rounded margin, then a plain truncation with no float snap (Hybrid
-            # 2026-02-16 15:30 and 2026-02-20 13:30).
-            shortfall = (margin_ticks - equity_ticks) * mintick
-            loss = shortfall / margin_ratio
-            cover_lots = int(loss / (mark * pv) * rfactor)
-            if cover_lots < 0:
-                cover_lots = 0
-        else:
-            loss = available_funds / margin_ratio
-            raw_cover_lots = abs(loss) / (mark * pv) * rfactor
-            # TV truncates the fractional cover amount, however close it lands
-            # to the next lot. MEASURED on the wild corpus (26 strategies with
-            # margin calls, BINANCE:BTCUSDT): `RCI Strategy [PineIndicators]`
-            # 2018-01-04 20:00 covers 15863 lots from 15863.99994, and
-            # `Hybrid: RSI + Breakout + Dashboard` 2025-11-14 06:30 covers
-            # 103482 lots from 103482.99931.
-            cover_lots = int(raw_cover_lots)
+        cover_lots = int(shortfall / margin_ratio / (mark * pv) * rfactor)
         if cover_lots == 0 and mark_price is not None:
             return False
         if cover_lots == 0 and rfactor > 1:
@@ -4946,23 +4879,18 @@ class SimPosition(PositionBase):
                 self._deferred_margin_call = (self.c, for_short)
                 return True
 
-        fill_price = check_price
-        if script.slippage > 0:
-            slippage_amount = syminfo.mintick * script.slippage
-            if for_short:
-                fill_price = check_price + slippage_amount
-            else:
-                fill_price = check_price - slippage_amount
-
-        # Arm the second stage for the bar's next checkpoint. TV does not credit
-        # the liquidation proceeds there: it walks the pre-liquidation trades
-        # FIFO, crediting each trade's entry cost immediately but its realized
-        # gain (net of the exit commission) one trade LATE, and stops before the
-        # credit would cover the deficit — see _margin_call_stage2. The snapshot
-        # must be taken before the fill mutates the trade list.
-        deficit = (margin_ticks - equity_ticks) * mintick if big_margin else -available_funds
-        self._mc_stage2 = (int(lib.bar_index), deficit, mark, for_short,
-                           tuple((abs(t.size), t.entry_price) for t in self.open_trades))
+        # The margin call is an order like any other: TV refuses it when the position
+        # it leaves cannot be margined at its fill price. A sell always passes, a
+        # buy's slippage raises that margin above what a small cover frees. MEASURED
+        # on CAPITALCOM:EURUSD 30m with deficits of 0.004 to 6 USD at the bar's worst
+        # price: 2243 of 2243 positions over slippages of 1 and 3 ticks, margins of 10
+        # and 25% and three account sizes; without slippage every deficit is covered.
+        fill_price = _margin_fill_price(check_price, for_short)
+        if for_short:
+            left = quantity - margin_call_size
+            if _fill_margin_refused(equity, left * fill_price * pv * margin_ratio):
+                self._mc_refused = (int(lib.bar_index), margin_call_size, left, equity)
+                return False
 
         self._fill_margin_call(margin_call_size, fill_price)
         self._reattach_exits(check_price)
@@ -4998,10 +4926,14 @@ class SimPosition(PositionBase):
                             order_type=_order_type_close, comment='Margin call')]
         bar_index = int(lib.bar_index)
         bound_before = {b.seq: b.bound for b in self._entry_book}
+        closed_before = len(self.new_closed_trades)
+        netprofit = self.netprofit
+        quantity = abs(self.size)
+        cost = quantity * self.avg_price
         for order in orders:
             order.is_market_order = False
             order.bar_index = bar_index
-            self._fill_order(order, fill_price + self._buy_spread(order))
+            self._fill_margin_call_order(order, fill_price)
         # The exit legs of every entry the margin call left untouched are gone;
         # the legs of an entry it cut stay, capped at what is left of it
         # (_cap_exit_legs). The script's next issue of the strategy.exit call
@@ -5013,6 +4945,21 @@ class SimPosition(PositionBase):
         # How to use Leverage and Margin in PineScript (the call re-issued every
         # bar) 4188 of 4188 trades.
         self._drop_untouched_legs(bound_before)
+        if self.open_trades:
+            self._arm_follow_up_call(closed_before, netprofit, cost, quantity)
+
+    def _fill_margin_call_order(self, order: Order, fill_price: float) -> None:
+        """
+        Fill one margin-call order and count the trades it closes for the report.
+
+        :param order: The liquidating order
+        :param fill_price: The liquidation price, slippage included; the spread is added here
+        """
+        ledger = self._closed_trade_stats
+        side = ledger.long if self.sign > 0.0 else ledger.short
+        closed_before = self.closed_trades_count
+        self._fill_order(order, fill_price + self._buy_spread(order))
+        side.margin_calls += self.closed_trades_count - closed_before
 
     def _drop_untouched_legs(self, bound_before: dict[int, float],
                              entry_id: str | None = None) -> None:
@@ -5050,11 +4997,7 @@ class SimPosition(PositionBase):
         # later entry is cut by the margin-call size at its first checkpoint (the
         # bar open for a market entry), across pyramid adds and partial closes,
         # until a close_all flattens the position.
-        fill_price = check_price
-        slippage = lib._script.slippage
-        if slippage > 0:
-            slippage_amount = syminfo.mintick * slippage
-            fill_price = check_price + slippage_amount if for_short else check_price - slippage_amount
+        fill_price = _margin_fill_price(check_price, for_short)
         sign = self.sign
         bar_index = int(lib.bar_index)
         cut = False
@@ -5070,97 +5013,78 @@ class SimPosition(PositionBase):
                 order.target_trade = trade
                 order.is_market_order = False
                 order.bar_index = bar_index
-                self._fill_order(order, fill_price + self._buy_spread(order))
+                self._fill_margin_call_order(order, fill_price)
                 cut = True
         if cut:
             self._reattach_exits(check_price)
 
-    def _margin_call_stage2(self, st2: tuple[int, float, float, bool,
-                                             tuple[tuple[float, float], ...]],
-                            check_price: float, for_short: bool) -> bool:
+    def _arm_follow_up_call(self, closed_before: int, netprofit: float, cost: float,
+                            quantity: float) -> None:
         """
-        Execute the second stage of an intrabar margin call at the bar's next
-        checkpoint, reproducing TV's stale settlement of the first stage.
+        Judge the account again after a margin call and arm its follow-up order.
 
-        MEASURED on BINANCE:BTCUSDT 30m (Rocket Grid Algorithm wild corpus run +
-        rg_sc550/rg_nc/rg_eq input-sweep probes + mc4/mc5 synthetic probes,
-        848/848 margin-call bars exact): after a liquidation at checkpoint price
-        C1 with deficit D, TV's available funds at the NEXT checkpoint do not
-        reflect the liquidation proceeds. Instead TV walks the pre-liquidation
-        trades FIFO, crediting trade j's entry cost at step j but its realized
-        gain — net of the exit commission only — at step j+1, and stops with the
-        last step k whose running credit still fits inside D:
+        TV judges the remaining position after EACH trade row the fill closed, the
+        partial last one included, at the row's own fill price (slippage included)
+        and with a net profit that still lacks the gain of the row just closed: it is
+        booked one row late. The last row with a shortfall of at least one lot leaves
+        an order of 4 times the cover, which fills at the bar's next checkpoint
+        whatever the account looks like there. A follow-up can arm the next one.
 
-            k  = max j: cum_cost_j + net_gain_{j-1}(C1) <= D
-            D2 = D - cum_cost_k - net_gain_{k-1}
-
-        The remaining shortfall D2 is covered 4x like the first stage, but sized
-        at the FIRST stage's checkpoint price C1 (not this checkpoint's price),
-        capped by the remaining position, and filled here with slippage. With
-        k == 0 (the first trade's cost alone exceeds D — the common single-trade
-        case) no second stage fires: 754/754 single-stage probe bars confirm the
-        deficit is then fully credited. No third stage was ever observed.
-
-        :param st2: The armed (bar_index, deficit, C1, for_short, legs) state
-        :param check_price: This checkpoint's price (the stage-2 fill price base)
-        :param for_short: True when liquidating a short position
-        :return: True if the second stage fired (the checkpoint is consumed)
+        :param closed_before: Length of ``new_closed_trades`` before the margin call
+        :param netprofit: Net profit before the margin call
+        :param cost: Entry value of the position before the margin call (quantity * price)
+        :param quantity: Size of the position before the margin call
         """
-        _, deficit, c1, _, legs = st2
-        if not self.open_trades:
-            return False
-        script = lib._script
-        margin_percent = script.margin_short if for_short else script.margin_long
-        margin_ratio = margin_percent / 100.0
-        pv = (syminfo.pointvalue if _conv_identity_script is lib._script
-              else _account_point_value())
-        comm_type = script.commission_type
-        comm_val = script.commission_value
-
-        cum = 0.0
-        gain_cur = 0.0
-        k = 0
-        d2 = deficit
-        for qty, entry_price in legs:
-            cost = qty * entry_price * pv
-            if deficit - (cum + cost) - gain_cur < 0.0:
-                break
-            cum += cost
-            gain_prev = gain_cur
-            gain = qty * (entry_price - c1 if for_short else c1 - entry_price) * pv
-            if comm_val:
-                if comm_type == _commission.percent:
-                    gain -= qty * c1 * pv * comm_val / 100.0
-                elif comm_type == _commission.cash_per_contract:
-                    gain -= qty * comm_val
-                else:
-                    gain -= comm_val
-            gain_cur += gain
-            k += 1
-            d2 = deficit - cum - gain_prev
-        if k == 0 or d2 <= 0.0:
-            return False
-
-        loss = d2 / margin_ratio
+        # MEASURED on CAPITALCOM:EURUSD 30m at 10% margin: 8531 of 8531 trades over 18
+        # probes (one to eight entries, tiny first entries, slippages of 0, 1, 3 and 10
+        # ticks, a 0.001% commission, FIFO and ANY). With one trade cut, the cause of
+        # the shortfall is the slippage alone. BINANCE:BTCUSDT 30m (Rocket Grid
+        # Algorithm, 100% margin, no slippage) measured the same rule on 848 of 848
+        # margin-call bars, where it reads as a walk over the entry costs.
+        for_short = self.sign < 0.0
+        margin_ratio = (lib._script.margin_short if for_short else lib._script.margin_long) / 100.0
+        pv = _account_point_value()
         rfactor = syminfo._size_round_factor  # noqa
-        raw_cover_lots = loss / (c1 * pv) * rfactor
-        # Same plain truncation as the first stage.
-        cover_lots = int(raw_cover_lots)
-        if cover_lots <= 0:
-            return False
-        margin_call_size = min(cover_lots * 4 / rfactor, abs(self.size))
+        capital = lib._script.initial_capital
+        cover_lots = 0
+        for trade in self.new_closed_trades[closed_before:]:
+            size = abs(trade.size)
+            quantity -= size
+            cost -= size * trade.entry_price
+            price = trade.exit_price
+            value = quantity * price * pv
+            profit = cost * pv - value if for_short else value - cost * pv
+            shortfall = _margin_shortfall(capital + netprofit + profit, value * margin_ratio)
+            if shortfall is not None:
+                cover_lots = int(shortfall / margin_ratio / (price * pv) * rfactor) or cover_lots
+            netprofit = trade.cum_profit
+        if cover_lots:
+            self._mc_follow_up = (int(lib.bar_index), for_short, cover_lots * 4 / rfactor)
 
-        fill_price = check_price
-        if script.slippage > 0:
-            slippage_amount = syminfo.mintick * script.slippage
-            if for_short:
-                fill_price = check_price + slippage_amount
-            else:
-                fill_price = check_price - slippage_amount
+    def _fill_refused_margin_call(self) -> None:
+        """
+        Give the margin call the last bar close refused its second turn, at the bar open.
 
-        self._fill_margin_call(margin_call_size, fill_price)
-        self._reattach_exits(check_price)
-        return True
+        TV judges it once more by the account of that close, only the fill price is
+        the open's, so it passes when the slipped open is low enough. It fills after
+        the market orders of the open and covers what they left of the short; the margin
+        check at the open follows.
+        """
+        # MEASURED on CAPITALCOM:EURUSD 30m, slippage 1 and 3, shorts whose bar closes on
+        # its high, held or behind a close_all, a 50% close or a reversal. Once those
+        # closed the short, TV fills it all the same and opens a long named "Margin
+        # call"; that is a TradingView bug and is not copied.
+        refused = self._mc_refused
+        self._mc_refused = None
+        if refused is None or refused[0] != int(lib.bar_index) - 1 or self.sign >= 0.0:
+            return
+        _, size, left, equity = refused
+        fill_price = _margin_fill_price(self.o, True)
+        margin_ratio = lib._script.margin_short / 100.0
+        if _fill_margin_refused(equity, left * fill_price * _account_point_value() * margin_ratio):
+            return
+        self._fill_margin_call(min(size, abs(self.size)), fill_price)
+        self._reattach_exits(self.o)
 
     def process_deferred_margin_call(self):
         """
@@ -5180,6 +5104,7 @@ class SimPosition(PositionBase):
         # one 4x its lots (MEASURED, BINANCE:BTCUSDT 30m, 2026-10-02, mc8 probe:
         # an 11-lot shortfall at C trims 44 lots, not the whole position).
         prev_count = len(self.new_closed_trades)
+        self._mc_refused = None
 
         if self._deferred_margin_call is not None:
             check_price, for_short = self._deferred_margin_call
@@ -5806,7 +5731,8 @@ class SimPosition(PositionBase):
         # ``_check_margin_call`` early-returns on ``not open_trades``) except the
         # trading-day rollover and the post-bar risk rules — run just those two.
         if (not self.open_trades and not self.entry_orders and not self.exit_orders
-                and not self.market_orders and not self.orderbook.price_levels):
+                and not self.market_orders and not self.orderbook.price_levels
+                and self._mc_refused is None):
             if self._roll_trading_day():
                 return
             if (self.risk_max_drawdown_value is not None
@@ -6281,6 +6207,8 @@ class SimPosition(PositionBase):
         # 0.0038 BTC, not a whole contract). The sign gates mirror the callee's
         # own direction guards (a liquidation never reverses the position, so
         # the second direction stays a no-op after the first fires).
+        if self._mc_refused is not None:
+            self._fill_refused_margin_call()
         if self.sign < 0:
             self._check_margin_call(self.o, for_short=True, at_open=True)
         elif self.sign > 0:
@@ -6478,7 +6406,7 @@ class SimPosition(PositionBase):
                     # down-walk's post-leg check below. Measured against TV on
                     # Rocket Grid Algorithm 2026-08-25 02:30 (an up-walk bar):
                     # TV liquidates at H-slip right after the rising leg's
-                    # fills, then runs the second stage at the low.
+                    # fills, then fills the follow-up order at the low.
                     self._check_margin_call(self.h, for_short=False, can_defer=False,
                                             fill_mark=self._leg_fill_mark(leg_fills))
             self._trail_span = ((self.l, self.h if coof and first_leg == 2 else self.o)
@@ -7047,6 +6975,12 @@ class SimPosition(PositionBase):
             for order in list(self.exit_orders.values()):
                 _add_trigger(order)
             _fill_batch(candidates)
+            # A live margin-call order cuts an entry of this pass at the close it filled
+            # at, although the margin of that entry is first judged at the next open.
+            # MEASURED on CAPITALCOM:EURUSD 30m, 592 of 592 trades with a slippage of 0
+            # and 3 ticks.
+            if self._mc_ghosts and self.sign != 0.0:
+                self._apply_mc_ghosts(close, self.sign < 0.0)
             # A closing fill of this pass that triggered ``max_drawdown`` closes
             # the rest at the close
             self._apply_drawdown_halt()
@@ -8399,25 +8333,59 @@ def _sig10_money(money: float) -> float:
         raise _decimal_error('_sig10_money', _WHY_SPECIAL) from None
 
 
-def _money_ticks(money: float, mintick: float) -> float:
-    """Express a quantized sizing budget on the tick grid.
+# Fraction of a tick below which an account-currency amount is float noise
+_TICK_NOISE = Decimal('0.0001')
 
-    :param money: The money budget in account currency
-    :param mintick: The instrument's tick size
-    :return: The quantized budget in ticks
+
+# noinspection PyShadowingNames
+def _margin_shortfall(equity: float, margin: float) -> float | None:
+    """What the equity lacks to the required margin, on TradingView's money grid.
+
+    From 1e9 equity ticks upward (see :func:`_in_tick_regime`) the margin is covered
+    only when the raw equity reaches it rounded half-up to 10 significant decimal
+    digits, even where the raw difference is still a surplus, and the shortfall is
+    that rounded margin less the equity rounded half-up to a whole tick. Below that,
+    both are the raw amounts.
+
+    :param equity: The raw equity in account currency
+    :param margin: The raw required margin in account currency
+    :return: The shortfall in account currency, None when the margin is covered
     """
-    # The division stays in decimal because the budget is already on
-    # ``_sig10_money``'s decimal grid and a mintick that is not binary-exact
-    # drags the quotient off it: 150435449.7 / 0.01 comes out as
-    # 15043544969.999998, a whole tick below the value it stands for, and the
-    # gate reads the count through ``math.floor``.
-    budget = Decimal(repr(_sig10_money(money)))
+    # Trigger, MEASURED on CAPITALCOM:EURUSD 30m, trigger bar and price of 237 of 237
+    # positions: 90 of SuperTrend STRATEGY and 2 of a probe tuned to a surplus of a few
+    # grid units at 1e7 USD (grid 0.01 USD), 112 of the probe at 1e6 USD (0.001 USD) and
+    # 33 at 1e5 USD (0.0001 USD). Three of the last sit exactly on half a unit
+    # (88056.6 * 1.14075 = 100450.56645), which goes UP. On BINANCE:BTCUSDT 30m the grid
+    # was first seen as one tick (Hybrid 2025-10-02 16:00, +0.0047 USD at every bar
+    # price, liquidated at H=120300) and 10 ticks (Hybrid 2026-02-28 20:30, +0.0132 USD
+    # at the bar low).
+    # Shortfall, MEASURED on CAPITALCOM:EURUSD 30m by the lots it covers: 13 lots from a
+    # raw 14.00025 (Trailing Take Profit Trailing Stop Loss, 2025-12-22 08:00 UTC), and at
+    # 10% margin 19634 from a raw 19635.0027 (equity 103846.100768, which a truncation to
+    # whole ticks reads as 19635), 65 from a raw 64.99981 (equity 44226.383084, margin
+    # 44227.079297), 36 from 36.99974 (equity 19740.762155, half a tick, which goes UP).
+    # The two rounded amounts are subtracted as they are: 54034.43625 - 54033.7362
+    # covers 64 lots, their exact difference 65.
+    mintick = syminfo.mintick
+    if not _in_tick_regime(equity, mintick):
+        return margin - equity if equity < margin else None
+    margin = _sig10_money(margin)
+    if equity >= margin:
+        return None
     tick = Decimal(repr(mintick))
-    try:
-        return float(budget / tick)
-    except (_DivisionByZero, _InvalidOperation):
-        raise _decimal_error('_money_ticks', _WHY_DIVISION_BY_ZERO if tick.is_zero()
-                             else _WHY_SPECIAL) from None
+    # The first step takes out the float noise the running sums left on the equity
+    ticks = (Decimal(repr(equity)) / tick).quantize(_TICK_NOISE, rounding=ROUND_HALF_UP)
+    ticks = ticks.to_integral_value(rounding=ROUND_HALF_UP)
+    return max(margin - float(ticks * tick), 0.0)
+
+
+def _margin_fill_price(check_price: float, for_short: bool) -> float:
+    """The price a margin call fills at: the checkpoint price, slipped against the position."""
+    slippage = lib._script.slippage  # noqa
+    if slippage <= 0:
+        return check_price
+    slippage_amount = syminfo.mintick * slippage
+    return check_price + slippage_amount if for_short else check_price - slippage_amount
 
 
 def _in_tick_regime(money: float, mintick: float) -> bool:

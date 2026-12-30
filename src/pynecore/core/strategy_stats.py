@@ -71,6 +71,7 @@ class StrategyStatistics:
     long_largest_losing_trade: float = 0.0
     long_largest_losing_trade_percent: float = 0.0
     long_avg_bars: float = 0.0
+    long_margin_calls: int = 0
 
     short_trades: int = 0
     short_winning_trades: int = 0
@@ -87,6 +88,7 @@ class StrategyStatistics:
     short_largest_losing_trade: float = 0.0
     short_largest_losing_trade_percent: float = 0.0
     short_avg_bars: float = 0.0
+    short_margin_calls: int = 0
 
     # Other metrics
     margin_calls: int = 0
@@ -159,6 +161,7 @@ class StrategyStatistics:
             "Long Largest Losing Trade": self.long_largest_losing_trade,
             "Long Largest Losing Trade %": self.long_largest_losing_trade_percent,
             "Long Avg # Bars": self.long_avg_bars,
+            "Long Margin Calls": self.long_margin_calls,
 
             # Short trades
             "Short Trades": self.short_trades,
@@ -176,6 +179,7 @@ class StrategyStatistics:
             "Short Largest Losing Trade": self.short_largest_losing_trade,
             "Short Largest Losing Trade %": self.short_largest_losing_trade_percent,
             "Short Avg # Bars": self.short_avg_bars,
+            "Short Margin Calls": self.short_margin_calls,
 
             # Other
             "Margin Calls": self.margin_calls,
@@ -320,6 +324,7 @@ def calculate_strategy_statistics(
             stats.long_largest_losing_trade_percent = long_stats.largest_losing_trade_percent
             if long_stats.bar_length_count > 0:
                 stats.long_avg_bars = long_stats.bar_length_sum / long_stats.bar_length_count
+            stats.long_margin_calls = long_stats.margin_calls
 
         short_stats = closed_trade_stats.short
         if short_stats.count > 0:
@@ -341,6 +346,13 @@ def calculate_strategy_statistics(
             stats.short_largest_losing_trade_percent = short_stats.largest_losing_trade_percent
             if short_stats.bar_length_count > 0:
                 stats.short_avg_bars = short_stats.bar_length_sum / short_stats.bar_length_count
+            stats.short_margin_calls = short_stats.margin_calls
+
+        # MEASURED on TradingView's strategy report (CAPITALCOM:EURUSD 30m, 2026-12-30): the
+        # figure is the number of trades margin calls closed, not of the liquidations, and
+        # All is the sum of the two sides. A close the script comments "Margin call" is not
+        # counted, and a trade trimmed from the list stays in.
+        stats.margin_calls = stats.long_margin_calls + stats.short_margin_calls
 
         stats.max_cons_winning_trades = closed_trade_stats.max_winning_streak
         stats.max_cons_losing_trades = closed_trade_stats.max_losing_streak
@@ -600,6 +612,6 @@ def write_strategy_statistics_csv(
                      )
     csv_writer.write("Margin calls",
                      stats.margin_calls, "",
-                     stats.margin_calls, "",
-                     stats.margin_calls, ""
+                     stats.long_margin_calls, "",
+                     stats.short_margin_calls, ""
                      )
