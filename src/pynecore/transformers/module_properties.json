@@ -2511,9 +2511,6 @@
     "short": {
       "type": "variable"
     },
-    "struct": {
-      "type": "variable"
-    },
     "syminfo": {
       "type": "variable"
     },

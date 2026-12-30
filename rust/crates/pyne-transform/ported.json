@@ -13,7 +13,7 @@
   },
   "BuiltinShadow": {
     "module": "builtin_shadow",
-    "digest": "172f55510753229980b683dd55d2ce1c8f4bb932d8c7e03a1b85b11399370590"
+    "digest": "dc3ca85d061346eb6d521ca531e9c69fae7699c163dd8061c8d9438f7718fefd"
   },
   "ImportNormalizer": {
     "module": "import_normalizer",
@@ -69,7 +69,7 @@
   },
   "ModuleProperty": {
     "module": "module_property",
-    "digest": "68510777874685b027e15e2a1e8cc7aac8595aa5bd0237a20bdeabf62c29923b"
+    "digest": "99d6fd9fb544e72c90fe54ae157683defe269cf6cd639086eb5045c453185141"
   },
   "TaVariableHoist": {
     "module": "ta_variable_hoist",
