@@ -6,10 +6,11 @@ A re-issued entry modifies its standing order
 An entry re-issued under an id that already has THIS BAR's unfilled order
 MODIFIES that order — the pyramiding limit has nothing to judge.
 
-The modification carries the raw quantity: the reversal flip the replaced order
-was built with is not computed again (see ``skip_flip``). Rejecting the second
-call as a pyramid add would leave the FIRST order standing, flip and all, and
-reverse the whole position instead of the difference.
+For a market entry the modification carries the raw quantity: the reversal flip
+the replaced order was built with is not computed again (see ``skip_flip``); an
+entry re-issued with a limit or a stop is built with its flip again. Rejecting the
+second call as a pyramid add would leave the FIRST order standing, flip and all,
+and reverse the whole position instead of the difference.
 
 MEASURED on the wild `Strategy for UT Bot Alerts indicator` reference
 (BINANCE:BTCUSDT 30m), whose two near-identical blocks issue the same entry twice

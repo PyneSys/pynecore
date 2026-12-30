@@ -4,11 +4,14 @@
 An exit without from_entry covers every entry that fills while the call lives
 
 A leg is issued for each fill from the call's own arguments, whatever the entry's id and side,
-also when the order the call was issued for is cancelled. ``strategy.cancel(id)`` ends the call,
-and an entry a ``from_entry`` exit is bound to is out of its reach.
+also when the order the call was issued for is cancelled. ``strategy.cancel(id)`` ends the call.
+On an entry a ``from_entry`` exit also covers, that exit takes its quantity first and the call
+gets what it leaves.
 
 MEASURED on TradingView (CAPITALCOM:EURUSD 30m, 2026-12-29), over 30 probe variants of a call
-issued once beside a pending order.
+issued once beside a pending order, and 2026-12-30, 138 cycles per variant: an exit of 4000,
+one with ``from_entry`` of 3000 and one for the rest beside an entry of 10000 close 3000, 4000
+and 3000 on one level.
 """
 import pytest
 
@@ -71,7 +74,7 @@ def __test_helper_flat(price, count):
     pytest.param(4, [('X', 4.0, 112.0)], id='ticks_from_its_own_fill'),
     pytest.param(5, [('X', 4.0, 90.0)], id='short_entry'),
     pytest.param(6, [], id='call_cancelled'),
-    pytest.param(7, [], id='entry_with_its_own_exit'),
+    pytest.param(7, [('X', 3.0, 110.0)], id='entry_with_its_own_exit'),
     pytest.param(8, [], id='nothing_open_or_pending_at_the_call'),
 ])
 def __test_unnamed_exit_covers_an_entry_of_another_id__(runner, mode, expected):

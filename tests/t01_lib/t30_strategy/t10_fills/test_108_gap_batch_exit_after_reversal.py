@@ -19,8 +19,10 @@ MEASURED on TradingView:
   2026-09-07 21:00).
 * The exit level first reached INSIDE the bar (18/18) and an exit outlived by a
   MARKET reversal (6/6) are cancelled unfilled instead.
-* Closing everything with one ``from_entry``-less ``strategy.exit`` reports the
-  exit-opened leg's quantity off the OLDEST trade first: long 1 reversed to
+* Closing everything with one ``from_entry``-less ``strategy.exit`` takes the
+  entries in the order of their ids, not of their fills (see
+  ``_entry_id_places``): "L Stop" comes before "Short", so the leg of the
+  exit-opened 1 fills first and closes 1 of the oldest trade. Long 1 reversed to
   short 5 with an exit-opened 1 closes as 1, 4, 1 -- not 5, 1.
 """
 from pynecore.lib import bar_index, input, script, strategy
@@ -110,7 +112,7 @@ def __test_gap_batch_exit_opens_a_second_leg__(script_path, module_key):
 
 
 def __test_exit_opened_leg_closes_off_the_oldest_trade__(script_path, module_key):
-    """The exit-opened position's leg is served FIRST, splitting the older trade."""
+    """The leg of the entry "L Stop" fills before that of "Short" and splits the older trade."""
     import sys
     from pathlib import Path
     from pynecore.core.script_runner import ScriptRunner

@@ -4,8 +4,9 @@
 An exit without from_entry lives until the position is flat, whatever closed it
 
 A leg of the call that leaves something open does not end it. Once the position is flat, or
-reversed, a later entry gets no leg until the script issues the exit again; an entry filling at
-the very instant the position went flat is still covered.
+reversed, a later entry gets no leg until the script issues the exit again. A buy entry filling
+at the same open as the selling order that closes the long fills before it, so the position is
+never flat there and the entry is covered.
 
 MEASURED on TradingView (CAPITALCOM:EURUSD 30m, 2026-12-29), the position closed by
 ``strategy.order``, ``close_all``, a reversal and the call's own legs.
@@ -69,7 +70,7 @@ def __test_helper_flat(price, count):
 ])
 def __test_unnamed_exit_ends_with_the_position__(runner, mode, expected):
     """
-    The entry after the flat stays open; only one filling at the same open has a target.
+    The entry after the flat stays open; only one filling before the closing order has a target.
     """
     rows = [*__test_helper_flat(100.0, 5), (100.0, 111.0, 89.0, 100.0), *__test_helper_flat(100.0, 1)]
     trades = __test_helper_run(runner, rows, mode=mode)

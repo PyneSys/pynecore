@@ -4,8 +4,9 @@
 Closing part of an id drops the exit legs of the entries the close did not reach
 
 ``strategy.close(id, qty)`` settles the entries of the id oldest first. The legs of the
-entries it left whole are gone until the script issues the exit again; the legs of other
-ids stay. A margin call does the same.
+entries it left whole are gone until something puts them back: an exit call for the entry,
+the cancel of one, a fill that cuts the entry, or the leg's trail starting or moving (see
+test_184). The legs of other ids stay. A margin call does the same.
 
 MEASURED on TradingView (CAPITALCOM:EURUSD 30m, 2026-12-29): two or three entries of one id
 with their legs on one level, less a part of the first, all of it, or more than it.

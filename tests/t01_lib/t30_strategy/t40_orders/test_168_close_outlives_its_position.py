@@ -1,16 +1,18 @@
 """
 @pyne
 
-A market close whose position an earlier order of the same batch closed meets the next one.
+A market close whose position an earlier order of the same bar closed takes the next one.
 
 MEASURED on CAPITALCOM:EURUSD 60 (v5 and v6 alike, also under
 ``process_orders_on_close``): with short 3 open, a ``strategy.close()`` or
 ``strategy.close_all()`` market order placed AFTER a reversal and a re-entry of the
-same bar does not die with the position it was sized from. At its own turn it closes
-whatever position it meets, of any id and at most that position, booked as a long
-round trip against a short opened in the same batch; it dies when it meets a flat
-position or one on its own side. A pending market ``strategy.order`` also moves the
-position the pyramiding gate reads. The wild `PPO Bull/Bear Divergence to High/Low
+same bar does not die with the position it was sized from. Its quantity is decided at
+its place among the orders of the bar: it takes whatever position the orders placed
+before it leave, of any id and at most that position, and it dies when that position
+is flat or on its own side. The fills come buys first, so the close buys before the
+short re-entry sells: it opens a long under its own name, which the re-entry then
+closes, a long round trip against a short opened at the same open. A pending market
+``strategy.order`` also moves the position the pyramiding gate reads. The wild `PPO Bull/Bear Divergence to High/Low
 Strategy` reference (BINANCE:BTCUSDT 30m, 2026-09-17 15:00) hits it.
 """
 from pynecore.lib import script, strategy, bar_index, plot

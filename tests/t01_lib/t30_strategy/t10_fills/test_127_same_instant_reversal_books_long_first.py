@@ -1,21 +1,21 @@
 """
 @pyne
 
-Two opposite entries filling at the SAME moment book the long side first.
+Two opposite market entries filling at the SAME open fill the long one first.
 
-When a reversal's closing leg and the position it annihilates land on the very
-same bar, at the same point of the intrabar walk and at the same price, there is
-no chronology to order them by. TradingView always makes the LONG order the
-record's entry and the short one its exit, whichever of the two was placed
-first.
+Orders that fill at one price fill the buys first, whichever was placed first; the
+order of placement only decides their quantities. Placed short then long, the long
+entry is sized to reverse a short that has not filled yet: it buys both quantities,
+the short order then sells its own, and the record shows a long trade closed by the
+short order, with the long position left open.
 
 MEASURED on BINANCE:BTCUSDT 30m across four probe shapes: ``strategy.entry``
 placed short-then-long, long-then-short, three orders on one bar and unequal
 sizes all report the long leg as the entry, and ``strategy.order`` behaves the
 same. It is the fill MOMENT that decides, not the price -- a reversal whose legs
-land on different points of the walk keeps its chronological order even when both
-legs price identically (a buy-limit sitting exactly on the short's entry price
-stays a short round trip), which is why the walk node is part of the test below.
+fill at different moments keeps its chronological order even when both legs price
+identically (a buy-limit sitting exactly on the short's entry price stays a short
+round trip).
 
 Prices are equal here by construction, so only the labels and the direction move:
 the profit is invariant.
@@ -39,7 +39,7 @@ def main():
     if bar_index == 3:
         strategy.close_all()
 
-    # Long placed first: the record already comes out long, with nothing to swap.
+    # Long placed first: the fills come in the order of placement.
     if bar_index == 5:
         strategy.entry('L2', strategy.long, comment='l2')
         strategy.entry('S2', strategy.short, comment='s2')
@@ -122,7 +122,7 @@ def __test_long_first_reversal_reports_the_same_way__(script_path, module_key):
 
 # noinspection PyShadowingNames
 def __test_the_positions_the_reversals_leave_behind_close_normally__(script_path, module_key):
-    """ Control: the swap only relabels, the surviving leg is untouched """
+    """ The position left open is the one the order placed last asked for """
     trades = _run(script_path, module_key)
 
     assert trades[1].entry_id == 'L1' and trades[1].exit_id == 'Close position order'

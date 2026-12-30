@@ -3,12 +3,12 @@
 
 A reversal order the FILL ITSELF produced keeps its chronological order.
 
-Two opposite entries that waited in the book together and fill at one moment are
-booked long side first (see test_127). Under ``calc_on_order_fills`` the tie has
+Two opposite entries that waited in the book together and fill at one moment fill
+the long one first (see test_127). Under ``calc_on_order_fills`` the tie has
 a second, opposite shape: the re-execution a short's own fill runs can place the
 opposing long entry, which then fills at that very fill point. The long order did
-NOT wait alongside the short -- it did not exist yet -- and TradingView books a
-SHORT round trip there.
+NOT wait alongside the short -- it did not exist yet -- so the short has filled
+before it, and TradingView books a SHORT round trip there.
 
 MEASURED on BINANCE:BTCUSDT 30m (probe "coof reversal labeling probe"), both
 shapes in one script: the coof-issued reversal reports

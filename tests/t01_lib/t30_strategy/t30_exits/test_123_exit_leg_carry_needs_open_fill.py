@@ -1,18 +1,19 @@
 """
 @pyne
 
-A ``close_all``-carried exit leg survives only an entry that fills at the same open.
+An exit leg survives ``close_all`` + a stop re-entry only when the entry fills at the same open
 
 The bar body flattens with ``close_all``, re-enters the same long id with a STOP
-order and re-issues the bracket while the old lot is still open. When ``close_all``
-spends the old lot's binding at the next open, the leg is carried to the pending stop
-entry only if that entry fills in the same bar-open batch (the stop gapped through).
-A stop entry that fills intrabar, or on a later bar, opens a position no leg covers.
+order and re-issues the bracket while the old lot is still open. A stop entry the next
+open has gapped through fills there among the buys, before the selling close: the old
+lot is still open, so the exit covers the new one too and keeps it. A stop entry that
+fills inside the bar, or on a later bar, comes after the close, which left the id
+without an open entry and so ended the exit: no leg covers the new position.
 
 MEASURED on TradingView (CAPITALCOM:EURUSD 60, 2026-12-06): with the stop above the
 close, 811/811 re-entries filled after the flatten and none of them was ever closed
-by the leg; with the stop below the close (gapped at the open), the carried leg
-fills, and the probe's 2160 trades reproduce in full. The wild script `Babypips:
+by the leg; with the stop below the close (gapped at the open), the leg fills,
+and the probe's 2160 trades reproduce in full. The wild script `Babypips:
 Inside Bar Momentum Strategy` (BINANCE:BTCUSDT 30m) shows the first shape on all 68
 of its events.
 """
@@ -63,15 +64,15 @@ def _make_syminfo():
 # noinspection PyShadowingNames
 def __test_carried_leg_needs_the_entry_at_the_open__(script_path, module_key):
     """
-    An intrabar re-entry is left uncovered, a gapped one takes the carried leg.
+    An intrabar re-entry is left uncovered, a gapped one keeps the leg.
 
     * bar 2: ``close_all`` + stop entry ``L`` at 100.20, ``X`` re-issued at 100.50.
     * bar 3: the flatten fills at the open (100.00), the stop entry fills intrabar
       at 100.20 and the bar reaches 101.00 -- the leg is gone, nothing exits.
     * bar 5: ``close_all`` closes that long at the bar-6 open.
     * bar 10: the same shape with the stop at 99.00, below the price.
-    * bar 11: the stop gaps through at the open next to the flatten, the leg is
-      carried to the new long and fills at 100.50 on the same bar.
+    * bar 11: the stop gaps through at the open and fills before the flatten, the
+      leg covers the new long and fills at 100.50 on the same bar.
     """
     import sys
     from pathlib import Path
@@ -120,7 +121,7 @@ def __test_carried_leg_needs_the_entry_at_the_open__(script_path, module_key):
     assert intrabar.entry_bar_index == 3, shape
     assert abs(intrabar.entry_price - 100.20) < 1e-9, shape
     assert intrabar.exit_bar_index == 6, (
-        f"the intrabar re-entry must not take the carried leg, got {shape}"
+        f"the intrabar re-entry must not have a leg, got {shape}"
     )
     assert abs(intrabar.exit_price - 100.00) < 1e-9, shape
 
@@ -129,6 +130,6 @@ def __test_carried_leg_needs_the_entry_at_the_open__(script_path, module_key):
     assert gapped.entry_bar_index == 11, shape
     assert abs(gapped.entry_price - 100.00) < 1e-9, shape
     assert gapped.exit_bar_index == 11, (
-        f"the re-entry gapped at the open must take the carried leg, got {shape}"
+        f"the re-entry gapped at the open must keep the leg, got {shape}"
     )
     assert abs(gapped.exit_price - 100.50) < 1e-9, shape

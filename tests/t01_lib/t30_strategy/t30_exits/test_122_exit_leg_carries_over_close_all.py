@@ -1,21 +1,20 @@
 """
 @pyne
 
-A ``strategy.exit`` leg carried across a ``close_all`` + same-id re-entry.
+A ``strategy.exit`` leg survives a ``close_all`` + same-id re-entry on the long side only
 
-When ``close_all`` flattens a position and the SAME entry id is re-entered in the
-same script body, the pending exit leg does not die with the binding the flatten
-spent: TradingView hands it to the order still waiting to fill and walks it on the
-entry bar itself -- but only for a LONG re-entry. A short one loses the leg.
+``close_all`` and a new entry under the SAME id are placed in one script body, and both
+market orders fill at the next open. Orders filling at one price fill the buys first. A
+long re-entry is a buy, so it fills while the old entry is still open: the exit covers it
+like any add of its id, and keeps covering it when the close then takes the old entry. On
+the short side the close is the buy. It fills first and leaves the id without an open
+entry, which ends the exit for the entries filling later (see test_162), so the short
+re-entry has no leg until the script calls the exit again.
 
 MEASURED on the wild script `Gap Filling Strategy` (NASDAQ:AAPL 30m, 906 trades):
-prev long -> new long carried on all 15 reachable bars, prev short -> new short on
+prev long -> new long covered on all 15 reachable bars, prev short -> new short on
 none of 19. Reproduced on synthetic BINANCE:BTCUSDT 30m probes for limit legs
 (long 338/338, short 0/359) and stop legs (long 192/192, short 0/725).
-
-The direction asymmetry has the shape of a TradingView bookkeeping bug -- a
-``position_size > 0`` guard where ``!= 0`` was meant -- but a bug in the reference
-engine is still the reference.
 """
 from pynecore.lib import script, strategy, bar_index
 
@@ -66,12 +65,12 @@ def __test_carried_exit_leg_is_long_only__(script_path, module_key):
     The re-entered long exits on its own entry bar, the re-entered short does not.
 
     * bar 2: ``close_all`` + a second ``L`` entry, ``XL`` re-issued at 100.50.
-    * bar 3: both market orders fill at the open (100.00); the carried ``XL`` is
-      walked up to 101.00 and fills the fresh long at 100.50.
+    * bar 3: both market orders fill at the open (100.00), the entry first; ``XL``
+      covers the fresh long and fills it at 100.50 on the way up to 101.00.
     * bar 8: the same shape on the short side, ``XS`` re-issued at 99.50.
-    * bar 9: the market orders fill at the open (100.00) and the bar reaches 99.00,
-      but the carried ``XS`` is gone, so the fresh short survives to the bar-11
-      ``close_all``.
+    * bar 9: the market orders fill at the open (100.00), the close first, and the
+      bar reaches 99.00, but ``XS`` ended with the old short, so the fresh short
+      survives to the bar-11 ``close_all``.
     """
     import sys
     from pathlib import Path
@@ -117,7 +116,7 @@ def __test_carried_exit_leg_is_long_only__(script_path, module_key):
 
     assert carried_long.entry_bar_index == 3, shape
     assert carried_long.exit_bar_index == 3, (
-        f"the carried long leg must fill on the entry bar, got {shape}"
+        f"the long leg must fill on the entry bar, got {shape}"
     )
     assert abs(carried_long.exit_price - 100.50) < 1e-9, shape
 
@@ -126,6 +125,6 @@ def __test_carried_exit_leg_is_long_only__(script_path, module_key):
 
     assert orphaned_short.entry_bar_index == 9, shape
     assert orphaned_short.exit_bar_index == 12, (
-        f"the short leg must not carry over the flatten, got {shape}"
+        f"the short leg must not outlive the flatten, got {shape}"
     )
     assert abs(orphaned_short.exit_price - 99.60) < 1e-9, shape
