@@ -5,7 +5,7 @@ title: "array"
 description: "Create and manipulate typed arrays in PyneCore with the array namespace. Find functions for updating elements, searching collections and calculating statistics."
 icon: "view_list"
 date: "2026-03-28"
-lastmod: "2026-08-06"
+lastmod: "2026-12-31"
 draft: false
 toc: true
 categories: ["Reference"]
@@ -304,31 +304,37 @@ Returns the index of the last occurrence, or -1 if not found.
 | value | any | Value to search for |
 | **Returns** | int | Index or -1 |
 
-#### `binary_search(id, val)`
+#### `binary_search(id, val, sort_field)`
 Binary search in a sorted array. Returns the index or -1 if not found.
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | id | array | Sorted array (ascending) |
 | val | any | Value to search for |
+| sort_field | int \| str | Field an array of objects is sorted by, see [Arrays of objects](#arrays-of-objects) (optional) |
 | **Returns** | int | Index or -1 |
 
-#### `binary_search_leftmost(id, val)`
-Binary search in a sorted array. Returns the index of the value or the leftmost element greater than it.
+#### `binary_search_leftmost(id, val, sort_field)`
+Binary search in a sorted array. Returns the index of the first occurrence of the value. If it is not
+found, returns the index of the last element smaller than it, or 0 when every element is greater.
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | id | array | Sorted array (ascending) |
 | val | any | Value to search for |
+| sort_field | int \| str | Field an array of objects is sorted by, see [Arrays of objects](#arrays-of-objects) (optional) |
 | **Returns** | int | Index |
 
-#### `binary_search_rightmost(id, val)`
-Binary search in a sorted array. Returns the index of the value or the rightmost element less than it.
+#### `binary_search_rightmost(id, val, sort_field)`
+Binary search in a sorted array. Returns the index of the last occurrence of the value. If it is not
+found, returns the index of the first element greater than it, which is the array size when every
+element is smaller.
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | id | array | Sorted array (ascending) |
 | val | any | Value to search for |
+| sort_field | int \| str | Field an array of objects is sorted by, see [Arrays of objects](#arrays-of-objects) (optional) |
 | **Returns** | int | Index |
 
 ### Transformation
@@ -388,25 +394,51 @@ Reverses the order of elements in the array.
 |-----------|------|-------------|
 | id | array | Input array |
 
-#### `sort(id, order)`
+#### `sort(id, order, sort_field)`
 Sorts the array in ascending or descending order.
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | id | array | Input array |
 | order | order | Ascending or descending |
+| sort_field | int \| str | Field to sort an array of objects by, see [Arrays of objects](#arrays-of-objects) (optional) |
 
 In ascending order, `na` values sort after numeric values and before string values. Descending
 order reverses that result. `sort_indices()` follows the same ordering without changing the array.
 
-#### `sort_indices(id, order)`
+#### `sort_indices(id, order, sort_field)`
 Returns indices that would sort the array without modifying the original.
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | id | array | Input array |
 | order | order | Ascending or descending |
+| sort_field | int \| str | Field to sort an array of objects by, see [Arrays of objects](#arrays-of-objects) (optional) |
 | **Returns** | list[int] | Indices in sorted order |
+
+#### Arrays of objects
+`sort()`, `sort_indices()` and the three `binary_search` functions also work on arrays of
+user-defined objects. They compare one field of the objects, which must be an `int`, `float` or
+`str`:
+
+- `sort_field` is the name of the field or its position in the type, counted from 0. Without it the
+  first field is used.
+- For a search, `val` is the value of that field, and the array must already be sorted by it.
+- Objects with equal field values keep their original order, in descending order too.
+- An array that holds an `na` object stops the script with an error. An `na` field value is fine:
+  it sorts like an `na` element.
+
+```python
+@udt
+class Level:
+    price: float = na_float
+    touches: int = 0
+
+levels: list[Level] = array.from_items(Level(101.5, 3), Level(99.0, 7), Level(100.2, 1))
+array.sort(levels, order.descending, "touches")  # 99.0, 101.5, 100.2
+array.sort(levels)                               # by price: 99.0, 100.2, 101.5
+index: int = array.binary_search(levels, 100.2)  # 1
+```
 
 #### `join(id, separator)`
 Concatenates all elements into a single string with separator.

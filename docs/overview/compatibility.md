@@ -103,7 +103,7 @@ with PyneComp, run by PyneCore, and every comparable output is compared with Tra
 | `request.splits()`            | no data feed | `na` with `ignore_invalid_symbol=True` or own ticker of an eventless type; raises otherwise |
 | `request.earnings()`          | no data feed | `na` with `ignore_invalid_symbol=True` or own ticker of an eventless type; raises otherwise |
 | `request.financial()`         | no data feed | FactSet fundamentals; `na` with `ignore_invalid_symbol=True`, raises otherwise              |
-| `request.economic()`          | no data feed | Macro data; raises `NotImplementedError`                                                    |
+| `request.economic()`          | no data feed | Macro data; `na` with `ignore_invalid_symbol=True`, raises otherwise                        |
 | `request.quandl()`            | no data feed | Nasdaq Data Link; raises `NotImplementedError`                                              |
 | `request.seed()`              | no data feed | GitHub repository data; returns `na` (a tuple of `na` for tuple expressions)                |
 | `request.footprint()`         | no data feed | Returns `na` — no tick order-flow source                                                    |

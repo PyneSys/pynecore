@@ -3,6 +3,8 @@
 
 Direct unit tests for the binary search index laws, measured on TradingView.
 """
+from math import nan
+
 from pynecore.lib import array
 
 
@@ -64,3 +66,26 @@ def __test_rightmost_may_point_past_the_end__():
     """ A value above every element yields the size, which the caller must guard """
     assert array.binary_search_rightmost([10, 20, 30], 45) == 3
     assert array.binary_search_rightmost([10], 45) == 1
+
+
+def __test_na_elements_are_the_largest_numbers__():
+    """
+    The na elements a sort leaves at the end do not hide the numbers before them
+
+    Measured on TradingView (CAPITALCOM:EURUSD 1D, 2026-12-31), except for a search for na
+    itself. There ``leftmost`` and ``rightmost`` answer the first and the last na, as they do
+    for the fields of objects on TradingView too. For plain numbers TradingView returns the na
+    the halving meets first and the element before it (3 and 2 in the first array below).
+    """
+    def search(values, val):
+        return (array.binary_search(values, val), array.binary_search_leftmost(values, val),
+                array.binary_search_rightmost(values, val))
+
+    values = [10.0, 20.0, 30.0, nan, nan]
+    assert [search(values, val) for val in (5.0, 20.0, 25.0, 30.0, 35.0, nan)] \
+        == [(-1, 0, 0), (1, 1, 1), (-1, 1, 2), (2, 2, 2), (-1, 2, 3), (3, 3, 4)]
+
+    assert [search([10.0, nan, nan], val) for val in (nan, 10.0, 5.0, 20.0)] \
+        == [(1, 1, 2), (0, 0, 0), (-1, 0, 0), (-1, 0, 1)]
+    assert search([10.0], nan) == (-1, 0, 1)
+    assert search([nan], nan) == (0, 0, 0)

@@ -100,8 +100,7 @@ pub fn is_na_text_param(callee: &str, param: &str) -> bool {
 }
 
 /// Lib parameters the registry types as strings that are no Pine string.
-pub const NOT_PINE_STRINGS: &[(&str, &str)] =
-    &[("matrix.sort", "order"), ("array.sort", "sort_field"), ("array.sort_indices", "sort_field")];
+pub const NOT_PINE_STRINGS: &[(&str, &str)] = &[("matrix.sort", "order")];
 
 /// Whether a lib callee's parameter is one of `NOT_PINE_STRINGS`.
 pub fn is_not_pine_string(callee: &str, param: &str) -> bool {

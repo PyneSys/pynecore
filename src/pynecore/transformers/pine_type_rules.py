@@ -177,12 +177,10 @@ NA_TEXT_PARAMS: Final[dict[str, frozenset[str]]] = {
 }
 
 #: Lib parameters the registry types as strings that are no Pine string: an enum
-#: Pine spells as a constant (``matrix.sort``'s ``order``) and a Python-only
-#: extension (``sort_field``). A typeless ``na`` passed there is left as it is
+#: Pine spells as a constant (``matrix.sort``'s ``order``). A typeless ``na``
+#: passed there is left as it is
 NOT_PINE_STRINGS: Final[frozenset[tuple[str, str]]] = frozenset({
     ('matrix.sort', 'order'),
-    ('array.sort', 'sort_field'),
-    ('array.sort_indices', 'sort_field'),
 })
 
 #: Attribute a value carries where the contexts of the body it is in disagree on

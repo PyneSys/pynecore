@@ -5,7 +5,7 @@ title: "matrix"
 description: "Create and manipulate two-dimensional data with PyneCore's matrix namespace. Look up element access, row and column operations and linear algebra functions."
 icon: "grid_on"
 date: "2026-03-28"
-lastmod: "2026-10-25"
+lastmod: "2026-12-31"
 draft: false
 toc: true
 categories: ["Reference"]
@@ -818,13 +818,17 @@ Sort rows based on values in a specific column.
 |-----------|------|-------------|
 | `id` | matrix | Matrix object |
 | `column` | `int` | Column index to sort by |
-| `order` | `str` | `"ascending"` or `"descending"` |
+| `order` | `order` | `order.ascending` (default) or `order.descending` |
+| `sort_field` | `int \| str` | For a matrix of user-defined objects: name or position of the field to compare (default: the first field) |
 
 **Returns:** `None` — Modifies in place
 
 ```python
-matrix.sort(m, 2, "ascending")
+matrix.sort(m, 2, order.ascending)
+matrix.sort(levels, 0, order.descending, "touches")  # A matrix of objects
 ```
+
+`na` values and objects are ordered as in [`array.sort()`](array.md#arrays-of-objects).
 
 ### kron()
 

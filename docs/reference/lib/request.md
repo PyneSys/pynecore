@@ -5,7 +5,7 @@ title: "request"
 description: "Request other symbols, timeframes and currency rates in PyneCore. Look up request functions and check the fallback behavior of unsupported corporate event data."
 icon: "cloud_download"
 date: "2026-03-28"
-lastmod: "2026-12-08"
+lastmod: "2026-12-31"
 draft: false
 toc: true
 categories: ["Reference"]
@@ -198,19 +198,52 @@ Requests earnings data for a symbol.
 
 ### financial()
 
-Requests financial data from FactSet.
+Requests a company's financial data (revenue, earnings per share, debt ratios, ...) from FactSet.
 
-**Returns:** Financial value as float.
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| symbol | str | Symbol to request (e.g. `"NASDAQ:AAPL"`) |
+| financial_id | str | Id of the financial metric (e.g. `"TOTAL_REVENUE"`) |
+| period | str | Reporting period: `"FQ"` (quarter), `"FH"` (half-year), `"FY"` (year), `"TTM"` (trailing twelve months) or `"D"` (daily) |
+| gaps | barmerge | Gap handling mode (`barmerge.gaps_off` or `barmerge.gaps_on`) |
+| ignore_invalid_symbol | bool | Return `na` instead of raising an error (default `False`) |
+| currency | str | Currency the returned values are converted to |
 
-**Note:** Not yet implemented in PyneCore. Requires FactSet data feed (TradingView-only feature).
+**Returns:** `na` with `ignore_invalid_symbol=True`; otherwise the call raises
+`NotImplementedError`.
+
+**Example:**
+```python
+# na in PyneCore, so the script can take its fallback path
+revenue: float = request.financial("NASDAQ:AAPL", "TOTAL_REVENUE", "FQ", ignore_invalid_symbol=True)
+```
+
+**Note:** PyneCore has no FactSet data feed, so the function never returns real data. Only
+`ignore_invalid_symbol` changes the result, the other parameters are not used.
 
 ### economic()
 
 Requests economic data such as GDP, inflation rate, or employment statistics.
 
-**Returns:** Economic indicator value as float.
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| country_code | str | Code of the country or region (e.g. `"US"`) |
+| field | str | Code of the economic metric (e.g. `"GDP"`) |
+| gaps | barmerge | Gap handling mode (`barmerge.gaps_off` or `barmerge.gaps_on`) |
+| ignore_invalid_symbol | bool | Return `na` instead of raising an error (default `False`) |
 
-**Note:** Not yet implemented in PyneCore. Requires TradingView economic data feed.
+**Returns:** `na` with `ignore_invalid_symbol=True`; otherwise the call raises
+`NotImplementedError`.
+
+**Example:**
+```python
+# na in PyneCore, so the script can take its fallback path
+gdp: float = request.economic("US", "GDP", ignore_invalid_symbol=True)
+```
+
+**Note:** PyneCore has no economic data feed, so the function never returns real data. Only
+`ignore_invalid_symbol` changes the result, the other parameters are not used. If you have the
+series as an OHLCV file, read it with `request.security()` instead.
 
 ### quandl()
 
@@ -259,8 +292,8 @@ not contain. PyneCore returns `na` so scripts can use their normal unavailable-d
 - **Implemented**: `request.security()`, `request.security_lower_tf()`, `request.currency_rate()`
 - **Partial support**: `request.dividends()`, `request.earnings()`, `request.splits()` — return `na` when `ignore_invalid_symbol=True` or for the chart's own ticker on a symbol type without corporate events (crypto, forex, index, futures, CFD, bond, economic), raise `NotImplementedError` otherwise
 - **Unavailable data fallbacks**: `request.seed()` and `request.footprint()` return `na`.
-  `request.financial()` returns `na` only when `ignore_invalid_symbol=True`; otherwise it, along
-  with `request.economic()` and `request.quandl()`, raises `NotImplementedError`.
+  `request.financial()` and `request.economic()` return `na` when `ignore_invalid_symbol=True` and
+  raise `NotImplementedError` otherwise. `request.quandl()` always raises `NotImplementedError`.
 - **Gap handling**: Both `barmerge.gaps_off` (forward-fill, default) and `barmerge.gaps_on` (return `na` between periods) are supported
 - **Currency conversion**: The `currency` parameter auto-converts results using `CurrencyRateProvider` when OHLCV metadata for the currency pair is available
 - **Lookahead modes**: `barmerge.lookahead_off`, `barmerge.lookahead_on`, and

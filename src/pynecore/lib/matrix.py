@@ -745,17 +745,20 @@ def set(id: Matrix | NA, row: int, column: int, value: Any) -> None:
 
 
 # noinspection PyShadowingBuiltins
-def sort(id: Matrix | NA, column: int = 0, order: str = 'ascending') -> None:
+def sort(id: Matrix | NA, column: int = 0, order: str = 'ascending',
+         sort_field: int | str | None = None) -> None:
     """
     Rearrange rows following the sorted order of values in the specified column.
 
     :param id: A matrix object to be sorted.
     :param column: Index of the column whose sorted values determine the new order of rows.
     :param order: The sort order ('ascending' or 'descending').
+    :param sort_field: Name or position of the field to sort a matrix of objects by, None for
+                       the first one.
     """
     if isinstance(id, NA):
         return
-    id.sort(int(column), order)
+    id.sort(int(column), order, sort_field)
 
 
 # noinspection PyShadowingBuiltins

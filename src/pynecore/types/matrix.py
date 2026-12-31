@@ -5,6 +5,7 @@ import os
 from typing import TypeVar, Generic, Any, Iterator, cast
 from collections import Counter
 from .na import NA, na_float
+from ..core.pine_sort import sorted_positions
 from ..errorcodes import (ArgumentNegativeError, EmptyCollectionError, IndexOutOfRangeError,
                      MatrixHoldsNaError, MatrixNotSquareError, MatrixSingularError,
                      NoConvergenceError, SizeMismatchError)
@@ -481,19 +482,23 @@ class Matrix(Generic[T]):
             raise IndexOutOfRangeError(function='matrix.row', index=row, size=self.rows)
         return self.data[row][:]
 
-    def sort(self, column: int = 0, order: str = 'ascending') -> None:
+    def sort(self, column: int = 0, order: str = 'ascending',
+             sort_field: int | str | None = None) -> None:
         """
         Rearrange rows following the sorted order of values in the specified column.
 
         :param column: Index of the column whose sorted values determine the new order of rows.
         :param order: The sort order. 'ascending' (default) or 'descending'.
+        :param sort_field: Name or position of the field to sort a matrix of objects by, None for
+                           the first one.
         :raises IndexOutOfRangeError: If column index is out of bounds.
         """
         if column < 0 or column >= self.cols:
             raise IndexOutOfRangeError(function='matrix.sort', index=column, size=self.cols)
 
-        reverse = order == 'descending'
-        self.data.sort(key=lambda row: row[column], reverse=reverse)
+        rows = self.data
+        rows[:] = [rows[position] for position in sorted_positions(
+            'matrix.sort', [row[column] for row in rows], order == 'descending', sort_field)]
 
     def submatrix(self, from_row: int = 0, to_row: int | None = None,
                   from_column: int = 0, to_column: int | None = None) -> Matrix:

@@ -283,40 +283,64 @@
    "ret": "f"
   },
   "array.binary_search": {
-   "defaults": 0,
+   "default_none_ok": [
+    true
+   ],
+   "default_ty": [
+    "0"
+   ],
+   "defaults": 1,
    "kind": "function",
    "names": [
     "id",
-    "val"
+    "val",
+    "sort_field"
    ],
    "params": [
     "o",
+    "?",
     "?"
    ],
    "ret": "i"
   },
   "array.binary_search_leftmost": {
-   "defaults": 0,
+   "default_none_ok": [
+    true
+   ],
+   "default_ty": [
+    "0"
+   ],
+   "defaults": 1,
    "kind": "function",
    "names": [
     "id",
-    "val"
+    "val",
+    "sort_field"
    ],
    "params": [
     "o",
+    "?",
     "?"
    ],
    "ret": "i"
   },
   "array.binary_search_rightmost": {
-   "defaults": 0,
+   "default_none_ok": [
+    true
+   ],
+   "default_ty": [
+    "0"
+   ],
+   "defaults": 1,
    "kind": "function",
    "names": [
     "id",
-    "val"
+    "val",
+    "sort_field"
    ],
    "params": [
     "o",
+    "?",
     "?"
    ],
    "ret": "i"
@@ -944,7 +968,7 @@
    "params": [
     "o",
     "?",
-    "s"
+    "?"
    ],
    "ret": "v"
   },
@@ -967,7 +991,7 @@
    "params": [
     "o",
     "?",
-    "s"
+    "?"
    ],
    "ret": "a:i"
   },
@@ -4668,21 +4692,29 @@
    "ret": "v"
   },
   "matrix.sort": {
+   "default_none_ok": [
+    false,
+    false,
+    true
+   ],
    "default_ty": [
     "i",
-    "s"
+    "s",
+    "0"
    ],
-   "defaults": 2,
+   "defaults": 3,
    "kind": "function",
    "names": [
     "id",
     "column",
-    "order"
+    "order",
+    "sort_field"
    ],
    "params": [
     "o",
     "i",
-    "s"
+    "s",
+    "?"
    ],
    "ret": "v"
   },
@@ -5615,13 +5647,33 @@
    "ret": "f"
   },
   "request.economic": {
-   "defaults": 0,
+   "default_none_ok": [
+    true,
+    true,
+    true,
+    true
+   ],
+   "default_ty": [
+    "0",
+    "0",
+    "0",
+    "b"
+   ],
+   "defaults": 4,
    "kind": "function",
-   "kwarg": true,
-   "names": [],
-   "params": [],
-   "ret": "f",
-   "vararg": "?"
+   "names": [
+    "country_code",
+    "field",
+    "gaps",
+    "ignore_invalid_symbol"
+   ],
+   "params": [
+    "?",
+    "?",
+    "?",
+    "?"
+   ],
+   "ret": "f"
   },
   "request.financial": {
    "default_none_ok": [

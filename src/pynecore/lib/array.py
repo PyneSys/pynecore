@@ -15,6 +15,8 @@ from ..utils.sequence_view import SequenceView
 # ``max``/``min``, ``mode``, ``median`` and the percentile functions were
 # measured bit-exact and must stay that way.
 from ..core.pine_compare import EPSILON as _EPSILON, equal as _equal
+from ..core.pine_sort import (search_operands as _search_operands,
+                              sorted_positions as _sorted_positions)
 
 from ..types.na import NA, na_float, na_int
 from ..types.pine_types import PyneInt, pine_int
@@ -226,24 +228,28 @@ def avg(id: list[Number]) -> float:
 
 
 # noinspection PyShadowingBuiltins
-def binary_search(id: list[Any], val: Any) -> PyneInt:
+def binary_search(id: list[Any] | SequenceView[Any], val: Any,
+                  sort_field: int | str | None = None) -> PyneInt:
     """
     Returns the index of the specified value in the sorted array using binary search.
     If the value is not found, returns -1.
     The array to search must be sorted in ascending order.
 
     :param id: Input array
-    :param val: Value to search for
+    :param val: Value to search for; for an array of objects, the value of the field
+    :param sort_field: Name or position of the object field the array is sorted by, None for
+                       the first one
     :return: Index of the specified value in the sorted array, or -1 if not found
     """
+    keys, key = _search_operands('array.binary_search', id, val, sort_field)
     low = 0
     high = len(id) - 1
     while low <= high:
         mid = (low + high) // 2
-        if id[mid] == val:
+        if keys[mid] == key:
             return pine_int(mid)
         else:
-            if val < id[mid]:
+            if key < keys[mid]:
                 high = mid - 1
             else:
                 low = mid + 1
@@ -251,7 +257,8 @@ def binary_search(id: list[Any], val: Any) -> PyneInt:
 
 
 # noinspection PyShadowingBuiltins
-def binary_search_leftmost(id: list[Any], val: Any) -> PyneInt:
+def binary_search_leftmost(id: list[Any] | SequenceView[Any], val: Any,
+                           sort_field: int | str | None = None) -> PyneInt:
     """
     Returns the index of the first occurrence of the value in the sorted array.
     If the value is not found, returns the index of the last element smaller than the
@@ -259,21 +266,25 @@ def binary_search_leftmost(id: list[Any], val: Any) -> PyneInt:
     The array to search must be sorted in ascending order.
 
     :param id: Input array
-    :param val: Value to search for
+    :param val: Value to search for; for an array of objects, the value of the field
+    :param sort_field: Name or position of the object field the array is sorted by, None for
+                       the first one
     :return: Index of the first occurrence of the value, or of the last smaller element
     """
     # Measured on TradingView with [10, 20, 20, 20, 30, 40]:
     #   5 -> 0, 10 -> 0, 15 -> 0, 20 -> 1, 25 -> 3, 30 -> 4, 40 -> 5, 45 -> 5
     # so a hit answers the FIRST of the duplicates, a miss steps one to the left,
     # and a value below the whole array is clamped to 0 rather than returning -1.
-    index = _bisect_left(id, val)
-    if index < len(id) and id[index] == val:
+    keys, key = _search_operands('array.binary_search_leftmost', id, val, sort_field)
+    index = _bisect_left(keys, key)
+    if index < len(id) and keys[index] == key:
         return pine_int(index)
     return pine_int(index - 1 if index > 0 else 0)
 
 
 # noinspection PyShadowingBuiltins
-def binary_search_rightmost(id: list[Any], val: Any) -> PyneInt:
+def binary_search_rightmost(id: list[Any] | SequenceView[Any], val: Any,
+                            sort_field: int | str | None = None) -> PyneInt:
     """
     Returns the index of the last occurrence of the value in the sorted array.
     If the value is not found, returns the index of the first element greater than the
@@ -281,15 +292,18 @@ def binary_search_rightmost(id: list[Any], val: Any) -> PyneInt:
     The array to search must be sorted in ascending order.
 
     :param id: Input array
-    :param val: Value to search for
+    :param val: Value to search for; for an array of objects, the value of the field
+    :param sort_field: Name or position of the object field the array is sorted by, None for
+                       the first one
     :return: Index of the last occurrence of the value, or of the first greater element
     """
     # Measured on TradingView with [10, 20, 20, 20, 30, 40]:
     #   5 -> 0, 10 -> 0, 15 -> 1, 20 -> 3, 25 -> 4, 30 -> 4, 40 -> 5, 45 -> 6
     # so a hit answers the LAST of the duplicates and a miss steps to the first
     # greater element -- past the end for a value above the whole array.
-    index = _bisect_right(id, val)
-    if index > 0 and id[index - 1] == val:
+    keys, key = _search_operands('array.binary_search_rightmost', id, val, sort_field)
+    index = _bisect_right(keys, key)
+    if index > 0 and keys[index - 1] == key:
         return pine_int(index - 1)
     return pine_int(index)
 
@@ -1353,72 +1367,27 @@ def some(id: list[Any]) -> bool:
 
 
 # noinspection PyShadowingBuiltins
-def _na_sorts_first(sample: Any) -> bool:
-    """
-    Report whether na belongs at the front of the sorted result.
-
-    :param sample: Any non-na element of the array, None if it has none
-    :return: True for a string array, False for a numeric one
-    """
-    # Measured on TradingView (FX:EURUSD 240, bar 100): na sorts to the END of a
-    # numeric array (as the largest value) but to the FRONT of a string one.
-    return isinstance(sample, str)
-
-
-# noinspection PyShadowingBuiltins
-def _sorted_positions(id: Any, order: _order.Order, sort_field: str | None) -> list[int]:
-    """
-    Order the array's positions the way Pine sorts them.
-
-    :param id: Input array
-    :param order: Order to sort the elements in
-    :param sort_field: Field of an object element to sort by, None to sort the elements
-    :return: The positions of the elements in their sorted order
-    """
-    # Python's own sort cannot express this: every comparison against na is False,
-    # so a single na element leaves neighbouring values in their original order --
-    # sort([30, na, 10]) did not sort at all. Measured on TradingView:
-    #   sort([30, 20, 10, na])            -> 10, 20, 30, na
-    #   sort([30, 20, 10, na], descending) -> na, 30, 20, 10
-    #   sort(["b", "a", na])              -> na, "a", "b"
-    # A sort_field sorts by the FIELD and moves the whole element; the na rule then
-    # reads the field's type. Measured on TradingView (BINANCE:BTCUSDT 1D) with
-    # elements (3.0, "c"), (1.0, na-string), (na-float, "b"): the float field puts
-    # na last ascending and first descending, the string field puts it first.
-    keys = list(id) if sort_field is None \
-        else [getattr(element, sort_field) for element in id]
-    non_na: list[int] = []
-    nas: list[int] = []
-    for position, key in enumerate(keys):
-        (non_na if key == key else nas).append(position)
-    non_na.sort(key=keys.__getitem__)
-    sample = keys[non_na[0]] if non_na else None
-    positions = nas + non_na if _na_sorts_first(sample) else non_na + nas
-    if order == _order.descending:
-        positions.reverse()
-    return positions
-
-
-# noinspection PyShadowingBuiltins
 def sort(id: list[Any] | SequenceView[Any],
          order: _order.Order = _order.ascending,
-         sort_field: str | None = None) -> None:
+         sort_field: int | str | None = None) -> None:
     """
     Sorts the elements in the array in ascending or descending order.
 
     na elements sort to the end of a numeric array and to the front of a string
-    one; descending order is the ascending result reversed.
+    one, and to the other end in descending order.
 
     :param id: Input array
     :param order: Order to sort the elements in
-    :param sort_field: Field of an object element to sort by, None to sort the elements
+    :param sort_field: Name or position of the field to sort an array of objects by, None for
+                       the first one
     """
-    id[:] = [id[position] for position in _sorted_positions(id, order, sort_field)]
+    id[:] = [id[position] for position in _sorted_positions(
+        'array.sort', id, order == _order.descending, sort_field)]
 
 
 # noinspection PyShadowingBuiltins
 def sort_indices(id: list[T], order: _order.Order = _order.ascending,
-                 sort_field: str | None = None) -> list[int]:
+                 sort_field: int | str | None = None) -> list[int]:
     """
     Returns an array of indices which, when used to index the original array, will access its elements
     in their sorted order. It does not modify the original array.
@@ -1428,12 +1397,13 @@ def sort_indices(id: list[T], order: _order.Order = _order.ascending,
 
     :param id: Input array
     :param order: Order to sort the elements in
-    :param sort_field: Field of an object element to sort by, None to sort the elements
+    :param sort_field: Name or position of the field to sort an array of objects by, None for
+                       the first one
     :return: Array of indices to access the elements in their sorted order
     """
     # Measured on TradingView: sort_indices([na, na, 5, 1]) -> 3, 2, 0, 1, so the
     # na indices keep their original relative order at the end of the result.
-    return _sorted_positions(id, order, sort_field)
+    return _sorted_positions('array.sort_indices', id, order == _order.descending, sort_field)
 
 
 if TYPE_CHECKING:

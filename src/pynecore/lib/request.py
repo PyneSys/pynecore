@@ -275,12 +275,23 @@ def financial(
     raise _NotAvailableError(function='request.financial')
 
 
-def economic(*_, **__) -> float:
+# Pine signature parity: the data source is not implemented, so most parameters go unread
+# noinspection PyUnusedParameter
+def economic(
+        country_code=None, field=None, gaps=None, ignore_invalid_symbol=False,
+) -> float:
     """
-    Request economic data.
+    Request economic data of a country or region.
 
-    :raises NotAvailableError: Not yet implemented in PyneCore
+    :param country_code: Code of the country or region (e.g. "US")
+    :param field: Code of the economic metric (e.g. "GDP")
+    :param gaps: Gap handling mode (barmerge.gaps_on/off)
+    :param ignore_invalid_symbol: If True, return na instead of raising
+    :return: Economic value or na
+    :raises NotAvailableError: When ignore_invalid_symbol is False
     """
+    if ignore_invalid_symbol:
+        return nan
     raise _NotAvailableError(function='request.economic')
 
 
