@@ -3258,6 +3258,25 @@ class RunContext:
         return _fill_receipt_from_row(row)
 
     # noinspection SqlResolve
+    def order_fill_receipts(self, order_id: str) -> list[FillReceipt]:
+        """The run's receipts of the fills the engine took of one venue order.
+
+        Scoped to the logical run, in write order; a receipt of a fee alone
+        (:attr:`FillReceipt.booked` ``False``) is left out. Tells a plugin
+        how much of an order the engine holds when the venue's own execution
+        list does not show it.
+
+        :param order_id: The venue order id (:attr:`FillReceipt.order_id`).
+        """
+        with self._store.read_lock() as conn:
+            rows = conn.execute(
+                "SELECT * FROM fill_receipts WHERE run_id = ? AND order_id = ? AND booked = 1 "
+                "ORDER BY ts_ms, fill_id",
+                (self.run_id, order_id),
+            ).fetchall()
+        return [_fill_receipt_from_row(row) for row in rows]
+
+    # noinspection SqlResolve
     def iter_entry_fill_receipts(self) -> list[FillReceipt]:
         """The run's receipts of entry-leg fills (:attr:`FillReceipt.entry_id` set).
 

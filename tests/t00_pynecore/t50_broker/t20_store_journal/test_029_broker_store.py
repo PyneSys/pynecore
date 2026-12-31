@@ -1115,6 +1115,23 @@ def __test_a_fill_receipt_keeps_its_entry_and_booked_quantity__(tmp_path: Path) 
             ("e-1", "L", 1.5)]
 
 
+def __test_order_fill_receipts_list_what_the_engine_took_of_one_order__(tmp_path: Path) -> None:
+    """Only the booked fills of the asked order, for every process of the run and no other run."""
+    with BrokerStore(tmp_path / "broker.sqlite", plugin_name=PLUGIN) as store:
+        ctx = _open_run(store)
+        ctx.record_fill_receipts([
+            FillReceipt("f-1", booked=True, fee=0.1, order_id="o-1", qty=1.0),
+            FillReceipt("f-2", booked=True, fee=0.1, order_id="o-1", qty=0.5),
+            FillReceipt("f-3", booked=False, fee=0.1, order_id="o-1"),
+            FillReceipt("f-4", booked=True, fee=0.1, order_id="o-2", qty=2.0),
+        ])
+        ctx.close()
+        ctx2 = _open_run(store)
+        assert [(r.fill_id, r.qty) for r in ctx2.order_fill_receipts("o-1")] == [
+            ("f-1", 1.0), ("f-2", 0.5)]
+        assert _open_run(store, strategy_id="other").order_fill_receipts("o-1") == []
+
+
 def __test_retention_purge_keeps_a_fill_receipt_while_its_order_row_exists__(
         tmp_path: Path) -> None:
     """A receipt goes with its journal row, and lives at least the retention window.
