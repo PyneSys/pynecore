@@ -586,9 +586,10 @@ from pynecore.core.data_converter import DataConverter
 from pynecore.core.ohlcv import OHLCVReader
 from pynecore.core.syminfo import SymInfo
 
-# Convert CSV data to OHLCV format
+# Convert CSV data to OHLCV format. The .toml loaded below is written only if the symbol is known,
+# so pass it instead of relying on the file name.
 csv_path = Path("data/EURUSD_1h.csv")
-DataConverter().convert_to_ohlcv(csv_path)
+DataConverter().convert_to_ohlcv(csv_path, symbol="EURUSD", provider="FX")
 
 # Load converted data
 ohlcv_path = csv_path.with_suffix(".ohlcv")

@@ -221,7 +221,7 @@ Where `FILE_PATH` is the path to the CSV or JSON file to convert.
 
 Options:
 - `--provider`, `-p`: Data provider name (defaults to auto-detected from filename)
-- `--symbol`, `-s`: Symbol name (defaults to auto-detected from filename)
+- `--symbol`, `-s`: Symbol name (defaults to auto-detected from the filename, then from the `symbol` or `ticker` column of a CSV)
 - `--timezone`, `-tz`: Timezone of the timestamps (defaults to UTC)
 
 **Automatic Detection Features:**
@@ -236,6 +236,8 @@ Options:
 - `BINANCE_ETHUSDT_1h.csv` → Symbol: ETH/USDT, Provider: binance
 - `capitalcom_EURUSD.csv` → Symbol: EUR/USD, Provider: capitalcom
 
+If no symbol is found, as with `my_data.csv`, the command stops with an error and converts nothing. Give the symbol with `--symbol` then.
+
 Example:
 ```bash
 # Convert CSV with automatic detection
@@ -243,6 +245,9 @@ pyne data convert-from ./data/BTCUSDT.csv  # Auto-detects BTC/USDT
 
 # Override auto-detected values if needed
 pyne data convert-from ./data/btcusd.csv --symbol "BTC/USD" --provider "kraken"
+
+# Give the symbol if the filename does not contain it
+pyne data convert-from ./data/my_data.csv --symbol "EURUSD"
 
 # Convert with timezone specification
 pyne data convert-from ./data/eurusd.csv --timezone "Europe/London"
@@ -267,13 +272,13 @@ Bars whose high or low is not the extreme of their prices, a common typing error
 
 **Generated TOML Configuration:**
 
-After conversion, a TOML configuration file is automatically generated with:
+If there is no TOML configuration file next to the data file yet, the conversion generates one with:
 - **Smart Symbol Type Detection**: Automatically identifies forex, crypto, or other asset types
 - **Tick Size Analysis**: Analyzes price data to determine the minimum price increment
 - **Opening Hours Detection**: Detects trading hours from actual trading activity
 - **Interval Detection**: Automatically determines the timeframe from timestamp intervals
 
-The generated TOML file includes all detected information and can be manually adjusted if needed.
+The generated TOML file includes all detected information and can be manually adjusted if needed. An existing TOML file is kept, so your changes survive a new conversion, but `--symbol`, `--provider` and `--timezone` have no effect then. Delete the file to have it generated again.
 
 ## Aggregating Timeframes
 

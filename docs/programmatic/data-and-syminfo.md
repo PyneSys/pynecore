@@ -53,7 +53,7 @@ from pynecore.core.ohlcv import OHLCVReader
 csv_path = Path("data/BTCUSD_1h.csv")
 
 # Convert CSV → .ohlcv binary + .toml metadata
-DataConverter().convert_to_ohlcv(csv_path)
+DataConverter().convert_to_ohlcv(csv_path, symbol="BTC/USD", provider="BINANCE")
 
 # Read the converted data
 ohlcv_path = csv_path.with_suffix(".ohlcv")
@@ -68,6 +68,15 @@ The converter automatically detects:
 - Date and number format
 - Timezone from timestamps (DST-aware)
 - Tick size, trading hours, symbol type
+
+`symbol` and `provider` are optional. Without `symbol`, the converter looks for it in the file name
+(`BTCUSD_1h.csv` → `BTC/USD`), then in the `symbol` or `ticker` column of the CSV.
+
+> **Important:** The `.toml` is written only if the symbol is known. A file like `my_data.csv` with no
+> symbol column is converted to `.ohlcv` without a `.toml` and without an error, and
+> `SymInfo.load_toml()` then fails because the file does not exist. Pass `symbol` to be sure. If you
+> have already converted the file without it, add `force=True`, because an up-to-date `.ohlcv` is not
+> converted again.
 
 ### Option 2: Create OHLCV Objects Directly
 
@@ -132,7 +141,8 @@ etc. Scripts access this via `syminfo.*` (e.g., `syminfo.mintick`, `syminfo.curr
 
 ### Option 1: Load from TOML
 
-When you convert a CSV file, a `.toml` file is automatically generated:
+When you convert a CSV file and its symbol is known (see [From a CSV File](#option-1-from-a-csv-file)),
+a `.toml` file is generated next to the `.ohlcv`. An existing `.toml` is kept.
 
 ```python
 from pynecore.core.syminfo import SymInfo

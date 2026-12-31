@@ -588,8 +588,8 @@ def convert_to(
 @app_data.command()
 def convert_from(
         file_path: Path = Argument(..., help="Path to CSV/JSON/TXT file to convert"),
-        provider: str = Option(None, '--provider', '-p',
-                               help="Data provider, can be any name"),
+        provider: str | None = Option(None, '--provider', '-p',
+                                      help="Data provider, can be any name"),
         symbol: str | None = Option(None, '--symbol', '-s', show_default=False,
                                     help="Symbol (default: from file name)"),
         tz: str = Option('UTC', '--timezone', '-tz', help="Timezone"),
@@ -634,6 +634,9 @@ def convert_from(
     if fmt not in {f.value for f in InputFormats}:
         raise ValueError(f"Unsupported file format: {file_path}")
 
+    toml_path = with_data_extension(file_path, '.toml')
+    toml_existed = toml_path.exists()
+
     # Use the enhanced DataConverter for automatic conversion
     converter = DataConverter()
 
@@ -656,9 +659,15 @@ def convert_from(
         secho(f"Error: {e}", err=True, fg=colors.RED)
         raise Exit(1)
 
-    secho(f'Data file converted successfully to "{file_path}".')
-    secho(f'A configuration file was automatically generated for you at "{file_path.with_suffix(".toml")}". '
-          f'Please check it and adjust it to match your needs.')
+    secho(f'Data file converted successfully to "{with_data_extension(file_path, ".ohlcv")}".')
+    if toml_existed:
+        secho(f'The existing configuration file "{toml_path}" was kept.')
+    elif toml_path.exists():
+        secho(f'A configuration file was automatically generated for you at "{toml_path}". '
+              f'Please check it and adjust it to match your needs.')
+    else:
+        # The converter does not fail when only the TOML cannot be written
+        secho(f'The configuration file "{toml_path}" could not be created.', fg=colors.YELLOW, err=True)
 
 
 @app_data.command()
