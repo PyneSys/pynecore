@@ -5,7 +5,7 @@ title: "Input Functions"
 description: "Define configurable PyneCore script parameters with input functions. Review supported input types and override main() defaults through generated TOML files."
 icon: "tune"
 date: "2026-03-28"
-lastmod: "2026-04-05"
+lastmod: "2026-12-31"
 draft: false
 toc: true
 categories: ["Reference"]
@@ -60,7 +60,7 @@ length: int = input.int(14, title="Length", minval=1, maxval=200, step=1)
 ```
 
 **Parameters:** `defval`, `title`, `minval`, `maxval`, `step`, `tooltip`, `inline`, `group`,
-`confirm`, `options`, `display`
+`confirm`, `options`, `display`, `active`
 
 ### input.float()
 
@@ -71,7 +71,7 @@ mult: float = input.float(2.0, title="Multiplier", minval=0.1, maxval=10.0, step
 ```
 
 **Parameters:** `defval`, `title`, `minval`, `maxval`, `step`, `tooltip`, `inline`, `group`,
-`confirm`, `options`, `display`
+`confirm`, `options`, `display`, `active`
 
 ### input.bool()
 
@@ -81,7 +81,7 @@ Boolean input.
 show_signals: bool = input.bool(True, title="Show Signals")
 ```
 
-**Parameters:** `defval`, `title`, `tooltip`, `inline`, `group`, `confirm`, `display`
+**Parameters:** `defval`, `title`, `tooltip`, `inline`, `group`, `confirm`, `display`, `active`
 
 ### input.string()
 
@@ -91,7 +91,7 @@ String input with optional dropdown options.
 ma_type: str = input.string("SMA", title="MA Type", options=("SMA", "EMA", "WMA"))
 ```
 
-**Parameters:** `defval`, `title`, `tooltip`, `inline`, `group`, `confirm`, `options`, `display`
+**Parameters:** `defval`, `title`, `tooltip`, `inline`, `group`, `confirm`, `options`, `display`, `active`
 
 ### input.color()
 
@@ -103,7 +103,7 @@ from pynecore.lib import color
 bull_color: Color = input.color(color.green, title="Bullish Color")
 ```
 
-**Parameters:** `defval`, `title`, `tooltip`, `inline`, `group`, `confirm`, `display`
+**Parameters:** `defval`, `title`, `tooltip`, `inline`, `group`, `confirm`, `display`, `active`
 
 ### input.enum()
 
@@ -119,7 +119,7 @@ class Direction(Enum):
 dir: Direction = input.enum(Direction.Long, title="Direction")
 ```
 
-**Parameters:** `defval`, `title`, `tooltip`, `inline`, `group`, `confirm`, `options`, `display`
+**Parameters:** `defval`, `title`, `tooltip`, `inline`, `group`, `confirm`, `options`, `display`, `active`
 
 ### input.source()
 
@@ -129,7 +129,7 @@ Source value selector (open, high, low, close, hl2, hlc3, ohlc4, etc.).
 src = input.source(close, title="Source")
 ```
 
-**Parameters:** `defval`, `title`, `tooltip`, `inline`, `group`, `confirm`, `display`
+**Parameters:** `defval`, `title`, `tooltip`, `inline`, `group`, `display`, `active`, `confirm`
 
 ### input.timeframe()
 
@@ -191,3 +191,8 @@ All input functions accept these optional parameters:
 | `group`   | str  | Section name in settings                       |
 | `confirm` | bool | Requires user confirmation                     |
 | `display` | int  | Controls where the input info is displayed     |
+| `active`  | bool | Whether the field is editable (ignored, below) |
+
+`active` only matters on TradingView, where `False` greys out the input's field. PyneCore accepts
+it so that converted scripts run unchanged, but ignores it: the value in the TOML file applies
+either way.

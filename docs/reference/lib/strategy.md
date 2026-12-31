@@ -5,7 +5,7 @@ title: "strategy"
 description: "Manage strategy entries, exits and orders with PyneCore's strategy namespace. Look up position metrics, cancellation methods and functions used in backtests."
 icon: "trending_up"
 date: "2026-03-28"
-lastmod: "2026-10-25"
+lastmod: "2026-12-31"
 draft: false
 toc: true
 categories: ["Reference"]
@@ -53,7 +53,7 @@ Create a new order to open or add to a position. Modifies existing unfilled orde
 | limit | float \| None | Limit price for entry (optional) |
 | stop | float \| None | Stop price for entry (optional) |
 | oca_name | str \| None | One-Cancels-All group identifier (optional) |
-| oca_type | int | OCA behavior type (optional) |
+| oca_type | Oca | What a fill does to the rest of the group: one of the [`strategy.oca.*`](#strategyoca) constants (optional, default `strategy.oca.none`) |
 | comment | str \| None | Order comment (optional) |
 | alert_message | str \| None | Alert message text (optional) |
 | disable_alert | bool | Suppress alerts if True (optional) |
@@ -199,7 +199,7 @@ Create a new order to open, add to, or exit a position. Modifies existing unfill
 | limit | float \| None | Limit price (optional) |
 | stop | float \| None | Stop price (optional) |
 | oca_name | str \| None | OCA group identifier (optional) |
-| oca_type | int | OCA behavior type (optional) |
+| oca_type | Oca | What a fill does to the rest of the group: one of the [`strategy.oca.*`](#strategyoca) constants (optional, default `strategy.oca.none`) |
 | comment | str \| None | Order comment (optional) |
 | alert_message | str \| None | Alert text (optional) |
 | disable_alert | bool | Suppress alerts if True (optional) |
@@ -257,6 +257,52 @@ so a reversing order reports its own quantity, not the amount needed to flip the
 qty = strategy.default_entry_qty(close)
 ```
 
+### strategy.convert_to_account()
+
+Convert a value from the currency of the chart symbol (`syminfo.currency`) to the currency of the
+strategy account (`strategy.account_currency`).
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| value | float | Value to convert, in the symbol's currency |
+
+Returns: `float`
+
+```python
+# Value of one contract in the account currency
+contract_value: float = strategy.convert_to_account(close * syminfo.pointvalue)
+```
+
+### strategy.convert_to_symbol()
+
+Convert a value from the currency of the strategy account (`strategy.account_currency`) to the
+currency of the chart symbol (`syminfo.currency`).
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| value | float | Value to convert, in the account currency |
+
+Returns: `float`
+
+```python
+# Buy for 1% of the equity, whatever currency the symbol is quoted in
+budget: float = strategy.convert_to_symbol(strategy.equity * 0.01)
+strategy.entry("long", strategy.long, qty=budget / (close * syminfo.pointvalue))
+```
+
+#### Exchange rate of the conversions
+
+Both functions use the same symbol-to-account rate: `convert_to_account()` multiplies by it and
+`convert_to_symbol()` divides by it.
+
+- Without a `currency` argument on `@script.strategy()`, or when it names the symbol's own
+  currency, the rate is 1 and the value comes back unchanged.
+- Otherwise the rate comes from the same sources as `request.currency_rate()`, so the run needs
+  data for the currency pair. See [Currency rates](../../lib/request-data.md).
+- When there is no rate data, both functions return `na`. The strategy's own profit figures are
+  not converted in that case, and a warning is logged.
+- A `value` of `na` gives `na`.
+
 ## Variables
 
 | Name | Type | Description |
@@ -304,6 +350,57 @@ qty = strategy.default_entry_qty(close)
 | fixed | QtyType | Quantity type for strategy properties. Fixed number of units per entry. |
 | cash | QtyType | Quantity type for strategy properties. Fixed currency amount per entry. |
 | percent_of_equity | QtyType | Quantity type for strategy properties. Percentage of equity per entry. |
+
+### strategy.oca.*
+
+Values of the `oca_type` parameter of `strategy.entry()` and `strategy.order()`. They decide what
+happens to the other unfilled orders of a One-Cancels-All group when one of its orders fills.
+
+| Constant | Type | Description |
+|----------|------|-------------|
+| `strategy.oca.cancel` | Oca | A fill cancels every other unfilled order of the group. Cancelling one of the orders with `strategy.cancel()` cancels the rest too. |
+| `strategy.oca.reduce` | Oca | A fill reduces the size of every other unfilled order of the group by the filled quantity. An order with nothing left is removed. |
+| `strategy.oca.none` | Oca | The order belongs to no group, even when it has an `oca_name`. This is the default. |
+
+```python
+# Breakout in either direction: the first fill cancels the other order
+strategy.entry("up", strategy.long, stop=ta.highest(high, 20),
+               oca_name="breakout", oca_type=strategy.oca.cancel)
+strategy.entry("down", strategy.short, stop=ta.lowest(low, 20),
+               oca_name="breakout", oca_type=strategy.oca.cancel)
+```
+
+- A group is the `oca_name` and the `oca_type` together. Orders with the same name but a different
+  type do not affect each other, and an order without an `oca_name` is in no group.
+- `strategy.exit()` has no `oca_type` parameter. Its orders always use `strategy.oca.reduce`; pass
+  `oca_name` to put them in one group with other orders.
+- The fill of a market order leaves its group alone. Only orders with a `limit`, `stop` or trailing
+  price cancel or reduce the others.
+- With `strategy.oca.reduce`, stop orders triggered at the same moment as the fill keep their full
+  size.
+
+These rules describe the backtest simulator.
+
+### strategy.commission.*
+
+Values of the `commission_type` parameter of `@script.strategy()`. They decide how
+`commission_value` is charged. Every filled order pays, entries and exits alike.
+
+| Constant | Type | Description |
+|----------|------|-------------|
+| `strategy.commission.percent` | Commission | `commission_value` percent of the order's value; `0.1` means 0.1%. This is the default. |
+| `strategy.commission.cash_per_contract` | Commission | `commission_value` for each contract, in the account currency. |
+| `strategy.commission.cash_per_order` | Commission | `commission_value` for each order whatever its size, in the account currency. An order that reverses the position pays it once. |
+
+```python
+@script.strategy(
+    "Commission example",
+    commission_type=strategy.commission.cash_per_order,
+    commission_value=2.5,
+)
+def main():
+    ...
+```
 
 ## Compatibility
 
