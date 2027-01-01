@@ -2603,13 +2603,22 @@ def _d_bar_time(current_time_ms: int) -> int:
     :param current_time_ms: Chart bar open to resolve, in milliseconds
     :return: Bar opening time in milliseconds
     """
+    td = _trading_day_at(current_time_ms + _chart_span_off_ms())
+    return _trading_day_open_sec(td, _dbt_tz, _dbt_starts, _dbt_on) * 1000
+
+
+def _trading_day_at(time_ms: int) -> date:
+    """
+    The symbol's trading day an instant belongs to.
+
+    :param time_ms: Epoch milliseconds
+    :return: The trading day's calendar date
+    """
     oh = syminfo._opening_hours
     ss = syminfo._session_starts
     if _dbt_guard is None or _dbt_guard[0] is not oh or _dbt_guard[1] is not ss:
         _dbt_rebuild(oh, ss)
-    eff_sec = (current_time_ms + _chart_span_off_ms()) // 1000
-    td = _trading_day(eff_sec, _dbt_tz, _dbt_on)
-    return _trading_day_open_sec(td, _dbt_tz, _dbt_starts, _dbt_on) * 1000
+    return _trading_day(time_ms // 1000, _dbt_tz, _dbt_on)
 
 
 def _dbt_rebuild(opening_hours: list | None, session_starts: list | None) -> None:

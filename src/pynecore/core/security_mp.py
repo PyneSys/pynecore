@@ -39,6 +39,9 @@ cannot be reopened by a forkserver child.
 """
 import os
 from multiprocessing import get_all_start_methods, get_context
+from pathlib import Path
+
+from .corporate_events import EVENTS_DIR_ENV
 
 #: ``spawn`` only on Windows, where ``forkserver`` does not exist.
 START_METHOD = 'forkserver' if 'forkserver' in get_all_start_methods() else 'spawn'
@@ -69,7 +72,7 @@ def preload_in_forkserver(module_name: str) -> None:
 _RUN_ENV_PREFIX = 'PYNE'
 
 
-def child_run_env() -> dict[str, str]:
+def child_run_env(events_dir: Path | None = None) -> dict[str, str]:
     """
     Snapshot the run's ``PYNE*`` environment for a child process.
 
@@ -87,9 +90,14 @@ def child_run_env() -> dict[str, str]:
     settings and the security expressions the first run's — a silent, purely
     time-dependent divergence.
 
+    :param events_dir: The runner's directory of corporate event files, which the child
+        then reads too.
     :return: The ``PYNE``-prefixed variables of the runner's environment.
     """
-    return {k: v for k, v in os.environ.items() if k.startswith(_RUN_ENV_PREFIX)}
+    env = {k: v for k, v in os.environ.items() if k.startswith(_RUN_ENV_PREFIX)}
+    if events_dir is not None:
+        env[EVENTS_DIR_ENV] = str(events_dir)
+    return env
 
 
 def apply_child_run_env(run_env: dict[str, str]) -> None:

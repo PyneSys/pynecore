@@ -5,7 +5,7 @@ title: "Data Management"
 description: "Download historical OHLCV data with the PyneCore CLI, convert local files between supported formats and aggregate bars into the timeframes your scripts need."
 icon: "database"
 date: "2025-04-03"
-lastmod: "2026-12-27"
+lastmod: "2027-01-01"
 draft: false
 toc: true
 categories: ["CLI"]
@@ -173,6 +173,25 @@ pyne data download ccxt:BYBIT --list-symbols    # symbols on Bybit
 pyne data download capitalcom --list-symbols     # Capital.com symbols
 ```
 
+
+## Downloading Corporate Events
+
+`pyne data events` downloads the dividends, splits and earnings of a stock, which
+`request.dividends()`, `request.splits()` and `request.earnings()` answer with:
+
+```bash
+pyne data events PROVIDER:SYMBOL
+
+# The script asks for the stock by another symbol than the plugin does
+pyne data events PROVIDER:SYMBOL --ticker BATS:AAPL
+```
+
+It needs a plugin that knows corporate events; the command lists the installed ones when the given
+one does not. The events go to `workdir/data/events`, one file per stock, and running the command
+again refreshes them. A live run picks up the change, so the command can be
+[scheduled](../lib/request-data.md#keeping-the-events-fresh-in-live-mode) beside it. See
+[Corporate events](../lib/request-data.md#corporate-event-functions) for the file and for the bar
+an event shows on.
 
 ## Converting Data Formats
 

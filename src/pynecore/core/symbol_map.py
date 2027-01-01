@@ -130,5 +130,17 @@ class SymbolMap:
                 return tf_hit
         return self.entries.get(symbol)
 
+    def symbols_of(self, provider: str, native_symbol: str) -> list[str]:
+        """
+        The TradingView-style symbols scripts reach a provider's symbol by.
+
+        :param provider: Plugin entry-point name
+        :param native_symbol: The provider's own symbol
+        :return: Every mapped symbol once, without a per-timeframe suffix
+        """
+        target = MappedSymbol(provider, native_symbol)
+        return list(dict.fromkeys(':'.join(key.split(':')[:2])
+                                  for key, mapped in self.entries.items() if mapped == target))
+
     def __bool__(self) -> bool:
         return bool(self.entries)

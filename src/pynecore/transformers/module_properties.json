@@ -2086,6 +2086,9 @@
     "annotations": {
       "type": "variable"
     },
+    "barmerge": {
+      "type": "variable"
+    },
     "currency_rate": {
       "type": "variable"
     },

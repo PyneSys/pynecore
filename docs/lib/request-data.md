@@ -2,10 +2,10 @@
 ---
 weight: 507
 title: "request.currency_rate() & Corporate Events"
-description: "Use request.currency_rate() for timestamp-based currency conversion in PyneCore. Understand the fallback behavior of dividend, split and earnings data requests."
+description: "Use request.currency_rate() for timestamp-based currency conversion in PyneCore. Download and read the dividends, splits and earnings of stocks."
 icon: "currency_exchange"
 date: "2026-03-28"
-lastmod: "2026-10-25"
+lastmod: "2027-01-01"
 draft: false
 toc: true
 categories: ["Reference"]
@@ -164,32 +164,99 @@ via `request.currency_rate()`, and multiplies the result automatically.
 
 ### request.dividends(), request.splits(), request.earnings()
 
-These functions request corporate event data (dividends, stock splits, earnings reports).
-In TradingView, they return values on bars where events occur and `na` on other bars.
-
-**Current status:** These functions are **not yet fully implemented** in PyneCore. However, they
-handle `ignore_invalid_symbol=True` gracefully by returning `na` instead of raising an error. They
-also return `na` when they request the chart's own ticker on a crypto, forex, index, futures, CFD,
-bond or economic chart: TradingView carries no corporate events for these symbol types either.
-This allows scripts like the TradingView VWAP indicator (which uses all three) to run without
-modification.
+These functions answer with the dividends, stock splits and earnings reports of a stock. With
+`barmerge.gaps_on` they return a value on the bar an event shows on and `na` on the others, with
+`barmerge.gaps_off` the last value stays.
 
 ```python
-# This works — returns na silently, script continues
-new_earnings = request.earnings(
-    syminfo.tickerid, earnings.actual,
-    barmerge.gaps_on, barmerge.lookahead_on,
-    ignore_invalid_symbol=True  # Required for graceful fallback
-)
-
-# This still raises NotImplementedError on a stock or fund chart
-new_earnings = request.earnings(syminfo.tickerid, earnings.actual)
+new_dividend = request.dividends(syminfo.tickerid, dividends.gross, barmerge.gaps_on)
+eps = request.earnings("NASDAQ:AAPL", earnings.actual)
 ```
 
-### Planned Implementation
+### Downloading the events
 
-Full corporate event support is planned using the existing `.extra.csv` sidecar mechanism, where
-event data is provided as named columns alongside OHLCV bars.
+The events come from a plugin that knows them, and are stored before the run:
+
+```bash
+pyne data events PROVIDER:SYMBOL
+```
+
+The command writes `workdir/data/events/NASDAQ_AAPL.toml`, one file per stock, named after the symbol the
+script asks for. Run it again to refresh the file. When the script uses another symbol for the
+stock than the plugin does, name it with `--ticker BATS:AAPL`, or map it in
+`config/symbol_map.toml`. `PYNE_EVENTS_DIR` names another directory for a run started from
+Python.
+
+The file is plain TOML and can be written by hand as well:
+
+```toml
+version = 1
+ticker = "NASDAQ:AAPL"
+timezone = "America/New_York"
+currency = "USD"
+open = 09:30:00
+
+[events]
+dividends = [
+    { date = 2026-05-11, gross = 0.27 },
+    { date = 2026-08-10, gross = 0.27 },
+]
+splits = []
+earnings = [
+    { date = 2026-07-30, time = 16:30:00, actual = 1.57, estimate = 1.43 },
+    { date = 2026-10-29, when = "after_close", actual = 1.85 },
+]
+```
+
+- `splits = []` says that the company had no split, so the answer is `na`. A missing list says that
+  nobody has downloaded them, which is an error.
+- A dividend is the amount that was paid at the time, not adjusted for later splits.
+- An earnings report has the `time` it came out, or `when` with `before_open`, `after_close` or
+  `unknown`. `before_open` and `unknown` need the `open` of the regular session.
+- Two plugins can fill one file: a download replaces only the kinds of event it brings.
+
+### Keeping the events fresh in live mode
+
+A live run does not download events itself, it reads the file again when it has changed. Schedule
+the same command outside of the run, for example with cron, and a running bot sees the new events
+from its next bar on, without a restart:
+
+```bash
+# Every hour on weekdays
+5 * * * 1-5  cd /path/to/project && venv/bin/pyne data events PROVIDER:SYMBOL
+```
+
+- Nothing changes inside a bar: every update of a forming bar sees the same events.
+- An event that arrives after its own bar has passed shows on the first bar after the download, also
+  with `gaps_on`. After a restart it is on its own bar, as in a backtest.
+- Some sources list a dividend only once its ex-date has begun, so let the schedule run during the
+  trading day too.
+- When the download fails, or the file is deleted or spoiled, the run goes on with the events it has.
+
+### When an event shows
+
+An event shows on the first bar that **closes after** it was published: a dividend and a split at
+midnight of their date in the exchange's timezone, an earnings report at its own time. A report of
+16:30 is on the 16:00 bar of a 60-minute extended-hours chart, and on the next day's 09:30 bar of a
+regular-hours one.
+
+On daily and longer charts `barmerge.lookahead_off` shows it one bar later. Intraday charts behave the same
+with both modes. The first bar of the chart shows the last event before it, also with `gaps_on`.
+
+**Difference from TradingView:** with `barmerge.lookahead_on` TradingView shows a report published
+after the close already on that day's daily bar, before it was known. PyneCore does not
+reproduce lookahead, the report shows on the next bar.
+
+With `currency` the value is converted at the exchange rate of the event's day (see
+[currency rates](#requestcurrency_rate)).
+
+### Without stored events
+
+| Call                                                                                         | Result |
+|----------------------------------------------------------------------------------------------|--------|
+| the chart's own ticker on a crypto, forex, index, futures, CFD, bond or economic chart       | `na`   |
+| `ignore_invalid_symbol=True`                                                                 | `na`   |
+| anything else, also a field the source does not know (`dividends.net` is often missing)      | error  |
 
 ### request.footprint()
 

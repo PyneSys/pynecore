@@ -210,6 +210,9 @@ class PyneError(Exception):
         self.at: SiteLoc | None = None
         #: Raised by the code of a ``request.security`` context, not the chart's.
         self.in_security = False
+        #: What the user can do about it, when the raising code knows more than the
+        #: code's message says: whole sentences, printed after the message.
+        self.hint: str | None = None
         super().__init__(self.code.render(*(format_arg(params[p]) for p in self.code.params)))
 
     @property
@@ -229,8 +232,9 @@ class PyneError(Exception):
 
     def report(self, pine: bool = False) -> str:
         """The line a run prints for the error: the bar, when it is known, the
-        code, the location, the message, and a note when the code of a
-        ``request.security`` context raised it.
+        code, the location, the message, a note when the code of a
+        ``request.security`` context raised it, and the
+        :attr:`~PyneError.hint`.
 
         :param pine: The run started from the Pine source, so the location is its
             line when the sourcemap knows it (:meth:`SiteLoc.place`).
@@ -242,6 +246,8 @@ class PyneError(Exception):
         text += f": {self.message}"
         if self.in_security:
             text += " (in a `request.security` context)"
+        if self.hint is not None:
+            text += f" {self.hint}"
         if self.bar_index is None:
             return text
         when = '' if self.bar_time is None else f" ({bar_time_text(self.bar_time)})"

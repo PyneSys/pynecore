@@ -125,6 +125,11 @@ class AppState:
         return Path(env) if env else self.workdir / "data"
 
     @property
+    def events_dir(self):
+        """Directory of the corporate event files (dividends, splits, earnings)."""
+        return self.data_dir / "events"
+
+    @property
     def config_dir(self):
         return self.workdir / "config"
 

@@ -5,7 +5,7 @@ title: "request"
 description: "Request other symbols, timeframes and currency rates in PyneCore. Look up request functions and check the fallback behavior of unsupported corporate event data."
 icon: "cloud_download"
 date: "2026-03-28"
-lastmod: "2026-12-31"
+lastmod: "2027-01-01"
 draft: false
 toc: true
 categories: ["Reference"]
@@ -15,7 +15,7 @@ tags: ["request", "request-security"]
 
 # request
 
-Request data from other symbols, timeframes, and economic sources. The most commonly used function is `request.security()`, which allows you to evaluate expressions from different symbols and timeframes. PyneCore also provides currency conversion rates and stubs for dividend/earnings data.
+Request data from other symbols, timeframes, and economic sources. The most commonly used function is `request.security()`, which allows you to evaluate expressions from different symbols and timeframes. PyneCore also provides currency conversion rates and the dividends, splits and earnings of stocks.
 
 ## Quick Example
 
@@ -153,7 +153,7 @@ Requests dividend data for a symbol.
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | ticker | str | Symbol ticker |
-| field | str | Dividend field (not yet supported) |
+| field | str | Dividend field (gross, net) |
 | gaps | barmerge | Gap handling mode |
 | lookahead | barmerge | Lookahead mode |
 | ignore_invalid_symbol | bool | Return `na` instead of raising error |
@@ -161,7 +161,7 @@ Requests dividend data for a symbol.
 
 **Returns:** Dividend value or `na`.
 
-**Note:** Returns `na` when `ignore_invalid_symbol=True` or when `ticker` is the chart's own ticker on a crypto, forex, index, futures, CFD, bond or economic chart (no corporate events on TradingView either). Otherwise raises `NotImplementedError`. No actual dividend data support yet. Used by indicators that reference `request.dividends()` but do not require real data (e.g., VWAP).
+**Note:** The answer comes from the stored events of the stock, which `pyne data events` downloads; see [Corporate events](../../lib/request-data.md#corporate-event-functions). Returns `na` when `ticker` is the chart's own ticker on a crypto, forex, index, futures, CFD, bond or economic chart (no corporate events on TradingView either). Without stored events it returns `na` with `ignore_invalid_symbol=True` and raises `NotAvailableError` otherwise.
 
 ### splits()
 
@@ -177,7 +177,7 @@ Requests stock split data for a symbol.
 
 **Returns:** Split value or `na`.
 
-**Note:** Returns `na` when `ignore_invalid_symbol=True` or when `ticker` is the chart's own ticker on a crypto, forex, index, futures, CFD, bond or economic chart (no corporate events on TradingView either). Otherwise raises `NotImplementedError`. No actual split data support yet.
+**Note:** The answer comes from the stored events of the stock, which `pyne data events` downloads; see [Corporate events](../../lib/request-data.md#corporate-event-functions). Returns `na` when `ticker` is the chart's own ticker on a crypto, forex, index, futures, CFD, bond or economic chart (no corporate events on TradingView either). Without stored events it returns `na` with `ignore_invalid_symbol=True` and raises `NotAvailableError` otherwise.
 
 ### earnings()
 
@@ -194,7 +194,7 @@ Requests earnings data for a symbol.
 
 **Returns:** Earnings value or `na`.
 
-**Note:** Returns `na` when `ignore_invalid_symbol=True` or when `ticker` is the chart's own ticker on a crypto, forex, index, futures, CFD, bond or economic chart (no corporate events on TradingView either). Otherwise raises `NotImplementedError`. No actual earnings data support yet.
+**Note:** The answer comes from the stored events of the stock, which `pyne data events` downloads; see [Corporate events](../../lib/request-data.md#corporate-event-functions). Returns `na` when `ticker` is the chart's own ticker on a crypto, forex, index, futures, CFD, bond or economic chart (no corporate events on TradingView either). Without stored events it returns `na` with `ignore_invalid_symbol=True` and raises `NotAvailableError` otherwise.
 
 ### financial()
 
@@ -290,7 +290,7 @@ not contain. PyneCore returns `na` so scripts can use their normal unavailable-d
 ## Compatibility Notes
 
 - **Implemented**: `request.security()`, `request.security_lower_tf()`, `request.currency_rate()`
-- **Partial support**: `request.dividends()`, `request.earnings()`, `request.splits()` — return `na` when `ignore_invalid_symbol=True` or for the chart's own ticker on a symbol type without corporate events (crypto, forex, index, futures, CFD, bond, economic), raise `NotImplementedError` otherwise
+- **Implemented, with downloaded data**: `request.dividends()`, `request.splits()`, `request.earnings()` read the events `pyne data events` stored
 - **Unavailable data fallbacks**: `request.seed()` and `request.footprint()` return `na`.
   `request.financial()` and `request.economic()` return `na` when `ignore_invalid_symbol=True` and
   raise `NotImplementedError` otherwise. `request.quandl()` always raises `NotImplementedError`.

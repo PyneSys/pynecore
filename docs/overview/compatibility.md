@@ -99,9 +99,9 @@ with PyneComp, run by PyneCore, and every comparable output is compared with Tra
 | `request.security()`          | full         | Multiprocessing with shared memory                                                          |
 | `request.security_lower_tf()` | full         | Returns arrays of intrabar values                                                           |
 | `request.currency_rate()`     | full         | TOML-based currency pair auto-detection                                                     |
-| `request.dividends()`         | no data feed | `na` with `ignore_invalid_symbol=True` or own ticker of an eventless type; raises otherwise |
-| `request.splits()`            | no data feed | `na` with `ignore_invalid_symbol=True` or own ticker of an eventless type; raises otherwise |
-| `request.earnings()`          | no data feed | `na` with `ignore_invalid_symbol=True` or own ticker of an eventless type; raises otherwise |
+| `request.dividends()`         | full         | stored events (`pyne data events`); `na` for own ticker of an eventless type                |
+| `request.splits()`            | full         | stored events (`pyne data events`); `na` for own ticker of an eventless type                |
+| `request.earnings()`          | full         | stored events (`pyne data events`); `na` for own ticker of an eventless type                |
 | `request.financial()`         | no data feed | FactSet fundamentals; `na` with `ignore_invalid_symbol=True`, raises otherwise              |
 | `request.economic()`          | no data feed | Macro data; `na` with `ignore_invalid_symbol=True`, raises otherwise                        |
 | `request.quandl()`            | no data feed | Nasdaq Data Link; raises `NotImplementedError`                                              |

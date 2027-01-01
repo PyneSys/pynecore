@@ -1567,6 +1567,7 @@ def run(
                                           time_from=time_from_dt,
                                           chart_data_path=data_path,
                                           config_dir=app_state.config_dir,
+                                          events_dir=app_state.events_dir,
                                           profile_path=profile_path)
                 except ProfilerUnavailable as e:
                     secho(f"Error: {e}", err=True, fg=colors.RED)

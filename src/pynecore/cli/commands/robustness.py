@@ -99,6 +99,7 @@ class _RunnerFactory:
     security_data: dict[str, Any]
     magnifier_source_tf: str | None
     config_dir: Path
+    events_dir: Path
     lib_dir: Path
     _reader: OHLCVReader | None = field(default=None, repr=False)
 
@@ -141,7 +142,8 @@ class _RunnerFactory:
                                 chart_bar_window=chart_bar_window,
                                 time_from=self.time_from,
                                 chart_data_path=self.data_path,
-                                config_dir=self.config_dir)
+                                config_dir=self.config_dir,
+                                events_dir=self.events_dir)
 
 
 @dataclass(slots=True)
@@ -206,6 +208,7 @@ def _backtest_session(script: Path, data: str, time_from: str | None, time_to: s
                                  security_data=security_data,
                                  magnifier_source_tf=magnifier_source_tf,
                                  config_dir=app_state.config_dir,
+                                 events_dir=app_state.events_dir,
                                  lib_dir=app_state.scripts_dir / "lib")
     try:
         yield _Session(syminfo=syminfo, make_runner=make_runner,

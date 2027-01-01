@@ -128,6 +128,7 @@ def benchmark(
                     ohlcv_list,
                     syminfo,
                     plot_path=None if no_output else app_state.output_dir / f"benchmark_{i}.csv",
+                    events_dir=app_state.events_dir,
                 )
 
                 import_time = time.perf_counter() - import_start

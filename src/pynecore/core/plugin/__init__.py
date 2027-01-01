@@ -7,6 +7,8 @@ determines capabilities:
 
 - ``ProviderPlugin(Plugin)`` — offline OHLCV data provider
 - ``LiveProviderPlugin(ProviderPlugin)`` — offline + WebSocket/streaming data
+- ``CorporateEventsPlugin(Plugin)`` (:mod:`~pynecore.core.plugin.events`) — dividends, splits
+  and earnings of stocks
 - ``CLIPlugin(Plugin)`` — CLI commands and parameter hooks
 
 Multiple inheritance combines capabilities::

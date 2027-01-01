@@ -1378,7 +1378,7 @@ class ScriptRunner:
                  '_restart_settle_waited',
                  '_broker_stop_settle_s', 'broker_stop_settled', '_broker_stop_settle_ran',
                  '_broker_store_ctx', '_log_ohlcv', '_price_decimals',
-                 '_config_dir', '_symbol_map', '_script_timeframe',
+                 '_config_dir', '_events_dir', '_symbol_map', '_script_timeframe',
                  '_chart_bar_window',
                  'broker_balance', '_sim_logged_open_ids', '_inputs', '_settings', '_live',
                  '_live_history_trades', '_history_as_of', '_live_clock', '_profiler')
@@ -1410,6 +1410,7 @@ class ScriptRunner:
                  chart_data_path: Path | None = None,
                  chart_bar_window: 'ChartBarWindow | None' = None,
                  config_dir: Path | None = None,
+                 events_dir: Path | None = None,
                  profile_path: Path | None = None):
         """
         Initialize the script runner
@@ -1521,6 +1522,10 @@ class ScriptRunner:
                                      teardown stops the broker event stream. ``0`` skips
                                      the wait. The outcome is
                                      :attr:`~ScriptRunner.broker_stop_settled`.
+        :param events_dir: Directory of the corporate event files ``request.dividends()``,
+                           ``request.splits()`` and ``request.earnings()`` read
+                           (:mod:`~pynecore.core.corporate_events`). ``None`` takes it from
+                           the ``PYNE_EVENTS_DIR`` environment variable
         :param profile_path: Profile the run and write the per-line profile here (see
                              :mod:`pynecore.core.profiler`). Backtests only.
         :raises MissingFileError: If the script file does not exist
@@ -1561,6 +1566,7 @@ class ScriptRunner:
         # A missing/malformed file yields an empty map (never crashes a run).
         from .symbol_map import SymbolMap
         self._config_dir: Path | None = config_dir
+        self._events_dir: Path | None = events_dir
         self._symbol_map: SymbolMap = SymbolMap.load(config_dir)
         # Expose the global map + running provider name on the chart provider
         # so its ``resolve_symbol`` can fall back to the global map (gated on a
@@ -3222,15 +3228,16 @@ class ScriptRunner:
         :return: Iterator over the per-bar results, in the runner's own (reused) containers
         """
         from .. import lib
-        from ..lib import _parse_timezone, barstate, string
+        from ..lib import _parse_timezone, barstate, request, string
         from pynecore.core import instance_state
         from . import script
 
         if not _probe and self._needs_calc_bars_probe():
             self._probe_calc_bars()
 
-        # Run-scoped like the rest of the lib state: ``_reset_lib_vars`` clears both at the end
+        # Run-scoped like the rest of the lib state: ``_reset_lib_vars`` clears them at the end
         lib._is_live = self._live
+        request._use_events_of(self._events_dir)
         lib._strategy_suppressed = (self._live and not self._live_history_trades) or _probe
 
         is_strat = self.script.script_type == script_type.strategy
@@ -3425,7 +3432,6 @@ class ScriptRunner:
         # ``security_data``. Replaced below inside the ``if sec_contexts``
         # branch with a provider that also reads sec ResultBlocks.
         from .currency import CurrencyRateProvider
-        from ..lib import request
         _legacy_file_paths: dict[str, str | Path] = {}
         for _key, _val in self._security_data.items():
             if isinstance(_val, (str, Path)):
@@ -4148,7 +4154,7 @@ class ScriptRunner:
                         # have re-pinned ``timenow`` since. Kept out of ``args``
                         # because that tuple describes the CONTEXT, and its tail
                         # is what identifies a planned developing batch.
-                        kwargs={'run_env': child_run_env(), 'resolved_configs': resolved_configs,
+                        kwargs={'run_env': child_run_env(self._events_dir), 'resolved_configs': resolved_configs,
                                 'profile_conn': _profile_conn,
                                 'failure_conn': _failure_write_conn},
                         daemon=True,

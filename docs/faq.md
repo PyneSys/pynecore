@@ -360,11 +360,10 @@ When a result differs, check:
 
 1. Different input data: TradingView and your data source may have different bars, and a
    comparison is only meaningful on identical OHLCV data
-2. Data feeds PyneCore has no source for: `request.dividends()`, `request.splits()`,
-   `request.earnings()` have no corporate-event feed and return `na` with
-   `ignore_invalid_symbol=True`; they also return `na` when requesting the chart's
-   own symbol on a crypto, forex, index, futures, CFD, bond or economic chart, which
-   carries no corporate events on TradingView either. Other calls raise an error.
+2. Data that has to be downloaded or has no source: `request.dividends()`,
+   `request.splits()` and `request.earnings()` read the events `pyne data events` stored
+   for the stock. Without them they return `na` with `ignore_invalid_symbol=True` and
+   raise an error otherwise.
    `request.financial()` and `request.economic()` return `na` only with
    `ignore_invalid_symbol=True`; `request.quandl()` always raises an error. See
    [Request data](./lib/request-data.md).

@@ -106,6 +106,7 @@ def run(script_file: str) -> None:
                     last_bar_time=reader.get_last_bar_time(start_ts, end_ts),
                     plot_path=plot_path, strat_path=strat_path, trade_path=trade_path,
                     chart_bar_window=chart_bar_window,
+                    events_dir=data_path.parent / 'events',
                 )
                 runner.run()
             except PyneError as e:

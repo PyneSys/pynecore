@@ -14,6 +14,7 @@ from ..app import app, app_state
 from ..pluggable import PluggableCommand
 from ...core.plugin import discover_plugins, load_plugin, PluginNotFoundError
 from ...core.plugin import ProviderPlugin, ProviderError
+from ...core.plugin.events import load_events_plugin, store_events
 from ...core.provider_string import is_provider_string, parse_provider_string
 from ...lib.timeframe import in_seconds
 from ...core.data_converter import DataConverter, SupportedFormats as InputFormats
@@ -50,6 +51,18 @@ def _list_provider_names() -> list[str]:
                 names.append(name)
         except Exception:  # noqa
             pass
+    return sorted(names)
+
+
+def _list_event_plugin_names() -> list[str]:
+    """Return the sorted names of all installed plugins that know corporate events."""
+    names = []
+    for name in discover_plugins():
+        try:
+            load_events_plugin(name)
+        except Exception:  # noqa
+            continue
+        names.append(name)
     return sorted(names)
 
 
@@ -804,6 +817,55 @@ _SYMBOL_MAP_HEADER = """\
 #   "NASDAQ:AAPL" = "capitalcom:AAPL"
 #   "NASDAQ:AAPL:60" = "capitalcom:AAPL"
 """
+
+
+@app_data.command()
+def events(
+        stock: str = Argument(..., metavar="PROVIDER:SYMBOL",
+                              help="The stock in the syntax of a provider string (e.g. 'yahoo:AAPL')"),
+        ticker: str | None = Option(None, '--ticker', '-t', show_default=False,
+                                    help="The symbol scripts ask for the stock by, e.g. 'NASDAQ:AAPL'. "
+                                         "Omitted, symbol_map.toml decides, then the plugin"),
+):
+    """
+    Download the dividends, splits and earnings of a stock
+
+    They are what request.dividends(), request.splits() and request.earnings() answer with.
+    They are stored in <workdir>/data/events, one file per stock; running the command again
+    refreshes them. Which of the three a provider knows depends on its plugin.
+    """
+    from ...core.config import ensure_config
+    from ...core.symbol_map import SymbolMap
+
+    try:
+        parsed = parse_provider_string(stock)
+        provider = parsed.provider.lower()
+        try:
+            plugin = load_events_plugin(provider)
+        except (PluginNotFoundError, ValueError) as e:
+            names = ', '.join(_list_event_plugin_names()) or '(none)'
+            raise ValueError(f"{str(e).splitlines()[0]} Plugins with corporate events: {names}")
+        config = None
+        if plugin.Config is not None:
+            config = ensure_config(plugin.Config,
+                                   app_state.config_dir / 'plugins' / f'{provider}.toml')
+        tickers = [ticker] if ticker else SymbolMap.load(app_state.config_dir).symbols_of(
+            provider, parsed.symbol)
+        with Progress(SpinnerColumn(), TextColumn("{task.description}"), transient=True) as progress:
+            progress.add_task(description="Downloading corporate events...", total=None)
+            stored = store_events(provider, parsed.symbol, config, app_state.events_dir, tickers)
+    except ProviderError as e:
+        secho(f"Error: {e}", err=True, fg=colors.RED)
+        raise Exit(1)
+    except (ImportError, ValueError) as e:
+        secho(f"Error: {e}", err=True, fg=colors.RED)
+        raise Exit(2)
+
+    for kind, rows in stored.events.events.items():
+        span = f"{rows[0].date} .. {rows[-1].date}" if rows else ''
+        secho(f"{kind:<10}{len(rows):>5}  {span}".rstrip())
+    for name, path in stored.paths.items():
+        secho(f"{name} -> {path}", fg=colors.GREEN)
 
 
 @app_data.command(name="map")

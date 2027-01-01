@@ -5,7 +5,7 @@ title: "Plugin System"
 description: "Extend PyneCore with Python entry-point plugins. Learn provider and broker class relationships, configuration files and how plugins add or extend CLI commands."
 icon: "extension"
 date: "2026-03-30"
-lastmod: "2026-11-18"
+lastmod: "2027-01-01"
 draft: false
 toc: true
 categories: ["Development"]
@@ -29,6 +29,7 @@ Plugin (base)
 ├── ProviderPlugin           — Offline OHLCV data provider
 │   └── LiveProviderPlugin   — WebSocket/streaming data (extends ProviderPlugin)
 │       └── BrokerPlugin     — Order execution (extends LiveProviderPlugin)
+├── CorporateEventsPlugin    — Dividends, splits and earnings of stocks
 └── CLIPlugin                — CLI subcommands and parameter hooks
 ```
 
@@ -325,6 +326,43 @@ provider string and the saved filename, `name` is an optional human-readable
 display name.
 
 With `multi_broker = True`, a provider string like `foo:BROKER:SYMBOL@TF` is split so the segment after the provider name becomes the broker. The broker is then **re-folded into the symbol** before it reaches your plugin — your `__init__` receives `"BROKER:SYMBOL"` and splits it as needed, exactly how providers have always received their symbol, so existing parsing keeps working. The optional `get_list_of_brokers()` classmethod powers `--list-brokers`; leave it unimplemented (the default raises `NotImplementedError`) when the broker set can't be enumerated.
+
+### CorporateEventsPlugin — Dividends, Splits, Earnings
+
+A plugin that knows the corporate events of stocks serves `pyne data events`. Combine it with
+`ProviderPlugin` when the source has bars too, or use it alone:
+
+```python
+from datetime import date
+
+from pynecore.core.corporate_events import CorporateEvents, Dividend
+from pynecore.core.plugin import ProviderError, override
+from pynecore.core.plugin.events import CorporateEventsPlugin
+
+
+class FooEvents(CorporateEventsPlugin[FooConfig]):
+    Config = FooConfig
+    event_kinds = ('dividends', 'splits')
+
+    @classmethod
+    @override
+    def fetch_corporate_events(cls, symbol, config) -> CorporateEvents:
+        """Powers `pyne data events foo:AAPL`."""
+        if symbol != 'AAPL':
+            raise ProviderError(f"Foo has no stock {symbol}")
+        return CorporateEvents('NASDAQ:AAPL', 'America/New_York', currency='USD', events={
+            'dividends': [Dividend(date(2026, 8, 10), gross=0.27)],
+            'splits': [],
+        })
+```
+
+- The answer holds every kind listed in `event_kinds`. An empty list says that the company had no such
+  event.
+- The ticker is the TradingView one, because scripts ask for that.
+- `gross` is the amount that was paid at the time. Many sources adjust old dividends for later splits: undo
+  that. A spin-off is not a split.
+- An `Earning` has its exact `time` when the source knows it, else `when`.
+- Raise `ProviderError` when the source fails. Never answer with an empty list instead.
 
 ### LiveProviderPlugin — Streaming Data
 
