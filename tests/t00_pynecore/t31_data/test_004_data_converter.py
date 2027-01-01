@@ -126,6 +126,52 @@ def __test_symbol_provider_detection_crypto_exchanges__():
     assert provider == "kraken"
 
 
+@pytest.mark.parametrize("name, symbol, provider", [
+    ("KRAKEN_ZZZZ_USD", "ZZZZ/USD", "kraken"),
+    ("KRAKEN_ZZZZUSD", "ZZZZ/USD", "kraken"),
+    ("COINBASE_ZZTUSD", "ZZT/USD", "coinbase"),
+    ("KRAKEN_EURUSD", "EURUSD", "kraken"),
+    ("BINANCE_ZZZZUSDT", "ZZZZ/USDT", "binance"),
+    ("BINANCE_ZZZZ_BTC", "ZZZZ/BTC", "binance"),
+    ("BINANCE_WBTC_USDT", "WBTC/USDT", "binance"),
+    ("BINANCE_FDUSD_USDT", "FDUSD/USDT", "binance"),
+    ("BYBIT_BTCUSDT_USDT", "BTC/USDT", "bybit"),
+    ("ccxt_BYBIT_ZZZZ_USDT_USDT_5", "ZZZZ/USDT", "bybit"),
+    ("ccxt_BYBIT_BTCUSDT_60", "BTC/USDT", "bybit"),
+    ("ccxt_BINANCE_FUTURES_BTC_USDT", "BTC/USDT", "binance"),
+])
+def __test_symbol_provider_detection_exchange_lists_any_coin__(name, symbol, provider):
+    """After a crypto exchange's name any coin is found, not only the known ones."""
+    assert DataConverter.guess_symbol_from_filename(Path(f"{name}.csv")) == (symbol, provider)
+
+
+@pytest.mark.parametrize("name, symbol, provider", [
+    ("ZZZZUSDT", "ZZZZ/USDT", "ccxt"),
+    ("ZZZZ-USDT", "ZZZZ/USDT", "ccxt"),
+    ("BTC_USD", "BTC/USD", "ccxt"),
+    ("TV_ZZZZUSDT", "ZZZZ/USDT", "tradingview"),
+    ("GBTC", "GBTC", None),
+])
+def __test_symbol_provider_detection_pair_by_its_ending__(name, symbol, provider):
+    """Without an exchange in the name the quote at the end tells a crypto pair."""
+    assert DataConverter.guess_symbol_from_filename(Path(f"{name}.csv")) == (symbol, provider)
+
+
+@pytest.mark.parametrize("name, symbol, provider", [
+    ("SHIBUSDT", "SHIB/USDT", "ccxt"),
+    ("shibusdt_1h", "SHIB/USDT", "ccxt"),
+    ("IBM", "IBM", None),
+    ("ATVI_daily", "ATVI", None),
+    ("IB_IBM_1h", "IBM", "ib"),
+    ("TV_SHIBUSDT", "SHIB/USDT", "tradingview"),
+    ("AAPL_TV", "AAPL", "tradingview"),
+    ("MT5EURUSD", "EURUSD", "mt5"),
+])
+def __test_symbol_provider_detection_provider_name_inside_ticker__(name, symbol, provider):
+    """IB and TV name a provider only as a separate part of the file name."""
+    assert DataConverter.guess_symbol_from_filename(Path(f"{name}.csv")) == (symbol, provider)
+
+
 def __test_symbol_provider_detection_generic_crypto__():
     """Test generic crypto pair detection without provider"""
     dc = DataConverter()

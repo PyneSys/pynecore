@@ -6,6 +6,7 @@ to OHLCV format when needed, eliminating the manual step of running pyne data co
 """
 import csv
 import json
+import re
 from datetime import time
 from enum import Enum
 from pathlib import Path
@@ -29,6 +30,124 @@ from pynecore.core.ohlcv_importers import (
 from pynecore.utils.file_utils import copy_mtime, is_updated
 
 from .syminfo import SymInfo, SymInfoInterval, SymInfoSession, default_mincontract
+
+
+# Crypto exchanges: whatever they list against a currency is a crypto pair
+_CRYPTO_EXCHANGES = frozenset({
+    'BINANCE', 'BYBIT', 'COINBASE', 'KRAKEN', 'BITFINEX', 'HUOBI', 'OKEX', 'FTX',
+})
+
+# Coins recognised on their own too, without a quote currency next to them
+_CRYPTO_COINS = frozenset({
+    'BTC', 'ETH', 'BNB', 'ADA', 'SOL', 'DOT', 'DOGE', 'AVAX', 'LUNA', 'SHIB',
+    'MATIC', 'UNI', 'LINK', 'LTC', 'ALGO', 'BCH', 'XLM', 'VET', 'ATOM', 'FIL',
+    'TRX', 'ETC', 'XMR', 'MANA', 'SAND', 'HBAR', 'EGLD', 'THETA', 'FTM', 'XTZ',
+    'AAVE', 'AXS', 'CAKE', 'CRO', 'NEAR', 'KSM', 'ENJ', 'CHZ', 'SUSHI', 'SNX',
+})
+
+# Coins recognised only as the base of a pair: many of these are stock tickers as well
+# (SUI, TON, COMP), so the bare name says nothing. Only quotes that stocks and forex use
+# too (XRPUSD) need this list, a stablecoin quote marks any base as crypto.
+_CRYPTO_PAIR_BASES = _CRYPTO_COINS | {
+    'XRP', 'ICP', 'TON', 'SUI', 'PEPE', 'APT', 'ARB', 'OP', 'INJ', 'KAS', 'TAO', 'HYPE',
+    'RENDER', 'FET', 'GRT', 'IMX', 'STX', 'LDO', 'MKR', 'CRV', 'COMP', 'YFI', 'ZEC',
+    'DASH', 'EOS', 'NEO', 'IOTA', 'QTUM', 'BAT', 'ZRX', 'XNO', 'NANO', 'WIF', 'BONK',
+    'FLOKI', 'JUP', 'PYTH', 'TIA', 'SEI', 'WLD', 'ENA', 'ONDO', 'TRUMP', 'POL', 'RUNE',
+    'GALA', 'APE', 'DYDX', 'ENS', 'MNT', 'BSV', 'KAVA', 'ZIL', '1INCH', 'PAXG', 'XBT',
+    'WBTC', 'WSTETH',
+}
+
+# Nothing but crypto is quoted in these
+_STABLECOIN_QUOTES = ('FDUSD', 'USDT', 'USDC')
+
+_CRYPTO_QUOTES = _STABLECOIN_QUOTES + (
+    'BUSD', 'TUSD', 'DAI', 'USD', 'EUR', 'GBP', 'JPY', 'AUD', 'CAD', 'CHF', 'TRY', 'BRL',
+    'KRW', 'BTC', 'ETH', 'BNB',
+)
+
+# Bases of the pairs traded as forex: currencies and metals
+_FOREX_BASES = frozenset({
+    'USD', 'EUR', 'GBP', 'JPY', 'CHF', 'CAD', 'AUD', 'NZD', 'SEK', 'NOK', 'DKK', 'PLN',
+    'HUF', 'CZK', 'RON', 'BGN', 'ISK', 'TRY', 'ILS', 'ZAR', 'RUB', 'UAH', 'CNY', 'CNH',
+    'HKD', 'SGD', 'KRW', 'TWD', 'INR', 'IDR', 'MYR', 'PHP', 'THB', 'VND', 'PKR', 'MXN',
+    'BRL', 'ARS', 'CLP', 'COP', 'PEN', 'AED', 'SAR', 'QAR', 'KWD', 'BHD', 'EGP', 'NGN',
+    'KES', 'MAD', 'XAU', 'XAG', 'XPT', 'XPD',
+})
+
+
+def _split_crypto_pair(symbol: str, *, on_exchange: bool = False) -> tuple[str, str] | None:
+    """
+    Split a compact crypto pair into its base and quote currency by its ending.
+
+    A known coin is a base in front of any quote. An unknown one is accepted where the
+    ending itself tells that the symbol is a crypto pair: a stablecoin, or BTC / ETH after
+    at least three characters, because shorter ones are single tickers (GBTC, METH, CBETH).
+
+    :param symbol: Uppercase symbol without separators, such as ``PEPEUSDT``.
+    :param on_exchange: The symbol comes from a crypto exchange, so an unknown base is
+                        accepted in front of USD and the other currencies too.
+    :return: Tuple of (base, quote), or None if the symbol is not recognised as a crypto pair.
+    """
+    if symbol in _CRYPTO_PAIR_BASES:
+        return None
+
+    bases = {quote: symbol[:-len(quote)] for quote in _CRYPTO_QUOTES
+             if symbol.endswith(quote) and symbol[:-len(quote)].isalnum()}
+
+    # Known coins first: they decide where BNBUSD and DOTUSD split (BNB + USD, not BN + BUSD)
+    for quote, base in bases.items():
+        if base in _CRYPTO_PAIR_BASES:
+            return base, quote
+
+    for quote, base in bases.items():
+        if quote in _STABLECOIN_QUOTES or (quote in ('BTC', 'ETH') and len(base) >= 3):
+            return base, quote
+        # A T before USD is far more often the end of the coin's name than the TUSD stablecoin
+        if on_exchange and quote != 'TUSD' and len(base) >= 2 and base not in _FOREX_BASES:
+            return base, quote
+
+    return None
+
+
+def _exchange_pair(parts: list[str]) -> str | None:
+    """
+    Find the crypto pair in the file name parts that follow the name of a crypto exchange.
+
+    :param parts: Parts of the file name after the exchange, such as ``['BTC', 'USDT', '60']``.
+    :return: The pair as ``BASE/QUOTE``, or None if the parts hold no pair.
+    """
+    parts = [part.upper() for part in parts]
+    pair = _split_crypto_pair(parts[0])
+    if pair:
+        return '/'.join(pair)
+
+    for i, base in enumerate(parts):
+        if base in _CRYPTO_PAIR_BASES:
+            for quote in parts[i + 1:]:
+                if quote in _CRYPTO_QUOTES:
+                    return f"{base}/{quote}"
+
+    if len(parts) > 1 and parts[1] in _CRYPTO_QUOTES:
+        return f"{parts[0]}/{parts[1]}"
+
+    pair = _split_crypto_pair(parts[0], on_exchange=True)
+    return '/'.join(pair) if pair else None
+
+
+def _provider_regex(pattern: str) -> re.Pattern[str]:
+    """
+    Build the case-insensitive search for a provider's name in a file name.
+
+    A two-letter name (IB, TV) counts only as a separate part of the file name, because
+    tickers contain it too (IBM, SHIBUSDT, ATVI).
+
+    :param pattern: Name of the provider as it appears in file names.
+    :return: The compiled regular expression.
+    """
+    name = re.escape(pattern)
+    if len(pattern) <= 2:
+        name = rf'(?<![A-Z0-9]){name}(?![A-Z0-9])'
+    return re.compile(name, re.IGNORECASE)
 
 
 class DataFormatError(Exception):
@@ -531,15 +650,6 @@ class DataConverter:
             'ib': ['IB', 'INTERACTIVE_BROKERS'],
         }
 
-        # Exchange names for crypto detection
-        exchange_names = ['BINANCE', 'BYBIT', 'COINBASE', 'KRAKEN', 'BITFINEX', 'HUOBI', 'OKEX', 'FTX']
-
-        # Crypto bases and quotes for pair detection
-        crypto_bases = ['BTC', 'ETH', 'XRP', 'ADA', 'DOT', 'LINK', 'LTC', 'BCH', 'UNI', 'MATIC',
-                        'SOL', 'AVAX', 'LUNA', 'ATOM', 'FTM', 'NEAR', 'ALGO', 'VET', 'FIL', 'ICP']
-        # Order matters! Longer suffixes first to avoid false matches (USDT before USD)
-        crypto_quotes = ['USDT', 'USDC', 'BUSD', 'TUSD', 'DAI', 'USD', 'EUR', 'GBP', 'JPY', 'BTC', 'ETH']
-
         detected_provider = None
         detected_symbol = None
 
@@ -548,52 +658,9 @@ class DataConverter:
         cleaned = filename.replace(':', '_').replace('/', '_').replace(',', '_')
         parts = [p.strip() for p in cleaned.split('_') if p.strip()]
 
-        if len(parts) >= 2 and parts[0].upper() in exchange_names:
-            # Exchange detected at the beginning
-            detected_provider = parts[0].lower()
-
-            if len(parts) >= 3:
-                # Could be EXCHANGE_BASE_QUOTE format
-                if parts[1].upper() in crypto_bases and parts[2].upper() in crypto_quotes:
-                    # Format: BINANCE_BTC_USDT
-                    detected_symbol = f"{parts[1].upper()}/{parts[2].upper()}"
-                elif parts[1].upper() in crypto_bases:
-                    # Maybe compact format in later parts: CCXT_BYBIT_BTC_USDT_USDT_1
-                    # Look for quote in remaining parts
-                    for i in range(2, len(parts)):
-                        if parts[i].upper() in crypto_quotes:
-                            detected_symbol = f"{parts[1].upper()}/{parts[i].upper()}"
-                            break
-                    if not detected_symbol:
-                        # No quote found, use the second part as-is
-                        detected_symbol = parts[1].upper()
-                else:
-                    # Check if second part is a compact pair (BTCUSDT)
-                    potential = parts[1].upper()
-                    for quote in crypto_quotes:
-                        if potential.endswith(quote):
-                            base = potential[:-len(quote)]
-                            if base in crypto_bases:
-                                detected_symbol = f"{base}/{quote}"
-                                break
-                    if not detected_symbol:
-                        # Use second part as-is
-                        detected_symbol = parts[1].upper()
-            elif len(parts) == 2:
-                # EXCHANGE_SYMBOL format
-                potential = parts[1].upper()
-                # Try to detect compact crypto pair
-                for quote in crypto_quotes:
-                    if potential.endswith(quote):
-                        base = potential[:-len(quote)]
-                        if base in crypto_bases:
-                            detected_symbol = f"{base}/{quote}"
-                            break
-                if not detected_symbol:
-                    detected_symbol = potential
-
-            if detected_symbol:
-                return detected_symbol, detected_provider
+        if len(parts) >= 2 and parts[0].upper() in _CRYPTO_EXCHANGES:
+            # Without a recognised pair the part after the exchange is the symbol as-is
+            return _exchange_pair(parts[1:]) or parts[1].upper(), parts[0].lower()
 
         # Step 2: Check for explicit provider patterns (handles CAPITALCOM_EURUSD, TV_BTCUSD, etc.)
         # Special case for ccxt_EXCHANGE pattern
@@ -601,18 +668,12 @@ class DataConverter:
             # Remove CCXT_ prefix and try to detect exchange and symbol
             temp = filename[5:]  # Remove "CCXT_"
             temp_parts = temp.replace(':', '_').replace('/', '_').split('_')
-            if len(temp_parts) >= 2 and temp_parts[0].upper() in exchange_names:
+            if len(temp_parts) >= 2 and temp_parts[0].upper() in _CRYPTO_EXCHANGES:
                 # Format: CCXT_EXCHANGE_... - provider is the exchange name, not 'ccxt'
                 detected_provider = temp_parts[0].lower()  # Use exchange name as provider
-                # Try to extract symbol from remaining parts
-                if len(temp_parts) >= 3:
-                    # Try BASE/QUOTE detection
-                    for i in range(1, len(temp_parts) - 1):
-                        if temp_parts[i].upper() in crypto_bases:
-                            for j in range(i + 1, len(temp_parts)):
-                                if temp_parts[j].upper() in crypto_quotes:
-                                    detected_symbol = f"{temp_parts[i].upper()}/{temp_parts[j].upper()}"
-                                    return detected_symbol, detected_provider
+                detected_symbol = _exchange_pair(temp_parts[1:])
+                if detected_symbol:
+                    return detected_symbol, detected_provider
                 # Fallback to simple extraction
                 detected_symbol = '_'.join(temp_parts[1:]) if len(temp_parts) > 1 else None
                 if detected_symbol:
@@ -626,12 +687,12 @@ class DataConverter:
 
         for provider, patterns in provider_patterns.items():
             for pattern in patterns:
-                if pattern in filename_upper:
+                if _provider_regex(pattern).search(filename):
                     detected_provider = provider
                     # Remove provider pattern from filename for symbol detection
                     temp_filename = filename
                     for p in patterns:
-                        temp_filename = temp_filename.replace(p, '').replace(p.lower(), '').replace(p.capitalize(), '')
+                        temp_filename = _provider_regex(p).sub('', temp_filename)
                     temp_filename = temp_filename.strip('_').strip('-').strip(',').strip().strip()
 
                     # TradingView format might have extra parts like ", 30_cbf9d"
@@ -666,18 +727,9 @@ class DataConverter:
                         # Check for forex pair (6 chars, all letters)
                         if len(temp_upper) == 6 and temp_upper.isalpha():
                             detected_symbol = temp_upper
-                        # Check for crypto pair
-                        elif any(base in temp_upper for base in crypto_bases):
-                            for quote in crypto_quotes:
-                                if temp_upper.endswith(quote):
-                                    base = temp_upper[:-len(quote)]
-                                    if base in crypto_bases:
-                                        detected_symbol = f"{base}/{quote}"
-                                        break
-                            if not detected_symbol:
-                                detected_symbol = temp_upper
                         else:
-                            detected_symbol = temp_upper
+                            pair = _split_crypto_pair(temp_upper)
+                            detected_symbol = '/'.join(pair) if pair else temp_upper
                     break
             if detected_provider:
                 break
@@ -695,13 +747,10 @@ class DataConverter:
             clean_upper = clean_name.upper()
 
             # First check for crypto patterns (more specific)
-            for quote in crypto_quotes:
-                if clean_upper.endswith(quote):
-                    base = clean_upper[:-len(quote)]
-                    if base in crypto_bases:
-                        detected_symbol = f"{base}/{quote}"
-                        detected_provider = 'ccxt'
-                        break
+            pair = _split_crypto_pair(clean_upper)
+            if pair:
+                detected_symbol = '/'.join(pair)
+                detected_provider = 'ccxt'
 
             # If not crypto, check for 6-letter forex pair
             if not detected_symbol and len(clean_upper) == 6 and clean_upper.isalpha():
@@ -719,14 +768,15 @@ class DataConverter:
                     parts = []
 
                 if len(parts) == 2:
-                    if len(parts[0]) == 3 and len(parts[1]) == 3 and parts[0].isalpha() and parts[1].isalpha():
-                        # Likely forex: EUR_USD or EUR-USD
-                        detected_symbol = parts[0].upper() + parts[1].upper()
-                        detected_provider = 'forex'
-                    elif parts[0].upper() in crypto_bases and parts[1].upper() in crypto_quotes:
+                    base, quote = parts[0].upper(), parts[1].upper()
+                    if _split_crypto_pair(base + quote) == (base, quote):
                         # Crypto: BTC_USDT or BTC-USDT
-                        detected_symbol = f"{parts[0].upper()}/{parts[1].upper()}"
+                        detected_symbol = f"{base}/{quote}"
                         detected_provider = 'ccxt'
+                    elif len(base) == 3 and len(quote) == 3 and base.isalpha() and quote.isalpha():
+                        # Likely forex: EUR_USD or EUR-USD
+                        detected_symbol = base + quote
+                        detected_provider = 'forex'
 
             # Last resort - if it's a known ticker (must have at least one letter)
             if not detected_symbol and len(clean_upper) >= 3 and clean_upper.isalnum() and any(
@@ -795,14 +845,6 @@ class DataConverter:
             'EUR/USD', 'GBP/USD', 'USD/JPY', 'USD/CHF', 'AUD/USD', 'USD/CAD', 'NZD/USD'
         }
 
-        # Common crypto symbols
-        crypto_symbols = {
-            'BTC', 'ETH', 'BNB', 'ADA', 'SOL', 'DOT', 'DOGE', 'AVAX', 'LUNA', 'SHIB',
-            'MATIC', 'UNI', 'LINK', 'LTC', 'ALGO', 'BCH', 'XLM', 'VET', 'ATOM', 'FIL',
-            'TRX', 'ETC', 'XMR', 'MANA', 'SAND', 'HBAR', 'EGLD', 'THETA', 'FTM', 'XTZ',
-            'AAVE', 'AXS', 'CAKE', 'CRO', 'NEAR', 'KSM', 'ENJ', 'CHZ', 'SUSHI', 'SNX'
-        }
-
         # Initialize default values
         symbol_type: Literal["forex", "crypto", "other"] = 'other'
         currency = 'USD'
@@ -813,8 +855,20 @@ class DataConverter:
         # asset extraction below sees only the actual pair. Without this,
         # "BTCUSDT.P" -> base_currency "BTC.P", which trips downstream code
         # that expects an exact-match basecurrency like "BTC".
-        core_symbol = symbol_upper.rsplit(':', 1)[-1].split('.', 1)[0]
+        prefix, _, unprefixed = symbol_upper.rpartition(':')
+        core_symbol = unprefixed.split('.', 1)[0]
         clean_symbol = core_symbol.replace('_', '').replace('-', '').strip()
+
+        # Crypto pairs first: EURUSDT contains a forex pair, but its quote is a stablecoin
+        pair = _split_crypto_pair(clean_symbol, on_exchange=prefix in _CRYPTO_EXCHANGES)
+        if pair:
+            return 'crypto', pair[1], pair[0]
+
+        # The known coin the symbol starts with. One or two more characters after it make
+        # another ticker (ETHE, UNIT).
+        leading_coin = max((coin for coin in _CRYPTO_COINS
+                            if clean_symbol.startswith(coin) and len(clean_symbol) >= len(coin) + 3),
+                           key=len, default=None)
 
         # Check if it's a direct forex pair match (check both with and without slash)
         if clean_symbol in forex_pairs or symbol_upper in forex_pairs or \
@@ -862,15 +916,9 @@ class DataConverter:
                 left_part = parts[0].strip()
                 right_part = parts[1].strip()
 
-                # Check if it's crypto (contains crypto symbols or stable coins)
-                if any(crypto in left_part for crypto in crypto_symbols) or \
-                        right_part in ['USDT', 'USDC', 'BUSD', 'DAI', 'UST', 'TUSD']:
-                    symbol_type = 'crypto'
-                    currency = right_part
-                    base_currency = left_part
-                # Check if it's forex (both parts are 3-letter currency codes)
-                elif len(left_part) == 3 and len(right_part) == 3 and \
-                        left_part.isalpha() and right_part.isalpha():
+                # Forex: a currency or a metal against a 3-letter currency code
+                if left_part in _FOREX_BASES and len(right_part) == 3 and right_part.isalpha() \
+                        and right_part not in _CRYPTO_PAIR_BASES and right_part not in ('DAI', 'UST'):
                     symbol_type = 'forex'
                     base_currency = left_part
                     currency = right_part
@@ -880,35 +928,19 @@ class DataConverter:
                     currency = right_part
                     base_currency = left_part
 
-        # Check if it's crypto by matching known crypto symbols
-        elif any(crypto in clean_symbol for crypto in crypto_symbols):
+        # A known coin on its own
+        elif clean_symbol in _CRYPTO_COINS:
             symbol_type = 'crypto'
-            # Try to extract the quote currency
-            if 'USDT' in clean_symbol:
-                currency = 'USDT'
-                base_currency = clean_symbol.replace('USDT', '')
-            elif 'USDC' in clean_symbol:
-                currency = 'USDC'
-                base_currency = clean_symbol.replace('USDC', '')
-            elif 'BUSD' in clean_symbol:
-                currency = 'BUSD'
-                base_currency = clean_symbol.replace('BUSD', '')
-            elif 'USD' in clean_symbol:
-                currency = 'USD'
-                base_currency = clean_symbol.replace('USD', '')
-            else:
-                # Try to find the crypto part
-                for crypto in crypto_symbols:
-                    if crypto in clean_symbol:
-                        base_currency = crypto
-                        currency = clean_symbol.replace(crypto, '') or 'USDT'
-                        break
-                else:
-                    currency = 'USDT'
-                    base_currency = clean_symbol
+            currency = 'USDT'
+            base_currency = clean_symbol
 
-            if not base_currency or base_currency == currency:
-                base_currency = clean_symbol[:3] if len(clean_symbol) >= 3 else 'BTC'
+        # A known coin followed by more than a pair (BTCUSDTPERP, BTCUSDT240628) or by an
+        # unknown currency
+        elif leading_coin:
+            symbol_type = 'crypto'
+            base_currency = leading_coin
+            rest = clean_symbol[len(leading_coin):]
+            currency = next((quote for quote in _CRYPTO_QUOTES if rest.startswith(quote)), rest)
 
         # Check if it looks like a forex pair (6 letters, no special chars)
         elif len(clean_symbol) == 6 and clean_symbol.isalpha():

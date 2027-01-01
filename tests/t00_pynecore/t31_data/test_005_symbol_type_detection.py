@@ -4,7 +4,6 @@
 Symbol type detection of the data converter
 """
 import pytest
-from pathlib import Path
 
 from pynecore.core.data_converter import DataConverter
 
@@ -93,6 +92,57 @@ def __test_detect_symbol_type_crypto__():
     assert symbol_type == "crypto"
     assert currency == "USDC"
     assert base == "SOL"
+
+
+@pytest.mark.parametrize("symbol, base, currency", [
+    # A stablecoin quote marks any base as crypto, a fiat one included
+    ("XRPUSDT", "XRP", "USDT"),
+    ("ZZZZUSDT", "ZZZZ", "USDT"),
+    ("1000PEPEUSDC", "1000PEPE", "USDC"),
+    ("EURUSDT", "EUR", "USDT"),
+    ("USDCUSDT", "USDC", "USDT"),
+    # The quote is at the end, whether or not the base is a known coin
+    ("ETHBTC", "ETH", "BTC"),
+    ("SOLETH", "SOL", "ETH"),
+    ("XNOBTC", "XNO", "BTC"),
+    ("ZZZZBTC", "ZZZZ", "BTC"),
+    ("CAKEBNB", "CAKE", "BNB"),
+    # The known coin decides between USD and the stablecoins that end in USD
+    ("BNBUSD", "BNB", "USD"),
+    ("DOTUSD", "DOT", "USD"),
+    ("BNBBUSD", "BNB", "BUSD"),
+    ("BTCFDUSD", "BTC", "FDUSD"),
+    ("XRPUSD", "XRP", "USD"),
+    ("XRPEUR", "XRP", "EUR"),
+    # A crypto exchange in front makes an unknown base a coin
+    ("KRAKEN:ZZZZUSD", "ZZZZ", "USD"),
+    ("ZZZ/USD", "ZZZ", "USD"),
+    ("EUR/BTC", "EUR", "BTC"),
+    # A contract suffix is not part of the base
+    ("BTCUSDTPERP", "BTC", "USDT"),
+    ("BTCUSDT240628", "BTC", "USDT"),
+])
+def __test_detect_symbol_type_crypto_pair_split__(symbol, base, currency):
+    """A crypto pair is split into base and quote by its ending."""
+    assert DataConverter.guess_symbol_type(symbol) == ("crypto", currency, base)
+
+
+@pytest.mark.parametrize("symbol", [
+    "GBTC", "IBTC", "METH", "ETHE", "BTCS", "UNIT", "SUI", "COMP", "ZZZZUSD",
+])
+def __test_detect_symbol_type_ticker_resembling_crypto__(symbol):
+    """A ticker that only contains or shares a coin's name is not a crypto pair."""
+    assert DataConverter.guess_symbol_type(symbol) == ("other", "USD", None)
+
+
+@pytest.mark.parametrize("symbol, base, currency", [
+    ("KRAKEN:EURUSD", "EUR", "USD"),
+    ("USD/HUF", "USD", "HUF"),
+    ("XAU/USD", "XAU", "USD"),
+])
+def __test_detect_symbol_type_forex_next_to_crypto_rules__(symbol, base, currency):
+    """Currencies and metals stay forex on a crypto exchange and in slash notation."""
+    assert DataConverter.guess_symbol_type(symbol) == ("forex", currency, base)
 
 
 def __test_detect_symbol_type_other__():
