@@ -1467,6 +1467,7 @@ class SimPosition(PositionBase):
         '_open_exits', '_idle_exits', '_call_rank',
         '_entry_book', '_entry_seq', '_act_counter', '_walk_price', '_trail_span', '_trail_hits',
         '_deferred_immediate_closes', '_coof_cursor', '_market_fill_price',
+        '_raw_o', '_raw_h', '_raw_l', '_raw_c',
         '_walk_node', '_path_node', '_leg_start', '_place_no', '_spawned_trail_legs', '_triggered_stop_limits',
         '_spread_nodes', '_spread_at_close', '_spread_opposite',
         'exit_listener', 'entry_listener'
@@ -1488,6 +1489,11 @@ class SimPosition(PositionBase):
         self.l: float = 0.0
         self.c: float = 0.0
         self.o: float = 0.0
+        # The same prices before tick rounding: a trail follows these (see _trail_mark)
+        self._raw_o: float = 0.0
+        self._raw_h: float = 0.0
+        self._raw_l: float = 0.0
+        self._raw_c: float = 0.0
 
         # Profit/loss tracking
         self.openprofit: PyneFloat = 0.0
@@ -2286,7 +2292,7 @@ class SimPosition(PositionBase):
             idle.trail = leg
         self._idle_exits[_exit_order_key(leg)] = idle
 
-    def _return_moved_trails(self, price: float, node: int) -> list[Order]:
+    def _return_moved_trails(self, price: float, raw: float, node: int) -> list[Order]:
         """Bring back the withdrawn trailing legs whose trail arms or moves at this price.
 
         A trailing leg whose order was withdrawn goes on following the price, and the
@@ -2297,22 +2303,20 @@ class SimPosition(PositionBase):
         fixed-level leg withdrawn with it stays out until the script's next exit call.
 
         :param price: The price the walk stands at
+        :param raw: The same price before tick rounding
         :param node: The node of the bar walk it belongs to
         :return: The legs that are back in the book
         """
         back: list[Order] = []
         for key, idle in list(self._idle_exits.items()):
             leg = idle.trail
-            if leg is None or (activation := leg.trail_price) is None:
+            if leg is None or leg.trail_price is None:
                 continue
-            tick = price + self._trail_shifts(leg)[0][node]
-            offset = syminfo.mintick * leg.trail_offset
-            stop = leg.trail_stop
-            moved = lib.math._round_to_tick_grid(tick - offset if leg.sign < 0 else tick + offset)
-            if not leg.trail_triggered or stop is None:
-                if (tick < activation) if leg.sign < 0 else (tick > activation):
-                    continue
-            elif (moved <= stop) if leg.sign < 0 else (moved >= stop):
+            shift = self._trail_shifts(leg)[0][node]
+            stop = leg.trail_stop if leg.trail_triggered else None
+            moved = self._trail_stop_at(leg, price + shift, raw + shift, stop is not None)
+            if moved is None or (stop is not None and (
+                    (moved <= stop) if leg.sign < 0 else (moved >= stop))):
                 continue
             del self._idle_exits[key]
             leg.cancelled = False
@@ -3807,8 +3811,8 @@ class SimPosition(PositionBase):
             return
         node = self._walk_node if 0 <= self._walk_node <= 3 else 0
         self._tick_seq = self._entry_seq
-        self._tick_trails(
-            legs, entry_price - (self._node_spread() if legs[0].sign < 0 else 0.0), node)
+        first_tick = entry_price - (self._node_spread() if legs[0].sign < 0 else 0.0)
+        self._tick_trails(legs, first_tick, first_tick, node)
         for order in _trail_walk_order(legs, rising=rising):
             if order.cancelled or order.filled_by_type is not None:
                 continue
@@ -4414,6 +4418,13 @@ class SimPosition(PositionBase):
                           + shift[node])
         high = self.h + shift[1 if ohlc else 2]
         low = self.l + shift[2 if ohlc else 1]
+        # The same ticks as the trail follows them (see _trail_mark); an entry fill
+        # price is on the tick grid already
+        sign = order.sign
+        start_mark = (_trail_mark(self._raw_o + shift[node], sign) if start is None
+                      else start_tick)
+        high_mark = _trail_mark(self._raw_h + shift[1 if ohlc else 2], sign)
+        low_mark = _trail_mark(self._raw_l + shift[2 if ohlc else 1], sign)
 
         if order.sign < 0:
             # Long position: trailing sell-stop riding under the high-water mark.
@@ -4432,7 +4443,7 @@ class SimPosition(PositionBase):
                     return _trail_filled
                 # The first tick advances the water mark; with trail_offset == 0
                 # the stop lands on that tick itself and fills there.
-                new_stop = round_to_tick(start_tick - offset_price)
+                new_stop = round_to_tick(start_mark - offset_price)
                 if new_stop > stop:
                     stop = new_stop
                     if start_tick <= stop:
@@ -4446,7 +4457,7 @@ class SimPosition(PositionBase):
                 # The walk starts beyond the activation level: the trail arms on
                 # its first tick with that tick as its water mark.
                 armed = True
-                stop = round_to_tick(start_tick - offset_price)
+                stop = round_to_tick(max(start_mark, order.trail_price) - offset_price)
                 if start_tick <= stop:
                     p = stop
                     if slippage > 0:
@@ -4459,11 +4470,13 @@ class SimPosition(PositionBase):
             # ratchet the water mark, a falling segment fills at the trailed
             # stop when it reaches it.
             if close_leg:
-                prev, prev_node = (low, 2) if ohlc else (high, 2)
-                path: tuple[tuple[float, int], ...] = ((self.c + shift[3], 3),)
+                prev, prev_node, prev_mark = (low, 2, low_mark) if ohlc else (high, 2, high_mark)
+                path: tuple[tuple[float, int, float], ...] = (
+                    (self.c + shift[3], 3, _trail_mark(self._raw_c + shift[3], sign)),)
             else:
-                prev, prev_node = start_tick, node
-                path = ((high, 1), (low, 2)) if ohlc else ((low, 1), (high, 2))
+                prev, prev_node, prev_mark = start_tick, node, start_mark
+                path = (((high, 1, high_mark), (low, 2, low_mark)) if ohlc
+                        else ((low, 1, low_mark), (high, 2, high_mark)))
                 if start is not None and rising != ohlc:
                     # Activated on the path's SECOND leg: that leg's own extreme is
                     # behind the fill already, only the other one is still ahead.
@@ -4475,13 +4488,13 @@ class SimPosition(PositionBase):
                     # 1497 of 1526, every one at exactly `high - trail_offset`.
                     path = path[1:]
                 elif phase == 1:
-                    prev, prev_node = path[0]
+                    prev, prev_node, prev_mark = path[0]
                     path = path[1:]
                 elif phase == 0:
                     path = path[:1]
-            for nxt, nxt_node in path:
+            for nxt, nxt_node, mark in path:
                 self._walk_node = nxt_node
-                if nxt > prev:
+                if nxt > prev or mark > prev_mark:
                     if order.limit is not None and nxt >= (
                             limit_at + shift[nxt_node] - limit_shift[nxt_node]) and not (
                             not armed and offset_price <= 0
@@ -4508,7 +4521,7 @@ class SimPosition(PositionBase):
                             self._reach_trail(order, stop, shift[nxt_node])
                             return _trail_filled
                     if armed:
-                        new_stop = round_to_tick(nxt - offset_price)
+                        new_stop = round_to_tick(mark - offset_price)
                         if stop is None or new_stop > stop:
                             stop = new_stop
                 else:
@@ -4535,7 +4548,7 @@ class SimPosition(PositionBase):
                         _move_trail(order, stop, nxt_node)
                         self._reach_trail(order, stop, shift[nxt_node])
                         return _trail_filled
-                prev, prev_node = nxt, nxt_node
+                prev, prev_node, prev_mark = nxt, nxt_node, mark
 
             # No fill: persist the ratcheted state — the default call hands it
             # to the closing-leg call, which in turn carries it into the next bar.
@@ -4561,7 +4574,7 @@ class SimPosition(PositionBase):
                     return _trail_filled
                 # The first tick advances the water mark; with trail_offset == 0
                 # the stop lands on that tick itself and fills there.
-                new_stop = round_to_tick(start_tick + offset_price)
+                new_stop = round_to_tick(start_mark + offset_price)
                 if new_stop < stop:
                     stop = new_stop
                     if start_tick >= stop:
@@ -4575,7 +4588,7 @@ class SimPosition(PositionBase):
                 # The walk starts beyond the activation level: the trail arms on
                 # its first tick with that tick as its water mark.
                 armed = True
-                stop = round_to_tick(start_tick + offset_price)
+                stop = round_to_tick(min(start_mark, order.trail_price) + offset_price)
                 if start_tick >= stop:
                     p = stop
                     if slippage > 0:
@@ -4588,23 +4601,24 @@ class SimPosition(PositionBase):
             # ratchet the water mark, a rising segment fills at the trailed stop
             # when it reaches it.
             if close_leg:
-                prev, prev_node = (low, 2) if ohlc else (high, 2)
-                path = ((self.c + shift[3], 3),)
+                prev, prev_node, prev_mark = (low, 2, low_mark) if ohlc else (high, 2, high_mark)
+                path = ((self.c + shift[3], 3, _trail_mark(self._raw_c + shift[3], sign)),)
             else:
-                prev, prev_node = start_tick, node
-                path = ((high, 1), (low, 2)) if ohlc else ((low, 1), (high, 2))
+                prev, prev_node, prev_mark = start_tick, node, start_mark
+                path = (((high, 1, high_mark), (low, 2, low_mark)) if ohlc
+                        else ((low, 1, low_mark), (high, 2, high_mark)))
                 if start is not None and rising != ohlc:
                     # Second-leg activation drops the extreme already behind the
                     # fill -- see the mirrored comment in the long branch.
                     path = path[1:]
                 elif phase == 1:
-                    prev, prev_node = path[0]
+                    prev, prev_node, prev_mark = path[0]
                     path = path[1:]
                 elif phase == 0:
                     path = path[:1]
-            for nxt, nxt_node in path:
+            for nxt, nxt_node, mark in path:
                 self._walk_node = nxt_node
-                if nxt < prev:
+                if nxt < prev or mark < prev_mark:
                     if order.limit is not None and nxt <= (
                             limit_at + shift[nxt_node] - limit_shift[nxt_node]) and not (
                             not armed and offset_price <= 0
@@ -4631,7 +4645,7 @@ class SimPosition(PositionBase):
                             self._reach_trail(order, stop, shift[nxt_node])
                             return _trail_filled
                     if armed:
-                        new_stop = round_to_tick(nxt + offset_price)
+                        new_stop = round_to_tick(mark + offset_price)
                         if stop is None or new_stop < stop:
                             stop = new_stop
                 else:
@@ -4658,7 +4672,7 @@ class SimPosition(PositionBase):
                         _move_trail(order, stop, nxt_node)
                         self._reach_trail(order, stop, shift[nxt_node])
                         return _trail_filled
-                prev, prev_node = nxt, nxt_node
+                prev, prev_node, prev_mark = nxt, nxt_node, mark
 
             # No fill: persist the ratcheted state — the default call hands it
             # to the closing-leg call, which in turn carries it into the next bar.
@@ -4746,7 +4760,7 @@ class SimPosition(PositionBase):
             return self._check_high_stop(order) or self._check_high(order)
         return self._check_low_stop(order) or self._check_low(order)
 
-    def _tick_trails(self, orders: list[Order], price: float, node: int) -> None:
+    def _tick_trails(self, orders: list[Order], price: float, raw: float, node: int) -> None:
         """Arm and move the trailing legs by the first tick they see together.
 
         The tick moves every trail before one of them fills on it, so their stops and
@@ -4758,20 +4772,17 @@ class SimPosition(PositionBase):
 
         :param orders: The trailing legs about to be walked
         :param price: The bar open, or the entry fill that activated them, on the bid side
+        :param raw: The same price before tick rounding
         :param node: The node of the bar walk the price stands at
         """
-        round_to_tick = lib.math._round_to_tick_grid
         for order in orders:
             if order.trail_price is None or self._exit_awaits_entry(order):
                 continue
-            tick = price + self._trail_shifts(order)[0][node]
-            offset = syminfo.mintick * order.trail_offset
-            moved = round_to_tick(tick - offset if order.sign < 0 else tick + offset)
-            stop = order.trail_stop
-            if not order.trail_triggered or stop is None:
-                if (tick < order.trail_price) if order.sign < 0 else (tick > order.trail_price):
-                    continue
-            elif (moved <= stop) if order.sign < 0 else (moved >= stop):
+            shift = self._trail_shifts(order)[0][node]
+            stop = order.trail_stop if order.trail_triggered else None
+            moved = self._trail_stop_at(order, price + shift, raw + shift, stop is not None)
+            if moved is None or (stop is not None and (
+                    (moved <= stop) if order.sign < 0 else (moved >= stop))):
                 continue
             order.trail_triggered = True
             if order.entry_seq is not None and order.entry_seq >= self._tick_seq:
@@ -4779,6 +4790,32 @@ class SimPosition(PositionBase):
             else:
                 _move_trail(order, moved, node)
         self._queue_moved_trails(orders, node)
+
+    @staticmethod
+    def _trail_stop_at(order: Order, tick: float, raw: float, armed: bool) -> float | None:
+        """The stop of a trailing leg at one tick, None if the tick does not arm it.
+
+        :param order: The trailing leg
+        :param tick: The price on the side that triggers the stop, on the tick grid
+        :param raw: The same price before tick rounding
+        :param armed: If False, the tick has to reach the activation level first
+        :return: The stop ``trail_offset`` ticks behind the whole tick the trail follows
+            the price at, and no farther than that behind the level that arms it
+        """
+        level: float = order.trail_price or 0.0
+        mark = _trail_mark(raw, order.sign)
+        offset = syminfo.mintick * order.trail_offset
+        if order.sign < 0:
+            if not armed:
+                if tick < level:
+                    return None
+                mark = max(mark, level)
+            return lib.math._round_to_tick_grid(mark - offset)
+        if not armed:
+            if tick > level:
+                return None
+            mark = min(mark, level)
+        return lib.math._round_to_tick_grid(mark + offset)
 
     def _trail_shifts(self, order: Order) -> tuple[tuple[float, float, float, float],
                                                     tuple[float, float, float, float]]:
@@ -4855,9 +4892,10 @@ class SimPosition(PositionBase):
         offset_price = syminfo.mintick * order.trail_offset
         # The water mark is on the side that triggers the stop (see _trail_shifts)
         shift = self._trail_shifts(order)[0]
-        ohlc = self.h - self.o < self.o - self.l
-        high = self.h + shift[1 if ohlc else 2]
-        low = self.l + shift[2 if ohlc else 1]
+        ohlc = self._raw_h - self._raw_o < self._raw_o - self._raw_l
+        high = _trail_mark(self._raw_h + shift[1 if ohlc else 2], order.sign)
+        low = _trail_mark(self._raw_l + shift[2 if ohlc else 1], order.sign)
+        close_mark = _trail_mark(self._raw_c + shift[3], order.sign)
         close = self.c + shift[3]
         # Arming on the issue (entry-fill) bar is gated on the bar CLOSE, not its
         # intrabar extreme: TradingView only carries a trailing stop out of the
@@ -4883,7 +4921,7 @@ class SimPosition(PositionBase):
                     return
                 order.trail_triggered = True
                 _move_trail(order, round_to_tick(trail_price - offset_price))
-            new_stop = round_to_tick((high if fold_extreme else close) - offset_price)
+            new_stop = round_to_tick((high if fold_extreme else close_mark) - offset_price)
             if order.trail_stop is None or new_stop > order.trail_stop:
                 _move_trail(order, new_stop)
         elif order.sign > 0:
@@ -4893,7 +4931,7 @@ class SimPosition(PositionBase):
                     return
                 order.trail_triggered = True
                 _move_trail(order, round_to_tick(trail_price + offset_price))
-            new_stop = round_to_tick((low if fold_extreme else close) + offset_price)
+            new_stop = round_to_tick((low if fold_extreme else close_mark) + offset_price)
             if order.trail_stop is None or new_stop < order.trail_stop:
                 _move_trail(order, new_stop)
 
@@ -5873,8 +5911,17 @@ class SimPosition(PositionBase):
             return self.o
         if node >= 3:
             return self.c
-        near, far = (self.h, self.l) if self.h - self.o < self.o - self.l else (self.l, self.h)
+        near, far = (self.h, self.l) if self._raw_h - self._raw_o < self._raw_o - self._raw_l else (self.l, self.h)
         return near if node == 1 else far
+
+    def _raw_path_price(self, node: int) -> float:
+        """The price of :meth:`_path_price` before tick rounding."""
+        if node <= 0:
+            return self._raw_o
+        if node >= 3:
+            return self._raw_c
+        rising = self._raw_h - self._raw_o < self._raw_o - self._raw_l
+        return self._raw_h if rising == (node == 1) else self._raw_l
 
     def _mark_to_last_fill(self, price: float | None = None) -> None:
         """Reprice the emulator for a calc_on_order_fills re-execution.
@@ -5902,6 +5949,8 @@ class SimPosition(PositionBase):
         self.c = (price if price is not None
                   else self._path_price(self._coof_cursor) if self._coof_cursor >= 0
                   else self._last_fill_price)
+        self._raw_c = (self._raw_path_price(self._coof_cursor)
+                       if price is None and self._coof_cursor >= 0 else self.c)
         if self.size != 0.0:
             self.openprofit = self.size * (_tick_snap(self.c) - self.avg_price) * _account_point_value()
 
@@ -5922,6 +5971,7 @@ class SimPosition(PositionBase):
         mintick = syminfo.mintick
         minmove = syminfo.minmove
         pricescale = syminfo.pricescale
+        self._raw_o, self._raw_h, self._raw_l, self._raw_c = lib.open, lib.high, lib.low, lib.close
         self.o = int(lib.open / mintick + 0.5) * minmove / pricescale
         self.h = int(lib.high / mintick + 0.5) * minmove / pricescale
         self.l = int(lib.low / mintick + 0.5) * minmove / pricescale
@@ -5953,8 +6003,11 @@ class SimPosition(PositionBase):
                 self._enforce_post_bar_risk()
             return
 
-        # If the order is open → high → low → close or open → low → high → close
-        ohlc = self.h - self.o < self.o - self.l
+        # If the order is open → high → low → close or open → low → high → close. The prices
+        # before tick rounding decide. MEASURED on NASDAQ:AAPL 30m, 2027-01-01: an open of
+        # 70.21, a high of 70.385 and a low of 70.02625 run to the high first, though the
+        # rounded high and low are both 18 ticks away.
+        ohlc = self._raw_h - self._raw_o < self._raw_o - self._raw_l
 
         # A calc_on_order_fills re-execution does not get the bar open again: the
         # emulator has already walked part of the bar, so the market order it
@@ -6589,9 +6642,9 @@ class SimPosition(PositionBase):
         # low, and the older one at the high after it.
         second_segment: list[Order] = []
         if self._idle_exits:
-            self._return_moved_trails(self.o, 0)
+            self._return_moved_trails(self.o, self._raw_o, 0)
             if first_leg <= 1 <= last_leg:
-                self._return_moved_trails(self.h if ohlc else self.l, 1)
+                self._return_moved_trails(*((self.h, self._raw_h) if ohlc else (self.l, self._raw_l)), 1)
         if self.orderbook.price_levels:
             seen: set[Order] = set()
             walk: list[Order] = []
@@ -6607,7 +6660,7 @@ class SimPosition(PositionBase):
             self._trail_span = ((min(self.o, extreme), max(self.o, extreme))
                                 if first_leg <= 1 <= last_leg else None)
             if walk:
-                self._tick_trails(walk, self.o, 0)
+                self._tick_trails(walk, self.o, self._raw_o, 0)
             for order in _trail_walk_order(walk, rising=ohlc):
                 if spread:
                     self._walk_node = 0
@@ -6650,7 +6703,8 @@ class SimPosition(PositionBase):
             self._trail_span = ((self.l, self.h if coof and first_leg == 2 else self.o)
                                 if not mc_deferred and first_leg <= 2 <= last_leg else None)
             if self._idle_exits and first_leg <= 2 <= last_leg:
-                second_segment.extend(self._return_moved_trails(self.l if ohlc else self.h, 2))
+                second_segment.extend(self._return_moved_trails(
+                    *((self.l, self._raw_l) if ohlc else (self.h, self._raw_h)), 2))
             if self._walk_second_segment_trails(second_segment, ohlc, trail_close_leg):
                 return
             if not mc_deferred:
@@ -6707,7 +6761,7 @@ class SimPosition(PositionBase):
             # precedes the close-price liquidation.
             self._trail_span = (self.l, self.c) if not mc_deferred and last_leg >= 3 else None
             if self._idle_exits and last_leg >= 3:
-                trail_close_leg.extend(self._return_moved_trails(self.c, 3))
+                trail_close_leg.extend(self._return_moved_trails(self.c, self._raw_c, 3))
             for order in _trail_walk_order(trail_close_leg, rising=ohlc):
                 if order.cancelled or order.filled_by_type is not None:
                     continue
@@ -6767,7 +6821,8 @@ class SimPosition(PositionBase):
             self._trail_span = ((self.l if coof and first_leg == 2 else self.o, self.h)
                                 if not mc_deferred and first_leg <= 2 <= last_leg else None)
             if self._idle_exits and first_leg <= 2 <= last_leg:
-                second_segment.extend(self._return_moved_trails(self.l if ohlc else self.h, 2))
+                second_segment.extend(self._return_moved_trails(
+                    *((self.l, self._raw_l) if ohlc else (self.h, self._raw_h)), 2))
             if self._walk_second_segment_trails(second_segment, ohlc, trail_close_leg):
                 return
             if not mc_deferred:
@@ -6822,7 +6877,7 @@ class SimPosition(PositionBase):
             # precedes the close-price liquidation.
             self._trail_span = (self.c, self.h) if not mc_deferred and last_leg >= 3 else None
             if self._idle_exits and last_leg >= 3:
-                trail_close_leg.extend(self._return_moved_trails(self.c, 3))
+                trail_close_leg.extend(self._return_moved_trails(self.c, self._raw_c, 3))
             for order in _trail_walk_order(trail_close_leg, rising=ohlc):
                 if order.cancelled or order.filled_by_type is not None:
                     continue
@@ -7136,7 +7191,7 @@ class SimPosition(PositionBase):
                          and id(leg) not in started]
                 if fresh:
                     started.update(id(leg) for leg in fresh)
-                    self._tick_trails(fresh, close, 3)
+                    self._tick_trails(fresh, close, self._raw_c, 3)
                 candidates.clear()
                 for leg in list(self.exit_orders.values()):
                     _add_trigger(leg)
@@ -7285,6 +7340,8 @@ class SimPosition(PositionBase):
             self._path_node = 0
             # Setup from first sub-bar (= chart bar open)
             first = sub_bars[0]
+            self._raw_o, self._raw_h, self._raw_l = first.open, first.high, first.low
+            self._raw_c = aggregated.close
             self.o = int(first.open / mintick + 0.5) * minmove / pricescale
             self.h = int(first.high / mintick + 0.5) * minmove / pricescale
             self.l = int(first.low / mintick + 0.5) * minmove / pricescale
@@ -7306,17 +7363,20 @@ class SimPosition(PositionBase):
         for idx in range(max(start, 0), len(sub_bars)):
             sub_bar = sub_bars[idx]
             self._walk_node = idx
+            self._raw_o, self._raw_h = sub_bar.open, sub_bar.high
+            self._raw_l, self._raw_c = sub_bar.low, sub_bar.close
             self.o = int(sub_bar.open / mintick + 0.5) * minmove / pricescale
             self.h = int(sub_bar.high / mintick + 0.5) * minmove / pricescale
             self.l = int(sub_bar.low / mintick + 0.5) * minmove / pricescale
             self.c = int(sub_bar.close / mintick + 0.5) * minmove / pricescale
             self._set_bar_spread(sub_bar.ask)
-            ohlc = self.h - self.o < self.o - self.l
+            ohlc = self._raw_h - self._raw_o < self._raw_o - self._raw_l
             self._process_limit_stop_orders(ohlc)
         # A halt a fill on the last sub-bar's closing leg triggered closes at its close
         self._apply_drawdown_halt()
 
         # Phase 3: P&L update using aggregated bar values
+        self._raw_h, self._raw_l, self._raw_c = aggregated.high, aggregated.low, aggregated.close
         self.h = int(aggregated.high / mintick + 0.5) * minmove / pricescale
         self.l = int(aggregated.low / mintick + 0.5) * minmove / pricescale
         self.c = int(aggregated.close / mintick + 0.5) * minmove / pricescale
@@ -7965,6 +8025,29 @@ def _snap_to_tick(price: float) -> float:
     if abs(tick_count - ticks) < 1e-4:
         return ticks * minmove / pricescale
     return price
+
+
+def _trail_mark(price: float, side: float) -> float:
+    """The whole tick a trailing stop follows a bar price at.
+
+    TradingView moves a trail tick by tick, so a bar price between two ticks takes it to
+    the last whole tick the price has reached: down for the sell stop of a long, up for
+    the buy stop of a short. Everything else at that price uses the nearest tick: the
+    fill, the trigger of the stop and the arming, after which the stop is never farther
+    than the offset behind the activation level.
+
+    MEASURED on NASDAQ:AAPL 30m, whose split-adjusted history has prices on half and
+    quarter ticks, 2027-01-01: every exit of two probes matches, 7590 trades with
+    ``trail_offset=1`` and 7590 with 0, where a trail following the nearest tick misses
+    361 and 93. With no offset, a long whose trail an open of 343.565 arms has its stop at
+    343.56, below the 343.57 the open counts as, so the open does not fill it and the
+    trail rides on.
+
+    :param price: A bar price on the side that triggers the stop, not tick rounded
+    :param side: The sign of the exit order, negative for the exit of a long
+    :return: The price on the tick grid
+    """
+    return _price_round(price, side)
 
 
 def _price_round(price: PyneFloat, side: int | float) -> PyneFloat:
