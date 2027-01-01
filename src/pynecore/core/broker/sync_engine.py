@@ -562,6 +562,12 @@ _ENTRY_BOOK_CLOSE_SLACK_MS = 60_000
 #: with an ERROR and a :class:`ProtectionRearmedUnverifiedEvent`.
 STOP_FATE_VERDICT_CEILING_S = 120.0
 
+#: Seconds the market may trade through a stop leg that still rests on the venue
+#: before the engine takes the stop for dead and closes the parent itself
+#: (:meth:`OrderSyncEngine._close_on_overdue_stops`). A working stop fires within
+#: moments; the grace only covers its fill still being on the way.
+STOP_OVERDUE_S = 30.0
+
 #: Seconds the broker view may stay unconfirmed before a read outage is
 #: escalated. While the view cannot be refreshed the engine already refuses to
 #: open new exposure (see :meth:`OrderSyncEngine._guard_stuck_reads`), so an
@@ -2843,6 +2849,14 @@ class OrderSyncEngine:
         # A venue that drops the target again while they are unchanged would
         # drop every further one too, each costing the stop a cancel.
         self._target_rearmed_on: dict[str, tuple[Any, ...]] = {}
+        # Resting stop legs by ``(order id, stop price)``: the price count
+        # (:attr:`_last_price_seq`) when the leg was first seen, and the
+        # ``time.monotonic()`` since when a LATER price trades through it.
+        # Exits whose stop is overdue for STOP_OVERDUE_S, with the venue ids
+        # they were judged on, are closed by the next sync
+        # (:meth:`_close_on_overdue_stops`).
+        self._resting_stops: dict[tuple[str, float], tuple[int, float | None]] = {}
+        self._stop_overdue_due: dict[str, tuple[tuple[str, ...], float]] = {}
         # Venue size observed BELOW the book on the book's own side, with the
         # monotonic time it was first seen at that size — the confirmation
         # window of :meth:`_adopt_external_shrink`.
@@ -3129,6 +3143,9 @@ class OrderSyncEngine:
         # The last market price a sync saw (the script's close), for judging
         # whether a refused protective level is already crossed.
         self._last_price: float | None = None
+        # Number of prices received so far: tells a price older than a resting
+        # order from one the market printed while the order rested.
+        self._last_price_seq = 0
         # Set when this process started right after an operator resume: the
         # venue as the operator left it is accepted (protection baselines,
         # native fail-safe levels, the position) and the bot re-asserts its
@@ -4967,6 +4984,7 @@ class OrderSyncEngine:
         self._current_bar_ts_ms = bar_ts_ms
         if last_price is not None and math.isfinite(last_price):
             self._last_price = last_price
+            self._last_price_seq += 1
         # Re-apply reject-bumped retry anchors that the wholesale replay above
         # just dropped. These bumps are intentionally never journaled (a
         # restart must re-evaluate the rejected signal fresh — see
@@ -5194,6 +5212,7 @@ class OrderSyncEngine:
         if self._resume_pending_ids and self._resume_reassert == {}:
             self._complete_operator_resume()
         self._rearm_exits_without_target()
+        self._close_on_overdue_stops()
         # Fill-time short-gate safety net AFTER the diff: a cross-restart
         # recovered resting sell lands in ``_order_mapping`` (via
         # :meth:`_verify_pending_dispatches`) but NOT ``_active_intents`` — the
@@ -10105,6 +10124,7 @@ class OrderSyncEngine:
                     "it — operator attention", held_abs, excess,
                 )
         self._note_exits_without_target(legs_by_exit, orders, held_abs, settling=settling)
+        self._note_overdue_stops(legs_by_exit, held_abs, settling=settling)
         # Stop coverage is judged per exit, not in aggregate: under
         # pyramiding one parent can lose its stop leg while the others keep
         # theirs, and a position-wide ratio would call that protected.
@@ -10243,6 +10263,126 @@ class OrderSyncEngine:
                     payload={'mode': mode, 'tp_price': intent.tp_price,
                              'sl_price': intent.sl_price},
                 )
+
+    def _note_overdue_stops(
+            self, legs_by_exit: dict[str, list[ExchangeOrder]], held_abs: float, *,
+            settling: bool,
+    ) -> None:
+        """Queue the exits whose stop still rests although the market is through it.
+
+        A stop the market trades through fires within moments. One that goes on
+        resting does not protect the position, whatever the reason: the venue
+        armed it for the opposite move (measured live: bybit-spot cycle 639, the
+        price fell 20 below a long's resting stop), or its trigger is stuck. A
+        resting stop passes every coverage check, so only the price gives it
+        away. Judged on the venue's open orders, over :data:`STOP_OVERDUE_S`,
+        never while an own fill settles. Only a price received after the stop
+        was first seen counts: an older one may have been crossed before the
+        stop was placed. A price that comes back restarts the wait.
+
+        :param legs_by_exit: The resting reduce legs of each live exit.
+        :param held_abs: The position size the venue reports.
+        :param settling: Own fills may still be on their way, or wait in the
+            queue unbooked.
+        """
+        self._stop_overdue_due = {}
+        if settling:
+            return
+        seen, self._resting_stops = self._resting_stops, {}
+        price = self._last_price
+        if price is None or held_abs <= 0.0:
+            return
+        now = time.monotonic()
+        for key, legs in legs_by_exit.items():
+            for leg in legs:
+                stop = leg.stop_price
+                if stop is None:
+                    continue
+                first_seq, since = seen.get((leg.id, stop), (self._last_price_seq, None))
+                crossed = price <= stop if leg.side == 'sell' else price >= stop
+                if not crossed or self._last_price_seq == first_seq:
+                    since = None
+                elif since is None:
+                    since = now
+                self._resting_stops[(leg.id, stop)] = (first_seq, since)
+                if since is not None and now - since >= STOP_OVERDUE_S:
+                    self._stop_overdue_due[key] = (
+                        tuple(self._order_mapping.get(key, ())), stop)
+
+    def _close_on_overdue_stops(self) -> None:
+        """Close the parent of every exit whose stop is dead on the venue.
+
+        The market passed the stop, so the exit is due: its legs are cancelled
+        first (on spot the resting take-profit holds the inventory the close
+        sells), then the parent is closed at market, Pine's exit for a crossed
+        level. A leg that filled during its cancel has closed the parent
+        itself, so nothing more is sold. While the cancel is unsettled nothing
+        is sent either; a later pass judges the exit again.
+        """
+        due, self._stop_overdue_due = self._stop_overdue_due, {}
+        for key, (mapped, stop) in due.items():
+            intent = self._active_intents.get(key)
+            if (not isinstance(intent, ExitIntent)
+                    or tuple(self._order_mapping.get(key, ())) != mapped
+                    or self._exit_write_unsettled(key)
+                    or self._bot_close_in_flight_for(intent.from_entry)
+                    or intent.from_entry in self._cancel_disposition_pending
+                    or intent.from_entry in self._pending_defensive_close
+                    or self._exits_with_queued_fills([(key, intent)])):
+                continue
+            held, sign = self._parent_open_exposure(intent.from_entry)
+            price = self._last_price
+            # The venue may hold a take-profit as a trigger order too: only the
+            # exit's own stop level decides when it declares one.
+            level = stop if intent.sl_price is None else intent.sl_price
+            if held <= 0.0 or price is None or not (
+                    price <= level if sign > 0.0 else price >= level):
+                continue
+            _blog_error(
+                "stop-coverage invariant: the stop of exit %s still rests on the venue "
+                "at %s although the market (last %s) has traded through it for over "
+                "%.0f s — it does not protect the position; cancelling it and closing "
+                "the parent", format_intent_key(key), stop, price, STOP_OVERDUE_S,
+            )
+            if not self._retire_overdue_exit(key, intent):
+                continue
+            if self._store_ctx is not None:
+                self._log_store_event(
+                    'overdue_stop_closed', client_order_id=None, intent_key=key,
+                    payload={'stop': stop, 'last_price': price, 'held': held},
+                )
+            try:
+                self._close_parent_at_crossed_level(
+                    intent, ExchangeOrderRejectedError(
+                        f"the resting stop {stop} never fired", level_crossed=True),
+                    held=held, sign=sign,
+                )
+            except OrderSkippedByPlugin as e:
+                self._log_plugin_skip(e)
+
+    def _retire_overdue_exit(self, key: str, intent: ExitIntent) -> bool:
+        """Cancel the legs of an exit whose stop is dead; whether its parent may be closed.
+
+        ``False`` when a leg filled during the cancel (its fill books the
+        exit), or when the cancel did not land.
+        """
+        outcome = self._cancel_exit_leg_for_outcome(intent, "stop-coverage invariant")
+        if outcome in (CancelDispositionOutcome.ALREADY_FILLED,
+                       CancelDispositionOutcome.FILLED_AND_CLOSED):
+            _blog_warning(
+                "stop-coverage invariant: a leg of exit %s filled during its cancel; "
+                "its fill settles the position", format_intent_key(key),
+            )
+            return False
+        if outcome is CancelDispositionOutcome.UNKNOWN:
+            return (self._retire_exit_for_rearm(key, intent)
+                    and key not in self._order_mapping
+                    and key not in self._forced_cancel_pending
+                    and not self._exits_with_queued_fills([(key, intent)]))
+        self._active_intents.pop(key, None)
+        self._order_mapping.pop(key, None)
+        self._reanchor_envelope_after_reject(key)
+        return not self._exits_with_queued_fills([(key, intent)])
 
     def _journal_exit_leg_filled(self, owner: str) -> bool:
         """Whether a closed journal row of exit ``owner`` filled: its bracket is spent.
@@ -27142,6 +27282,45 @@ class OrderSyncEngine:
         )
         return False
 
+    def _cancel_exit_leg_for_outcome(
+            self, old: ExitIntent, purpose: str,
+    ) -> CancelDispositionOutcome:
+        """Cancel the venue legs of an exit and report how the venue settled them.
+
+        :param old: The exit whose legs are cancelled.
+        :param purpose: What the cancel is for, the prefix of its log line.
+        :return: The plugin's outcome; ``UNKNOWN`` also when the cancel raised,
+            and for engine-trigger legs, which have no venue order to race.
+        """
+        key = old.intent_key
+        # The caller drops the leg's mapping, so the venue's ``CANCELLED``
+        # echo matches no intent: marked expected, it is logged as the
+        # engine's own cancel, not an external one.
+        for order_id in self._order_mapping.get(key, ()):
+            if order_id:
+                self._strategy_cancel_expected_ids.add(order_id)
+        self._expect_journal_exit_leg_cancels(key)
+        if self._partial_bracket_engine.has_active_legs_for_intent(key):
+            return CancelDispositionOutcome.UNKNOWN
+        cancel = CancelIntent(
+            pine_id=old.pine_id, symbol=self._symbol, from_entry=old.from_entry,
+        )
+        self._note_own_cancel(cancel)
+        try:
+            return self._run_async(
+                self._broker.execute_cancel_with_outcome(
+                    self._build_cancel_envelope(cancel),
+                ),
+            )
+        except Exception as e:  # noqa: BLE001
+            if isinstance(e, BrokerManualInterventionError):
+                self._quarantine_intervention(e)
+            _blog_warning(
+                "%s: cancel of exit leg %s raised %s: %s; falling back to the "
+                "journaled cancel", purpose, format_intent_key(key), type(e).__name__, e,
+            )
+            return CancelDispositionOutcome.UNKNOWN
+
     def _pre_clear_cancel_leg(self, old: ExitIntent) -> CancelDispositionOutcome:
         """Cancel one pre-cleared spot exit and report how the venue settled it.
 
@@ -27156,33 +27335,7 @@ class OrderSyncEngine:
         Failures are logged and never block the close.
         """
         key = old.intent_key
-        outcome = CancelDispositionOutcome.UNKNOWN
-        # The sweep drops the leg's mapping, so the venue's ``CANCELLED``
-        # echo matches no intent: marked expected, it is logged as the
-        # engine's own cancel, not an external one.
-        for order_id in self._order_mapping.get(key, ()):
-            if order_id:
-                self._strategy_cancel_expected_ids.add(order_id)
-        self._expect_journal_exit_leg_cancels(key)
-        if not self._partial_bracket_engine.has_active_legs_for_intent(key):
-            cancel = CancelIntent(
-                pine_id=old.pine_id, symbol=self._symbol, from_entry=old.from_entry,
-            )
-            self._note_own_cancel(cancel)
-            try:
-                outcome = self._run_async(
-                    self._broker.execute_cancel_with_outcome(
-                        self._build_cancel_envelope(cancel),
-                    ),
-                )
-            except Exception as e:  # noqa: BLE001
-                if isinstance(e, BrokerManualInterventionError):
-                    self._quarantine_intervention(e)
-                _blog_warning(
-                    "spot full-close pre-clear: cancel of exit leg %s raised "
-                    "%s: %s; falling back to the journaled cancel",
-                    format_intent_key(key), type(e).__name__, e,
-                )
+        outcome = self._cancel_exit_leg_for_outcome(old, "spot full-close pre-clear")
         if outcome is CancelDispositionOutcome.ALREADY_FILLED:
             _blog_warning(
                 "spot full-close pre-clear: exit leg %s filled during its "
@@ -28713,21 +28866,23 @@ class OrderSyncEngine:
         """Close the parent at market because the market already crossed the exit's level.
 
         Pine exits at once when the price trades through a stop or a
-        take-profit, so the refused level is the exit itself, not a venue
-        that refuses to protect the position: no retry and no entry block.
+        take-profit, so a level the venue refused, or a stop it holds without
+        ever firing it (:meth:`_close_on_overdue_stops`), is the exit itself,
+        not a venue that refuses to protect the position: no retry and no
+        entry block.
         Runs the defensive-close path of
         :meth:`_handle_bracket_attach_after_fill_reject`, which raises
         :class:`OrderSkippedByPlugin` (reason
         ``protective_level_crossed_at_fill``) once the close is on its way.
 
         :param intent: The exit whose level is crossed.
-        :param error: The venue's refusal.
+        :param error: The venue's refusal, or what shows the stop dead.
         :param held: The parent's open quantity.
         :param sign: ``+1.0`` for a long parent, ``-1.0`` for a short.
         """
         key = intent.intent_key
         _blog_warning(
-            "exit %s refused by the venue over live parent %r holding %s: "
+            "exit %s cannot rest over live parent %r holding %s: "
             "the market (last %s) already trades through its level (%s: %s) "
             "— closing the parent at market, the exit Pine books for a "
             "crossed level", intent, intent.from_entry, held, self._last_price,
