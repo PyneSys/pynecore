@@ -8,11 +8,19 @@ no ``sleep``. Each test asserts both the returned ``collected`` list and the
 advanced cursor, so a cursor-advancement regression is caught too.
 """
 import logging
+from datetime import date, time
 from typing import Callable
 
+import pytest
+
+from pynecore.core.security import LiveBarGrid
+from pynecore.core.syminfo import SymInfoInterval
 from pynecore.types.ohlcv import OHLCV
 # noinspection PyProtectedMember
-from pynecore.core.security_process import _collect_in_period_intrabars
+from pynecore.core.security_process import (_LateCloseRetry, _collect_in_period_intrabars,
+                                            _round_wait)
+
+from ._stock_market import NEW_YORK, ny, stock_syminfo
 
 # ── Geometry ─────────────────────────────────────────────────────────────────
 # A 5-minute chart period holding five 60s LTF intrabars: opens at T, T+60s ...
@@ -122,6 +130,37 @@ def __test_developing_returns_partial_without_waiting__():
     )
     assert collected == [_B[0], _B[1], _B[2]]
     assert next_idx == 3
+    assert wait.calls == 0
+
+
+def __test_intrabar_closing_after_the_period_is_left_for_the_next_one__():
+    """An intrabar that opens inside the period but closes after it stays in the buffer.
+
+    Three-minute periods over two-minute intrabars: the one opening at minute 2 closes at
+    minute 4, so its price is from after the first period's end."""
+    opens = [_T, _T + 2 * _SPAN_MS, _T + 4 * _SPAN_MS]
+    buf = [_bar(ts) for ts in opens]
+    collected, next_idx = _collect_in_period_intrabars(
+        buf, 0, _T + 3 * _SPAN_MS, 2 * _SPAN_MS, False, _GRACE, _Waiter(), _ingest_into(buf),
+        final_open=_T)
+    assert [bar.timestamp for bar in collected] == opens[:1] and next_idx == 1
+    collected, next_idx = _collect_in_period_intrabars(
+        buf, next_idx, _T + 6 * _SPAN_MS, 2 * _SPAN_MS, False, _GRACE, _Waiter(),
+        _ingest_into(buf), final_open=opens[2])
+    assert [bar.timestamp for bar in collected] == opens[1:] and next_idx == 3
+
+
+def __test_intrabar_of_another_grid_stands_for_the_final_one__():
+    """An intrabar that closes after the scheduled final open ends the wait.
+
+    Bars do not overlap, so a feed holding the one of minutes 0-2 has none that opens at
+    minute 1."""
+    buf = [_bar(_T)]
+    wait = _Waiter()
+    collected, next_idx = _collect_in_period_intrabars(
+        buf, 0, _T + 3 * _SPAN_MS, 2 * _SPAN_MS, False, _GRACE, wait, _ingest_into(buf),
+        final_open=_T + _SPAN_MS, now=_Clock([0.0]))
+    assert [bar.timestamp for bar in collected] == [_T] and next_idx == 1
     assert wait.calls == 0
 
 
@@ -283,3 +322,57 @@ def __test_default_clock_used_when_now_not_injected__():
     assert collected == _B
     assert next_idx == 5
     assert wait.calls == 0
+
+
+# ── A day that opens off the usual grid ───────────────────────────────────────
+# Hourly intrabars of a stock that opens at 11:00 instead of 09:30. A feed on the usual
+# grid has a 10:30 bar, one counting from the open has an 11:00 bar in its place. The
+# chart bar is 10:00-11:30, so the 10:30 bar closes with it.
+
+
+def _late_open_grid() -> LiveBarGrid:
+    info = stock_syminfo('STK', '60')
+    info.session_corrections = {
+        date(2025, 1, 15): (SymInfoInterval(day=2, start=time(11), end=time(16)),)}
+    return LiveBarGrid.of(info, '60', NEW_YORK)
+
+
+def _late_open_round(forming: int | None, *, last_chance: bool = True):
+    """The wait of the 10:00-11:30 round whose 10:30 intrabar arrives after its end.
+
+    :return: The collected opens, the number of waits and whether the history is asked.
+    """
+    grid = _late_open_grid()
+    retry = _LateCloseRetry(lambda: None, _GRACE, 120.0, lambda _target, _budget: None)
+    final_open = grid.last_closed(ny(15, 11, 30))
+    waits, round_retry = _round_wait(
+        grid, None if forming is None else _bar(forming), final_open, retry,
+        last_chance=last_chance)
+    buf = [_bar(ny(14, 15, 30))]
+    waiter = _Waiter(batches=[[_bar(ny(15, 10, 30))]])
+    collected, _ = _collect_in_period_intrabars(
+        buf, 1, ny(15, 11, 30), 3_600_000, not waits, _GRACE, waiter, _ingest_into(buf),
+        final_open=final_open, retry=round_retry, now=_Clock([0.0, 2.0]))
+    return [bar.timestamp for bar in collected], waiter.calls, round_retry is retry
+
+
+@pytest.mark.parametrize('forming, expected', [
+    pytest.param(ny(15, 10, 30), ([ny(15, 10, 30)], 1, True), id='still_forming'),
+    pytest.param(ny(15, 11, 30), ([ny(15, 10, 30)], 1, True), id='next_bar_forming'),
+    pytest.param(None, ([ny(15, 10, 30)], 1, False), id='no_forming_bar'),
+    pytest.param(ny(15, 11), ([], 0, False), id='feed_counts_from_the_open'),
+])
+def __test_late_first_intrabar_of_a_late_open_is_waited_for__(forming, expected):
+    """The first intrabar of a late-opening day reaches its array when it comes late.
+
+    The next chart bar starts where it closes, so an array published without it loses it
+    for good. Only a feed seen to count from the day's own open has no such intrabar; one
+    that shows no forming bar is given the grace, without the history queries.
+    """
+    assert _late_open_round(forming) == expected
+
+
+def __test_undecided_bar_a_later_round_takes_over_is_not_waited_for__():
+    """A round that can read the bar on the next chart bar does not wait without a sign of it"""
+    assert _late_open_round(None, last_chance=False) == ([], 0, False)
+    assert _late_open_round(ny(15, 10, 30), last_chance=False) == ([ny(15, 10, 30)], 1, True)

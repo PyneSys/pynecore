@@ -41,6 +41,7 @@ from .security_shm import (
     FLAG_IS_DEVELOPING, FLAG_CLOSED_OVERRIDE, FLAG_DEV_HISTORICAL,
     FLAG_LTF_WINDOW, FLAG_LTF_CHART_DEVELOPING, FLAG_LTF_LIVE_PHASE,
     FLAG_MORE_STEPS, FLAG_BATCH_ROUND, FLAG_DEV_BATCH_ROUND, FLAG_CLOSED_FROM_FEED,
+    FLAG_ROUND_EMPTY, FLAG_ROUND_SHORT,
     INITIAL_RING_CAPACITY, INITIAL_RING_ARENA, RING_RUNAHEAD_ENTRIES,
     RingReader, RingWriter, write_result,
 )
@@ -372,10 +373,8 @@ class SecurityState:
     # captured references): ``lookahead_off`` returns the expression's value on
     # the LAST intrabar of each chart bar, ``lookahead_on`` on the FIRST. The
     # chart side therefore targets the chart bar's own period end (OFF) or open
-    # (ON) and the child's last per-intrabar write wins. ``plain_ltf_span_ms``
-    # caches the security period in ms for the live developing-bar clamp.
+    # (ON) and the child's last per-intrabar write wins.
     plain_ltf: bool = False
-    plain_ltf_span_ms: int = 0
 
     # Synthetic chart type requested via ``ticker.heikinashi()`` etc. ``None`` is
     # an ordinary feed. When set (currently only ``"heikinashi"``), it is passed
@@ -509,6 +508,10 @@ class SecurityState:
     # Drives ``actual_bar_close`` for this context's bars and, together with the
     # chart's own calendar, the as-of calendar extension (principle 6).
     calendar: 'BarCalendar | None' = None
+    # Where the bars of a context fed by a live stream open and close. Such a
+    # context has no file to read its real bars from (``bar_opens``), so its
+    # targets come from the schedule. ``None`` for a file-backed context.
+    live_grid: 'LiveBarGrid | None' = None
     # The CHART's schedule — the same object for every context, so the
     # ``same_calendar`` test against ``calendar`` is a plain comparison.
     chart_calendar: 'BarCalendar | None' = None
@@ -553,25 +556,6 @@ class SecurityState:
     # the SyncBlock. "One round outstanding" waits for equality instead of a
     # bool ``done_event``, because one chart bar can launch several rounds.
     rounds_launched: int = 0
-
-    # LTF window on a daily/weekly/monthly CHART (chart-side, file-backed). A
-    # single-period civil D/W/M chart bar has no fixed arithmetic span
-    # (``chart_off == 0``), so the Phase 1 ``chart_time + chart_off`` target
-    # degrades to the bar open and the child would re-collect the *previous*
-    # period. When the chart is a single-period civil D/W/M timeframe,
-    # ``chart_resampler`` (with ``chart_dwm_modifier`` 'D'/'W'/'M') is set for
-    # every single-period D/W/M chart so ``__sec_signal__`` can target the chart
-    # bar's civil period end (``_next_civil_period_open`` minus one ms) — the
-    # bar's OWN period ``[T, next_civil_open)``. Both stay ``None``/``''`` for
-    # intraday charts (the ``chart_off`` fast path) and for multi-period D/W/M
-    # charts (excluded at setup). Session-anchored D/W/M charts DO get these set,
-    # but the per-bar civil-anchored guard in ``__sec_signal__``
-    # (``get_bar_time(chart_time) == chart_time``) falls back to ``chart_off``
-    # for a bar that does not open on the civil boundary — a correct window there
-    # needs the chart's real bar opens, not a civil-calendar guess, and no
-    # TradingView ground truth exists for it (documented limitation).
-    chart_resampler: Resampler | None = None
-    chart_dwm_modifier: str = ''
 
     # Lazy start (chart-side). ``True`` once this context's child process has
     # been started and its rounds are actually launched. A context is started at
@@ -731,8 +715,8 @@ def _ltf_bar_index(state: SecurityState, chart_time: int,
     (an empty array, or ``na`` for the scalar merge), which is what TradingView
     returns before the lower-timeframe series begins.
 
-    Requires the loaded feed (:func:`load_htf_bar_opens`); a live stream with no
-    static file keeps the nominal span target and its own closed-intrabar clamp.
+    Requires the loaded feed (:func:`load_htf_bar_opens`). A live stream has no static
+    file: its bars are paired by the same rule from the schedule (:class:`LiveBarGrid`).
 
     :param state: Lower-timeframe security context state.
     :param chart_time: Current chart bar open time in ms.
@@ -775,8 +759,9 @@ def _get_confirmed_time(state: SecurityState, chart_time: int,
     the chart bar's close is left for the next chart bar rather than exposing a
     price from after that close.
 
-    Falls back to the arithmetic period grid only when the child's bars are not
-    loaded (live streams, unit tests without a feed).
+    A live stream has no bars to look up, so its intraday and daily targets come
+    from the schedule (:class:`LiveBarGrid`). The arithmetic period grid is left for
+    its longer timeframes and for unit tests without a feed.
 
     :param state: Security context state
     :param chart_time: Current chart bar time in milliseconds
@@ -835,6 +820,10 @@ def _get_confirmed_time(state: SecurityState, chart_time: int,
         if ptr >= 0 and closes[ptr] <= asof:
             return opens[ptr]
         return state.last_confirmed
+
+    grid = state.live_grid
+    if grid is not None and grid.confirms_by_schedule:
+        return grid.last_closed(asof)
 
     if state.same_timeframe:
         # A chart bar and its same-time security bar close at the same instant,
@@ -1426,39 +1415,6 @@ def prepare_developing_batch(state: SecurityState, spec: DevBatchSpec,
     state.batch_capacity = min(2 * chart_bar_count + 1, RING_RUNAHEAD_ENTRIES * 2)
     state.batch_arena = state.batch_capacity * _BATCH_ARENA_PER_ENTRY
     return True
-
-
-def _next_civil_period_open(modifier: str, current_ms: int, tz: ZoneInfo) -> int:
-    """
-    Open time (ms) of the civil period immediately following the one that
-    contains ``current_ms``, for a single-period daily/weekly/monthly chart.
-
-    The next local calendar boundary (next day's midnight, next Monday, or the
-    first of next month) is constructed *directly* in ``tz`` and then converted
-    back to epoch ms — never by adding a fixed 24h / 7d / nominal-month delta —
-    so the result is correct across DST transitions and variable month lengths.
-    Used to window LTF intrabars into a D/W/M chart bar's own period
-    ``[T, next_open)`` (the caller targets ``next_open - 1``).
-
-    :param modifier: Chart timeframe modifier, one of ``'D'``, ``'W'``, ``'M'``.
-    :param current_ms: The chart bar's open time in milliseconds.
-    :param tz: The chart's timezone (defines where the civil boundary falls).
-    :return: The next civil period's open time in milliseconds.
-    """
-    cur = datetime.fromtimestamp(current_ms / 1000, tz)
-    if modifier == 'D':
-        nd = cur.date() + timedelta(days=1)
-        nxt = datetime(nd.year, nd.month, nd.day, tzinfo=tz)
-    elif modifier == 'W':
-        # Anchor to the bar's Monday, then step a full week — robust even if the
-        # bar open is not exactly the Monday boundary.
-        monday = cur.date() - timedelta(days=cur.weekday())
-        nd = monday + timedelta(days=7)
-        nxt = datetime(nd.year, nd.month, nd.day, tzinfo=tz)
-    else:  # 'M'
-        year, month = (cur.year + 1, 1) if cur.month == 12 else (cur.year, cur.month + 1)
-        nxt = datetime(year, month, 1, tzinfo=tz)
-    return int(nxt.timestamp()) * 1000
 
 
 # Types a chart-served context may hand back as the very object the chart
@@ -2160,7 +2116,7 @@ def create_chart_protocol(
             flags |= FLAG_MORE_STEPS
         else:
             flags &= ~FLAG_MORE_STEPS
-        sync_block.set_flags(sec_id, flags)
+        sync_block.set_flags(sec_id, flags & ~(FLAG_ROUND_EMPTY | FLAG_ROUND_SHORT))
         sync_block.set_round_context(sec_id, round_state['tick'],
                                      round_state['sched_next_open'])
         state.data_ready.clear()
@@ -2395,7 +2351,16 @@ def create_chart_protocol(
             # loop runs every feed bar with ``bar_open <= target`` and the
             # last per-intrabar write wins, so the target IS the merge rule:
             # the bar's period end for OFF, the bar's open for ON.
-            if state.lookahead is Lookahead.ON:
+            if state.live_grid is not None:
+                target_time = state.live_grid.last_closed(chart_asof(
+                    state, chart_time, round_state['next_time'],
+                    0 if lib.barstate.isconfirmed else round_state['tick']))
+                if state.lookahead is Lookahead.ON:
+                    first = state.live_grid.last_opened(chart_time)
+                    # The first intrabar of a developing chart bar may still be open
+                    if lib.barstate.isconfirmed or first < target_time:
+                        target_time = first
+            elif state.lookahead is Lookahead.ON:
                 target_time = chart_time
                 # Prefix skip: a chart bar opening before the LTF feed's first
                 # bar has no intrabar to merge — TradingView returns ``na``
@@ -2420,27 +2385,9 @@ def create_chart_protocol(
                     _settle_no_round(sec_id, state)
                     return
                 target_time = state.bar_opens[idx]
-            elif (state.chart_dwm_modifier and state.chart_resampler is not None
-                    and state.chart_resampler.get_bar_time(chart_time, state.tz)
-                    == chart_time):
-                # Single-period civil D/W/M chart bar: no fixed arithmetic
-                # span (``chart_off`` is 0) — target the civil period end.
-                target_time = _next_civil_period_open(
-                    state.chart_dwm_modifier, chart_time, state.tz) - 1
             else:
-                target_time = chart_time + state.chart_off
-            # Live stream with no static file: a developing chart bar's period
-            # end lies in the future, so clamp to the last surely-closed
-            # intrabar instead. The round's fixed tick, not a fresh clock read:
-            # a peer whose target was set microseconds earlier must not be asked
-            # for a bar it was never targeted at in this round.
-            if (state.bar_closes is None and state.is_live
-                    and not lib.barstate.isconfirmed and state.plain_ltf_span_ms):
-                now_ms = round_state['tick']
-                elapsed_close = (now_ms // state.plain_ltf_span_ms
-                                 ) * state.plain_ltf_span_ms - 1
-                if elapsed_close < target_time:
-                    target_time = elapsed_close
+                # An empty static feed: there is no intrabar to run
+                target_time = chart_time
             state.ltf_skip = False
             state.new_period = True
             sync_block.set_target_time(sec_id, target_time)
@@ -2457,13 +2404,10 @@ def create_chart_protocol(
             # flows through the same path and yields full closed periods.
             if state.ltf_live_stream:
                 period_start = chart_time
-                if (state.chart_dwm_modifier and state.chart_resampler is not None
-                        and state.chart_resampler.get_bar_time(chart_time, state.tz)
-                        == chart_time):
-                    period_end_exclusive = _next_civil_period_open(
-                        state.chart_dwm_modifier, chart_time, state.tz)
-                else:
-                    period_end_exclusive = chart_time + state.chart_off + 1
+                # The bar's scheduled close, also while the bar develops: a daily
+                # bar of a stock ends with its session, not at midnight
+                period_end_exclusive = chart_asof(
+                    state, chart_time, round_state['next_time'])
                 ltf_flags = sync_block.get_flags(sec_id) & ~(
                     FLAG_IS_DEVELOPING | FLAG_CLOSED_OVERRIDE
                 )
@@ -2808,10 +2752,8 @@ def create_chart_protocol(
             # That flow reads the child's own feed up to every period it
             # confirms, which is the prefill's whole job: at the live transition
             # there is nothing left before the containing period that the closed
-            # steps do not deliver. A prefill there would be a round that runs no
-            # bar, and such a round publishes ``na``. MEASURED live on
-            # BINANCE:BTC/USDT@60 with a ``"D"`` context: yesterday's close
-            # turned into ``na`` from the first realtime tick of the day on.
+            # steps do not deliver, and a prefill there would be a round that
+            # runs no bar.
             state.htf_prefilled = True
 
         # Closed-only flow (historical / lookahead_off / lookahead_last_closed)
@@ -2857,7 +2799,14 @@ def create_chart_protocol(
                 state.needs_wait = False
             return
 
-        if target_time > state.last_confirmed:
+        # A live round can end before its target's bar arrives (a venue that
+        # publishes the close late). The target is then asked for again on every
+        # chart bar, which costs no wait (see ``security_process_main``), until the
+        # bar or a later one is there: without that the value would stay one bar
+        # behind until the context's next period.
+        overdue = (state.live_grid is not None and target_time == state.last_confirmed
+                   and bool(sync_block.get_flags(sec_id) & FLAG_ROUND_SHORT))
+        if target_time > state.last_confirmed or overdue:
             state.last_confirmed = target_time
             state.new_period = True
             # Make sure no stale developing/override flag leaks across modes.
@@ -2989,6 +2938,10 @@ def create_chart_protocol(
         inline = sec_id in same_context_ids and sec_id not in consumed_ids
         if not inline:
             _wait_with_liveness(state.data_ready, sec_id, sec_processes, failed_children)
+            if state.new_period and sync_block.get_flags(driver.sec_id) & FLAG_ROUND_EMPTY:
+                # The round found no bar to run, so this chart bar opens no fresh
+                # period: ``gaps_off`` keeps the last value, ``gaps_on`` gives ``na``
+                state.new_period = False
 
         if not state.is_ltf and not state.new_period:
             # gaps_on emits ``na`` between HTF closes (Pine semantics).
@@ -3879,6 +3832,9 @@ _DAY_MS = 86_400_000
 _DWM_PROBE_DAYS = 400
 # Upper bound of the break scan: no market closes for more than a week.
 _BREAK_SCAN_DAYS = 9
+# Upper bound of the backward search for the last session: a suspended market or a long
+# holiday in the corrections can stay closed for weeks.
+_SESSION_SCAN_DAYS = 400
 
 
 def _needs_session_anchor(
@@ -4785,6 +4741,251 @@ def dwm_session_close(open_ms: int, period_end: int, cal: BarCalendar) -> int:
     return period_end
 
 
+def _last_session(ms: int, cal: BarCalendar) -> tuple[int, int]:
+    """
+    The last scheduled session that had opened by ``ms``.
+
+    The backward counterpart of :func:`break_end_after`.
+
+    :param ms: Base instant in epoch ms.
+    :param cal: The security's calendar.
+    :return: The session's open, and the latest instant at or before ``ms`` inside it:
+        ``ms`` itself while it trades, else its last millisecond. ``ms`` twice without a
+        schedule or with no session in reach.
+    """
+    if not cal.opening_hours:
+        return ms, ms
+    from .resampler import crosses_midnight
+    base = datetime.fromtimestamp(ms / 1000, tz=cal.tz).date()
+    for offset in range(_SESSION_SCAN_DAYS):
+        day = base - timedelta(days=offset)
+        weekday = day.weekday()
+        best: tuple[int, int] | None = None
+        for interval in _day_hours(day, cal):
+            if interval.day != weekday:
+                continue
+            start = int(datetime.combine(day, interval.start, tzinfo=cal.tz).timestamp() * 1000)
+            if start > ms:
+                continue
+            end_day = day + timedelta(days=crosses_midnight(interval.start, interval.end))
+            end = _exclusive_session_end(int(datetime.combine(
+                end_day, interval.end, tzinfo=cal.tz).timestamp() * 1000), cal.tz)
+            last = min(end - 1, ms)
+            if best is None or last > best[1]:
+                best = start, last
+        if best is not None:
+            return best
+    return ms, ms
+
+
+def _first_session_open(day: date, cal: BarCalendar) -> int | None:
+    """
+    Open of the first session of the trading day ``day``, its corrections applied.
+
+    :param day: The trading day.
+    :param cal: The security's calendar.
+    :return: The open in epoch ms, ``None`` when the day does not trade.
+    """
+    from .resampler import rolls_trading_day
+    return min((int(datetime.combine(
+        day - timedelta(days=rolls_trading_day(iv.start, iv.end)), iv.start,
+        tzinfo=cal.tz).timestamp() * 1000)
+        for iv in _trading_day_end_hours(day, cal)), default=None)
+
+
+@dataclass(slots=True)
+class LiveBarGrid:
+    """
+    Where the bars of a live-streamed context open and close, by its schedule.
+
+    A file-backed context pairs its real bars with the chart (``SecurityState.bar_opens``);
+    a stream's bars are not known in advance. The schedule gives the same answer for every
+    bar that trades, and never names one in a closed market, which no stream would deliver.
+
+    On a date a correction opens off the weekly intraday grid (a 09:30 stock opening at
+    11:00, 60-minute bars) the schedule leaves two grids: a feed can keep the weekly one
+    (10:30, 11:30, as :class:`~pynecore.core.resampler.Resampler` does) or count from the
+    day's own open (11:00, 12:00). The later bar of the two is the answer then. As a
+    target it takes in every bar that qualifies on either grid and none that does not.
+
+    :ivar calendar: The context's own trading schedule.
+    :ivar timeframe: The context's timeframe.
+    :ivar confirms_by_schedule: Whether the closed-bar flow takes its target from here:
+        intraday and single-day bars. A weekly, monthly or multi-day stream keeps
+        confirming at the next period's open.
+    """
+    calendar: BarCalendar
+    timeframe: str
+    confirms_by_schedule: bool
+    _resampler: 'Resampler'
+    _anchors: 'tuple[Any, ...]'
+    _modifier: str
+    _multiplier: int
+
+    @classmethod
+    def of(cls, si: 'SymInfo | None', timeframe: str, tz: ZoneInfo) -> 'LiveBarGrid':
+        """
+        The grid of one context.
+
+        :param si: The context's own ``SymInfo``.
+        :param timeframe: Its resolved timeframe.
+        :param tz: The timezone used when the ``SymInfo`` names none.
+        """
+        from ..lib import timeframe as tf_module
+        from .resampler import Resampler
+        # noinspection PyProtectedMember
+        modifier, multiplier = tf_module._process_tf(timeframe)
+        return cls(
+            calendar=chart_bar_calendar(si, tz),
+            timeframe=timeframe,
+            confirms_by_schedule=(modifier not in ('D', 'W', 'M')
+                                  or (modifier == 'D' and multiplier == 1)),
+            _resampler=Resampler.get_resampler(timeframe),
+            _anchors=resolve_session_anchor(si, timeframe, tz),
+            _modifier=modifier,
+            _multiplier=multiplier,
+        )
+
+    def last_opened(self, ms: int) -> int:
+        """
+        Open of the last bar that had opened by ``ms``.
+
+        :param ms: An instant in epoch ms.
+        :return: The bar's open in epoch ms.
+        """
+        return max(self._bars_of(_last_session(ms, self.calendar)[1]))
+
+    def last_closed(self, asof: int) -> int:
+        """
+        Open of the last bar whose scheduled close is at or before ``asof``.
+
+        :param asof: The consumer's as-of instant in epoch ms.
+        :return: The bar's open in epoch ms.
+        """
+        probe = asof - 1
+        while True:
+            session_open, instant = _last_session(probe, self.calendar)
+            bars = self._bars_of(instant)
+            closed = [bar_open for bar_open in bars if actual_bar_close(
+                bar_open, 0, self.calendar, self.timeframe) <= asof]
+            if closed:
+                return max(closed)
+            # A daily bar can be stamped after a session that opened early on that day
+            bar_open = max(bars)
+            probe = (bar_open if bar_open <= instant else session_open) - 1
+
+    def is_certain(self, bar_open: int) -> bool:
+        """
+        Whether a traded bar opens at ``bar_open`` whichever grid the feed keeps.
+
+        The weekly slot a corrected open falls into starts in the closed market: a feed
+        counting from the day's own open never delivers it, so it is not worth a wait.
+
+        :param bar_open: A bar open this grid answered with, in epoch ms.
+        :return: ``False`` for the weekly slot before a corrected open.
+        """
+        if not self.calendar.corrections:
+            return True
+        # The slot can start before an evening open, on the trading day before the bar's
+        origin = self._own_origin(
+            actual_bar_close(bar_open, 0, self.calendar, self.timeframe) - 1)
+        return origin is None or bar_open >= origin
+
+    def is_due(self, bar_open: int, forming_open: int | None) -> bool | None:
+        """
+        Whether the feed is going to deliver the bar at ``bar_open``.
+
+        The bar the feed is forming tells which grid it keeps: only a feed on the weekly
+        grid forms one at a weekly slot.
+
+        :param bar_open: A bar open this grid answered with, in epoch ms.
+        :param forming_open: Open of the bar the feed is forming, ``None`` when it shows none.
+        :return: ``None`` when nothing decides it: the weekly slot before a corrected open,
+            and a feed that has formed no bar since.
+        """
+        if self.is_certain(bar_open):
+            return True
+        if forming_open is None or forming_open < bar_open:
+            return None
+        return forming_open == bar_open or self._bar_of(forming_open) == forming_open
+
+    def _bars_of(self, instant: int) -> tuple[int, ...]:
+        """
+        Opens of the bars that can hold a traded instant, one per possible grid.
+
+        :param instant: An instant inside a session, in epoch ms.
+        :return: The weekly grid's bar, then the one counted from the day's own open when
+            a correction moved it off that grid.
+        """
+        bar_open = self._bar_of(instant)
+        origin = self._own_origin(instant)
+        if origin is None or instant < origin:
+            return (bar_open,)
+        from ..lib import timeframe as tf_module
+        # noinspection PyProtectedMember
+        span_ms = tf_module._in_seconds(self.timeframe) * 1000
+        return bar_open, instant - (instant - origin) % span_ms
+
+    def _own_origin(self, instant: int) -> int | None:
+        """
+        Open of a corrected trading day that the weekly intraday grid has no bar at.
+
+        :param instant: An instant of the trading day, in epoch ms.
+        :return: The day's first open in epoch ms, ``None`` when the weekly grid holds.
+        """
+        cal = self.calendar
+        if not cal.corrections or self._modifier in ('D', 'W', 'M'):
+            return None
+        from .resampler import overnight_opens, trading_day
+        day = trading_day(instant / 1000, cal.tz, overnight_opens(
+            list(cal.opening_hours), list(cal.session_starts) or None))
+        if not self._is_corrected(day):
+            return None
+        first_open = _first_session_open(day, cal)
+        if first_open is None or self._bar_of(first_open) == first_open:
+            return None
+        # The usual open can lie off the grid too (17:05 on a grid from 17:00)
+        if first_open == _first_session_open(day, replace(cal, corrections=None)):
+            return None
+        return first_open
+
+    def _is_corrected(self, day: date) -> bool:
+        """Whether a correction can set the hours of the trading day ``day``."""
+        corrections = self.calendar.corrections
+        if not corrections:
+            return False
+        return (corrections.get(day) is not None
+                or corrections.get(day - timedelta(days=1)) is not None)
+
+    def _bar_of(self, instant: int) -> int:
+        """
+        Open of the weekly grid's bar that holds a traded instant.
+
+        The daily and longer grid follows the weekly template, so an instant a corrected
+        date trades outside the template's hours would land in a neighboring day's bar.
+        The trading day's own scheduled open selects the bar instead.
+
+        :param instant: An instant inside a session, in epoch ms.
+        :return: The bar's open in epoch ms.
+        """
+        starts, _tz, hours, corrections = self._anchors
+        cal = self.calendar
+        first_open: int | None = None
+        if starts and self._modifier in ('D', 'W', 'M'):
+            from .resampler import overnight_opens, scheduled_day_open_sec, trading_day
+            overnight = overnight_opens(hours, starts)
+            day = trading_day(instant / 1000, cal.tz, overnight)
+            scheduled = scheduled_day_open_sec(day, cal.tz, starts, overnight)
+            if scheduled is not None:
+                instant = scheduled * 1000
+            if self._modifier == 'D' and self._multiplier == 1 and self._is_corrected(day):
+                first_open = _first_session_open(day, cal)
+        bar_open = self._resampler.get_bar_time(
+            instant, cal.tz, starts, hours, cal.grid_mode, corrections=corrections)
+        # A day that opens late, or one only a correction trades on, starts its bar there
+        return bar_open if first_open is None else max(bar_open, first_open)
+
+
 def _is_dense_feed(reader: OHLCVReader, real_bar_count: int, period_sec: int) -> bool:
     """
     Decide whether a feed's real bars tile the requested timeframe grid.
@@ -5065,19 +5266,9 @@ def setup_security_states(
     # open counts as the new period's first bar. D/W/M chart bars are
     # session-aligned by construction and need no offset.
     # noinspection PyProtectedMember
-    chart_mod, chart_mult = tf_module._process_tf(chart_timeframe)
+    chart_mod, _ = tf_module._process_tf(chart_timeframe)
     chart_off = (tf_module._in_seconds(chart_timeframe) * 1000 - 1
                  if chart_mod in ('', 'S') else 0)
-
-    # Single-period civil daily/weekly/monthly chart: the LTF window cannot use
-    # the (zero) ``chart_off`` span; ``__sec_signal__`` instead targets the
-    # chart bar's civil period end via this resampler. Multi-period and
-    # intraday charts keep the ``chart_off`` path. Only attached to LTF states.
-    chart_ltf_resampler = None
-    chart_ltf_modifier = ''
-    if chart_mod in ('D', 'W', 'M') and chart_mult == 1:
-        chart_ltf_resampler = Resampler.get_resampler(chart_timeframe)
-        chart_ltf_modifier = chart_mod
 
     # Every spelling of the chart instrument, for the same-symbol gating below:
     # bare (``syminfo.ticker``), exchange qualified (``syminfo.tickerid``, the
@@ -5211,8 +5402,6 @@ def setup_security_states(
             tz=tz,
             is_ltf=is_ltf,
             plain_ltf=plain_ltf,
-            plain_ltf_span_ms=(tf_module._in_seconds(timeframe) * 1000
-                               if plain_ltf else 0),
             lookahead=lookahead_mode,
             gaps_pending=gaps_pending,
             htf_aggregator=htf_aggregator,
@@ -5230,8 +5419,6 @@ def setup_security_states(
             always_read=bool(ctx.get('always_read', False)),
             signal_per_bar=bool(ctx.get('signal_per_bar', False)),
             closed_shift=bool(ctx.get('closed_shift', False)),
-            chart_resampler=chart_ltf_resampler if (is_ltf or plain_ltf) else None,
-            chart_dwm_modifier=chart_ltf_modifier if (is_ltf or plain_ltf) else '',
         )
         # data_ready starts SET so reads before first signal return na (via result_size=0)
         state.data_ready.set()

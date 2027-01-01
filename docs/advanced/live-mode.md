@@ -212,27 +212,30 @@ stream.
 ### A close that comes late
 
 A chart bar waits for the closed bar of its period of each context that follows the
-provider's stream.  The stream usually delivers it within seconds, but a venue may publish
-a closed bar late.  The chart bar first waits a grace for the stream: half the context's
-period, kept between 15 and 30 seconds.  Past the grace it goes on waiting and queries the
-provider's history for the bar at once, then again after each query that found nothing,
-with a pause of 2 seconds that doubles up to 30 seconds.  The wait is bounded by a budget
-of a quarter of the context's period, kept between 2 and 10 minutes and counted from the
-start of the chart bar's wait:
+provider's stream.  Which bar that is comes from the symbol's own trading hours, so a chart
+never waits for a bar of a closed market: until the first bar of a session closes, the
+context keeps the last value of the session before, as in a backtest.
+
+The stream usually delivers the bar within seconds, but a venue may publish it late.  The
+chart bar first waits a grace for the stream: half the context's period, kept between 15 and
+30 seconds.  Past the grace it goes on waiting and queries the provider's history for the bar
+at once, then again after each query that found nothing, with a pause of 2 seconds that
+doubles up to 30 seconds.  The wait is bounded by a budget of a quarter of the context's
+period, kept between 2 and 10 minutes and counted from the start of the chart bar's wait:
 
 | What arrives                                   | Result                                                          |
 |------------------------------------------------|-----------------------------------------------------------------|
 | The bar, from the stream or from the history   | The chart bar gets its real value                               |
 | A later bar from the history, without this one | The period had no bar: the same as any period without trades    |
-| Nothing within the budget                      | The chart bar completes with `na` for it, with one warning      |
+| Nothing within the budget                      | The chart bar keeps the last known value, with one warning      |
 
 While the context's feed stays silent, the next chart bars wait only the grace, not the
 budget again, and give no new warning; the next closed bar that arrives re-arms the full
-budget.  A value once given to a chart bar is never revised, even if the missing bar
-arrives later: a chart bar never looks into the future.  A backtest run later, on a history
-that holds the bar the live wait missed, can therefore differ from the live run at that
-chart bar.  The final intrabar of a `request.security_lower_tf()` window is waited for the
-same way.
+budget.  The chart bars after that one take the missing bar over as soon as it arrives.  A
+value once given to a chart bar is never revised: a chart bar never looks into the future.  A
+backtest run later, on a history that holds the bar the live wait missed, can therefore
+differ from the live run at that chart bar.  The final intrabar of a
+`request.security_lower_tf()` window is waited for the same way.
 
 ## Output
 

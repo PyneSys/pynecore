@@ -790,6 +790,35 @@ def __test_without_series_rollback_buffer_corrupts__():
         h.cleanup()
 
 
+def __test_straddling_intrabar_continues_the_series_in_the_next_chart_bar__():
+    """An intrabar that closes in the next chart bar joins it under its own index.
+
+    It forms in the first chart bar as the live last element and is dropped when that bar
+    closes. The next chart bar shows it again, before its own open, and then its close.
+    A skipped index would repeat the last value in the series.
+    """
+    h = _RealSeriesHarness(roll_series=True)
+    try:
+        c = h.collector()
+        chart = LTF + LTF // 2
+        straddler, third = T + LTF, T + 2 * LTF
+        first_end, second_end = T + chart, T + 2 * chart
+        assert c.process_round(T, first_end, [_Bar.at(T, 1.0)], _Bar.at(straddler, 2.0),
+                               chart_confirmed=False) == [1.0, 3.0]
+        assert c.process_round(T, first_end, [], None, chart_confirmed=True) == [1.0]
+
+        assert c.process_round(first_end, second_end, [], _Bar.at(straddler, 2.25),
+                               chart_confirmed=False, window_open=straddler) == [3.25]
+        assert c.process_round(first_end, second_end, [_Bar.at(straddler, 2.5)],
+                               _Bar.at(third, 4.0), chart_confirmed=False,
+                               window_open=straddler) == [3.5, 7.5]
+        assert c.process_round(first_end, second_end, [_Bar.at(third, 5.0)], None,
+                               chart_confirmed=True) == [3.5, 8.5]
+        assert c.bar_index == 2 and len(h.series) == 3
+    finally:
+        h.cleanup()
+
+
 # ── Builtin-machine rollback across a provisional chain ──────────────────────
 # The baseline is the state after the latest CONFIRMED intrabar, and every
 # provisional and developing intrabar run since advances the builtin machines by

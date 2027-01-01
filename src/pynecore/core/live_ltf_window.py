@@ -32,7 +32,7 @@ developing" invariant in one place.
 The child must still *execute* every LTF bar it needs to maintain expression
 history (e.g. a ``ta.sma`` inside the LTF expression); only array *membership*
 is bounded by the chart period, so the child appends to this accumulator only
-for intrabars inside ``[period_start, period_end)``.
+for intrabars that close inside the chart bar, plus the one still forming in it.
 """
 
 from typing import Any

@@ -3502,7 +3502,7 @@ class ScriptRunner:
 
                 from .security import (
                     setup_security_states, create_chart_protocol,
-                    inject_protocol, cleanup_shared_memory, Lookahead,
+                    inject_protocol, cleanup_shared_memory, Lookahead, LiveBarGrid,
                     load_htf_bar_opens, load_ltf_first_ms, watch_security_child,
                     batch_eligible, plan_historical_batch,
                     dev_batch_eligible, prepare_developing_batch, dev_skip_active,
@@ -4063,12 +4063,15 @@ class ScriptRunner:
                             # ahead of the chart.
                             _chart_ring_capacity = sec_state.batch_capacity
                             _chart_ring_arena = sec_state.batch_arena
-                    elif sec_state.is_ltf:
+                    else:
+                        sec_state.live_grid = LiveBarGrid.of(
+                            data_source.syminfo or self._sec_syminfos.get(sid),
+                            str(sec_state.timeframe), self.tz)
                         # Live streaming LTF: no static first bar to load, so the
                         # subprocess pulls intrabars from its own streamer and
                         # ``__sec_signal__`` drives the LTF-window path for every
                         # round (warmup replay and live alike).
-                        sec_state.ltf_live_stream = True
+                        sec_state.ltf_live_stream = sec_state.is_ltf
                     prepared = (data_source, _chart_ring_capacity, _chart_ring_arena,
                                 sec_state.dev_batch_spec)
                     _sec_prepared[sid] = prepared
@@ -4265,8 +4268,6 @@ class ScriptRunner:
                         chart_seconds = tf_module._in_seconds(current_chart_tf)
                         plain_ltf = 0 < sec_seconds < chart_seconds
                     sec_state.plain_ltf = plain_ltf
-                    sec_state.plain_ltf_span_ms = (
-                        sec_seconds * 1000 if plain_ltf else 0)  # noqa - bound above when plain_ltf
                     if same_tf or plain_ltf:
                         sec_state.resampler = None
                     elif sec_state.resampler is None:
@@ -4310,17 +4311,6 @@ class ScriptRunner:
                          sec_state.session_opening_hours,
                          sec_state.session_corrections) = (
                             resolve_session_anchor(si, resolved_tf, self.tz))
-                    if plain_ltf and sec_state.chart_resampler is None:
-                        # Single-period civil D/W/M chart: the LTF target needs
-                        # the chart bar's civil period end (setup only attaches
-                        # this for static ``is_ltf`` contexts).
-                        from ..lib import timeframe as tf_module
-                        from .resampler import Resampler
-                        chart_mod, chart_mult = tf_module._process_tf(current_chart_tf)
-                        if chart_mod in ('D', 'W', 'M') and chart_mult == 1:
-                            sec_state.chart_resampler = (
-                                Resampler.get_resampler(current_chart_tf))
-                            sec_state.chart_dwm_modifier = chart_mod
                     # Now that the real symbol/timeframe are known, decide
                     # whether the live HTF transport applies. ``setup_security_states``
                     # built the aggregator under the assumption ``sym is None``

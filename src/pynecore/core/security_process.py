@@ -70,17 +70,17 @@ from typing import TYPE_CHECKING, Any, Callable, Iterator
 
 from ..types.na import set_bool_na
 from .security_shm import (
-    SyncBlock, ResultBlock, write_na, FRONTIER_INF,
+    SyncBlock, ResultBlock, FRONTIER_INF,
     FLAG_IS_DEVELOPING, FLAG_CLOSED_OVERRIDE, FLAG_DEV_HISTORICAL,
     FLAG_MORE_STEPS, FLAG_BATCH_ROUND, FLAG_DEV_BATCH_ROUND, FLAG_CLOSED_FROM_FEED,
-    RING_RESUME_ENTRIES, RING_RUNAHEAD_ENTRIES, is_ltf_window,
+    FLAG_ROUND_EMPTY, FLAG_ROUND_SHORT, RING_RESUME_ENTRIES, RING_RUNAHEAD_ENTRIES, is_ltf_window,
     is_ltf_chart_developing, is_ltf_live_phase,
 )
 from .error_location import coded, site_of
 from .errors import PyneError, RUNTIME_ROOTS
 from ..errorcodes import ProviderUnavailableError
 from .security import (
-    BarCalendar, DEV_BATCH_CLOSED, DEV_BATCH_CLOSED_FROM_FEED, DEV_BATCH_DEVELOPING,
+    BarCalendar, LiveBarGrid, DEV_BATCH_CLOSED, DEV_BATCH_CLOSED_FROM_FEED, DEV_BATCH_DEVELOPING,
     actual_bar_close, calendar_session_anchors,
     create_security_protocol, inject_protocol, iter_dev_batch_records,
     same_calendar,
@@ -422,6 +422,8 @@ def _collect_in_period_intrabars(
         wait_for_bars: 'Callable[[float], list[OHLCV]]',
         ingest: 'Callable[[OHLCV], None]',
         *,
+        final_open: int | None = None,
+        close_of: 'Callable[[OHLCV], int] | None' = None,
         retry: '_LateCloseRetry | None' = None,
         stopped: 'Callable[[], bool] | None' = None,
         now: 'Callable[[], float] | None' = None,
@@ -429,9 +431,10 @@ def _collect_in_period_intrabars(
     """Collect a chart period's closed intrabars, blocking (bounded) for a lagging
     final intrabar on a confirmed chart bar.
 
-    Advances ``next_idx`` through ``bar_buffer`` collecting every closed intrabar
-    inside ``[period_start, period_end_exclusive)`` (future-period bars are left
-    for the next round). On a developing chart bar the partial collection is
+    Advances ``next_idx`` through ``bar_buffer`` collecting every intrabar that closes
+    by ``period_end_exclusive``. A bar closing later is left for a later round, even one
+    opening inside this period (a 2-minute intrabar on a 3-minute chart): its close is a
+    price from after the chart bar's end. On a developing chart bar the partial collection is
     returned at once. On a confirmed chart bar the published array must be the
     FULL closed period, so when the final in-period intrabar
     (``ts >= period_end_exclusive - ltf_span_ms``) is still missing the loop waits
@@ -458,12 +461,18 @@ def _collect_in_period_intrabars(
     :param period_end_exclusive: Exclusive end of the chart period, in ms.
     :param ltf_span_ms: One LTF intrabar span, in ms (defines the final-intrabar
         open as ``period_end_exclusive - ltf_span_ms``).
-    :param chart_developing: True for a forming chart bar (return the partial
-        collection without waiting), False for a confirmed one.
+    :param chart_developing: True to return the partial collection without waiting
+        (a forming chart bar), False for a confirmed chart bar.
     :param grace_seconds: Maximum seconds to block for the lagging final intrabar.
     :param wait_for_bars: ``(timeout) -> list[OHLCV]`` blocking wait on the
         streamer, up to ``timeout`` seconds.
     :param ingest: ``(bar) -> None`` appends a streamer bar into ``bar_buffer``.
+    :param final_open: Open of the last intrabar the schedule closes by the period's
+        end, ``None`` for the plain span above. A session can end before the period
+        does, and in a closed market it is an intrabar of an earlier period. An intrabar
+        that opens earlier but closes after it stands in its place.
+    :param close_of: ``(bar) -> int``: an intrabar's scheduled close in ms, ``None`` for
+        the plain span above.
     :param retry: The history retry that extends the wait past the grace, ``None``
         to end it there.
     :param stopped: ``() -> bool``: the run is shutting down, stop waiting. Checked
@@ -475,19 +484,26 @@ def _collect_in_period_intrabars(
     if now is None:
         now = monotonic
     collected: 'list[OHLCV]' = []
-    final_open = period_end_exclusive - ltf_span_ms
+    if final_open is None:
+        final_open = period_end_exclusive - ltf_span_ms
     deadline = now() + grace_seconds
     budget_deadline: float | None = None
+
+    def _closes_at(intrabar: 'OHLCV') -> int:
+        return intrabar.timestamp + ltf_span_ms if close_of is None else close_of(intrabar)
+
     while True:
         while next_idx < len(bar_buffer):
             _b = bar_buffer[next_idx]
-            if _b.timestamp >= period_end_exclusive:
+            if _closes_at(_b) > period_end_exclusive:
                 break
             collected.append(_b)
             next_idx += 1
         if chart_developing:
             break
-        if collected and collected[-1].timestamp >= final_open:
+        # Bars do not overlap: one closing after the final open is that bar, or stands in
+        # its place on a feed that keeps another grid
+        if next_idx and _closes_at(bar_buffer[next_idx - 1]) > final_open:
             break
         # A bar beyond this period is already buffered: the stream has advanced
         # past the period end, so the final in-period intrabar is genuinely
@@ -741,6 +757,31 @@ def _read_round_bar(
             wake_at = min(wake_at, t + _ROUND_WAIT_SLICE_SECONDS)
         for _bar in wait_for_bars(max(0.0, wake_at - t)):
             ingest(_bar)
+
+
+def _round_wait(grid: LiveBarGrid | None, forming: 'OHLCV | None', bar_open: int,
+                retry: _LateCloseRetry | None, *, last_chance: bool,
+                ) -> tuple[bool, _LateCloseRetry | None]:
+    """How a round waits for the closed bar at ``bar_open`` when the stream lacks it.
+
+    On a day that opens off the usual grid the stream may have no such bar. The bar it is
+    forming decides that; while it shows none, a wait costs the chart time for a bar that
+    may not exist, so only a round that would lose the bar for good waits, and only the
+    stream grace.
+
+    :param grid: The context's bar grid, ``None`` when every target is a bar of the feed.
+    :param forming: The bar the stream is forming, ``None`` when it shows none.
+    :param bar_open: Open of the last bar the round needs, in epoch ms.
+    :param retry: The context's history retry.
+    :param last_chance: No later round takes a late bar over: a lower-timeframe value
+        belongs to this one chart bar.
+    :return: Whether to wait, and the history retry that extends the wait past the grace.
+    """
+    due = True if grid is None else grid.is_due(
+        bar_open, None if forming is None else forming.timestamp)
+    if due is None:
+        return last_chance, None
+    return due, retry if due else None
 
 
 def _heikinashi_step(prev_open: float | None, prev_close: float | None,
@@ -1002,8 +1043,8 @@ def security_process_main(
     # (``live_close_retry``). Set when the live cross-symbol path is
     # initialised below.
     live_bar_grace_seconds: float = 0.0
-    # Warmup horizon (ms): the instant the REST warmup ended. The live LTF-window
-    # path uses it to drop a still-forming warmup tail bar. Set in the live branch.
+    # Warmup horizon (ms): the instant the REST warmup ended. A warmup tail bar still
+    # forming then is dropped. Set in the live branch.
     warmup_horizon_ms: int = 0
     # Timestamp of a warmup tail bar a WS close refined in place (live path only).
     ws_refined_tail_ts: float | None = None
@@ -1593,8 +1634,10 @@ def security_process_main(
             return len(real_index_map) if real_index_map is not None else reader.size
         return len(bar_buffer)
 
-    # The window path below trims its own forming tail
-    if not is_ltf and live_streamer is not None and isinstance(data_source, PluginSymbol):
+    # Where the stream's bars open and close by the schedule
+    live_grid: LiveBarGrid | None = None
+    if live_streamer is not None and isinstance(data_source, PluginSymbol):
+        live_grid = LiveBarGrid.of(syminfo, data_source.timeframe, tz)
         last_warmup_ts = _drop_forming_rest_tail(
             bar_buffer, last_warmup_ts, ws_refined_tail_ts, warmup_horizon_ms,
             own_calendar, own_timeframe)
@@ -1611,8 +1654,10 @@ def security_process_main(
     ltf_span_ms = 0
     ltf_phase_live = False
     ltf_series_base_armed = False
+    # Open of the last final intrabar a round has already waited for
+    ltf_awaited_open = 0
     _ltf_round: 'Callable[[int], None] | None' = None
-    if (is_ltf and live_streamer is not None
+    if (is_ltf and live_streamer is not None and live_grid is not None
             and isinstance(data_source, PluginSymbol)):
         from pynecore.lib.timeframe import _in_seconds
         assert ltf_take_value is not None and ltf_publish is not None
@@ -1620,30 +1665,18 @@ def security_process_main(
         _take_value = ltf_take_value
         _publish = ltf_publish
         ltf_span_ms = int(_in_seconds(data_source.timeframe) * 1000)
+        _ltf_grid = live_grid
 
-        # The REST warmup may end on a still-forming tail bar. On the window
-        # path the developing intrabar must come ONLY from the live stream's
-        # developing slot (re-run per tick), never from the closed buffer — a
-        # forming tail left here would be consumed as a closed intrabar AND
-        # surface again via ``peek_developing_bar``. Drop any such tail; the live
-        # stream delivers it authoritatively (developing, then closed). Time
-        # eligibility (period not ended by the warmup horizon) is the primary,
-        # provider-agnostic test; the ``is_closed`` flag catches providers that
-        # stamp it explicitly. WS closes consumed during the catch-up drain are
-        # exempt: those bars were taken off the streamer queue and will not be
-        # redelivered, so popping them would permanently lose intrabars that
-        # closed during warmup. That covers both the equal-timestamp refinement
-        # of the REST tail (``ws_refined_tail_ts``) and any later closes appended
-        # past the REST tail (``timestamp > rest_warmup_tail_ts``) whose period
-        # end can fall after ``warmup_horizon_ms`` — the horizon was sampled
-        # before the warmup download, so a bar that closed mid-download would
-        # otherwise look future-dated and be dropped despite being authoritative.
-        rest_warmup_tail_ts = last_warmup_ts
-        while bar_buffer and bar_buffer[-1].timestamp != ws_refined_tail_ts and not (
-                rest_warmup_tail_ts is not None
-                and bar_buffer[-1].timestamp > rest_warmup_tail_ts) and (
-                not bar_buffer[-1].is_closed
-                or bar_buffer[-1].timestamp + ltf_span_ms > warmup_horizon_ms):
+        def _ltf_close_of(intrabar: 'OHLCV') -> int:
+            return actual_bar_close(intrabar.timestamp, 0, own_calendar, own_timeframe)
+
+        # On the window path the developing intrabar must come ONLY from the live
+        # stream's developing slot (re-run per tick), never from the closed buffer:
+        # a forming tail would be consumed as a closed intrabar AND surface again via
+        # ``peek_developing_bar``. The trim above goes by the scheduled close; a
+        # provider can also flag the bar itself. The stream's own closes, which
+        # would not be delivered again, always carry the closed flag.
+        while bar_buffer and not bar_buffer[-1].is_closed:
             bar_buffer.pop()
         last_warmup_ts = bar_buffer[-1].timestamp if bar_buffer else None
 
@@ -1686,7 +1719,7 @@ def security_process_main(
         )
 
         def _ltf_round(slot_flags: int) -> None:
-            nonlocal ltf_next_idx, ltf_phase_live, ltf_series_base_armed
+            nonlocal ltf_next_idx, ltf_phase_live, ltf_series_base_armed, ltf_awaited_open
             period_start = sync_block.get_target_time(sec_id)
             period_end_exclusive = sync_block.get_ltf_period_end(sec_id)
             chart_developing = is_ltf_chart_developing(slot_flags)
@@ -1706,18 +1739,39 @@ def security_process_main(
             for _sb in _streamer.pop_new_closed_bars():
                 _ingest_streamer_bar(_sb)
 
-            # Collect not-yet-consumed closed intrabars up to the period end
-            # (future-period bars are deferred). On a confirmed chart bar the
+            # Collect the not-yet-consumed intrabars that close by the period end
+            # (later ones are deferred). On a confirmed chart bar the
             # published array must be the FULL closed period, so wait (bounded)
             # for the final in-period intrabar if the streamer lags, then ask the
             # provider's history for it until the evidence budget is spent — a
             # no-op during warmup, where the REST bars are already buffered.
+            # In a closed market every period ends with the same final intrabar: one
+            # round waits for it, no later one does.
+            final_open = _ltf_grid.last_closed(period_end_exclusive)
+            window_waits, window_retry = False, None
+            if chart_confirmed and final_open > ltf_awaited_open:
+                window_waits, window_retry = _round_wait(
+                    _ltf_grid, _streamer.peek_developing_bar(), final_open,
+                    live_close_retry, last_chance=True)
+            if window_waits:
+                ltf_awaited_open = final_open
             collected, ltf_next_idx = _collect_in_period_intrabars(
                 bar_buffer, ltf_next_idx, period_end_exclusive, ltf_span_ms,
-                chart_developing, live_bar_grace_seconds,
+                not window_waits, live_bar_grace_seconds,
                 _streamer.wait_for_bars, _ingest_streamer_bar,
-                retry=live_close_retry, stopped=stop_event.is_set,
+                final_open=final_open, close_of=_ltf_close_of,
+                retry=window_retry, stopped=stop_event.is_set,
             )
+
+            # An intrabar belongs to the chart bar its close falls into. Only the last
+            # one opening before this bar can close inside it; the earlier bar's round
+            # left it in the buffer
+            window_open = period_start
+            for _b in reversed(collected):
+                if _b.timestamp < period_start:
+                    if _ltf_close_of(_b) > period_start:
+                        window_open = _b.timestamp
+                    break
 
             developing_bar: 'OHLCV | None' = None
             if chart_developing:
@@ -1726,13 +1780,13 @@ def security_process_main(
                 # intrabar is a live developing tail; a stale tick at/under it
                 # (e.g. a late forming update for an already-closed intrabar)
                 # would otherwise allocate a spurious new bar_index.
-                _last_collected_ms = (
-                    collected[-1].timestamp if collected else period_start - 1
-                )
+                _last_collected_ms = bar_buffer[ltf_next_idx - 1].timestamp if ltf_next_idx else -1
                 if _dev is not None:
                     _dev_ms = _dev.timestamp
-                    if _last_collected_ms < _dev_ms < period_end_exclusive:
+                    if (_last_collected_ms < _dev_ms < period_end_exclusive
+                            and _ltf_close_of(_dev) > period_start):
                         developing_bar = _dev
+                        window_open = min(window_open, _dev_ms)
                     else:
                         logger.debug(
                             "LTF developing tick ts=%d ms outside (%d, %d) — skipped",
@@ -1741,7 +1795,7 @@ def security_process_main(
 
             window_values = _ltf_collector.process_round(
                 period_start, period_end_exclusive, collected,
-                developing_bar, chart_confirmed=chart_confirmed,
+                developing_bar, chart_confirmed=chart_confirmed, window_open=window_open,
             )
             _publish(window_values)
 
@@ -2048,6 +2102,12 @@ def security_process_main(
 
     try:
         current_bar = 0
+        # Scheduled close of the bar that ran last, in whichever round: the next bar
+        # opens no earlier, so a target before it has nothing left to wait for
+        run_close: int | None = None
+        # The latest target a round has waited for. Asked for again, it is only
+        # looked up: that round has spent the wait already
+        awaited_target: int | None = None
         if reader is not None:
             # The frontier this producer starts with: its first bar has not been
             # published yet, so everything closing before that bar's close is
@@ -2305,8 +2365,8 @@ def security_process_main(
                 # upstream WS feed may publish the requested symbol's closed bar
                 # a few seconds after the chart symbol's close. The chart side
                 # has already advanced ``last_confirmed = target_time`` and will
-                # not re-signal this period, so we must block briefly until the
-                # bar arrives instead of falling through to ``write_na``. Past the
+                # not wait for this period again, so we must block briefly until the
+                # bar arrives instead of ending the round without it. Past the
                 # stream grace the wait goes on with history queries, bounded by
                 # the evidence budget (:class:`_LateCloseRetry`).
                 bars_run = False
@@ -2322,14 +2382,20 @@ def security_process_main(
                 )
                 ltf_prefix_len = 0
                 grace_deadline: float | None = None
-                if live_streamer is not None:
-                    grace_deadline = monotonic() + live_bar_grace_seconds
-                run_close: int | None = None
+                round_retry: _LateCloseRetry | None = None
+                if live_streamer is not None and (
+                        awaited_target is None or target_time > awaited_target):
+                    waits, round_retry = _round_wait(
+                        live_grid, live_streamer.peek_developing_bar(), target_time,
+                        live_close_retry, last_chance=plain_ltf)
+                    if waits:
+                        awaited_target = target_time
+                        grace_deadline = monotonic() + live_bar_grace_seconds
                 while True:
                     ohlcv_file_bar = _read_round_bar(
                         _read_bar, current_bar, target_time, run_close, grace_deadline,
                         live_streamer.wait_for_bars if live_streamer is not None else None,
-                        _ingest_streamer_bar, retry=live_close_retry,
+                        _ingest_streamer_bar, retry=round_retry,
                         stopped=stop_event.is_set)
                     if ohlcv_file_bar is None:
                         break
@@ -2350,7 +2416,13 @@ def security_process_main(
                     # The round's LAST bar releases the chart AT THE WRITE, not at
                     # the end of ``main()``: a peer read standing after the write
                     # must not be able to hold the chart up.
-                    sec_ctx.is_round_last = not next_open or next_open > target_time
+                    # A stream that has no next bar yet may still be late with the
+                    # round's target, and the chart must not read this bar's value
+                    # in its place.
+                    if next_open:
+                        sec_ctx.is_round_last = next_open > target_time
+                    else:
+                        sec_ctx.is_round_last = live_streamer is None or bar_close > target_time
 
                     total_bars = _current_total()
                     _set_lib_properties(_ha_apply(ohlcv_file_bar), current_bar, tz)
@@ -2408,12 +2480,18 @@ def security_process_main(
 
                 if is_ltf:
                     flush_fn(ltf_prefix_len)
-                elif not bars_run and not plain_ltf:
-                    # No bar of this feed ran, so no member wrote: each of them
-                    # publishes ``na``, exactly as a context served alone does.
-                    for _member in sec_ids:
-                        with result_locks[_member]:
-                            write_na(result_blocks[_member], sync_block)
+                else:
+                    # No bar ran: the result blocks keep the last value, as in a
+                    # backtest, and the chart learns that nothing new came. A lower
+                    # timeframe's value belongs to every chart bar either way.
+                    answer = FLAG_ROUND_EMPTY if not bars_run and not plain_ltf else 0
+                    # The stream holds neither the target nor a later bar, which
+                    # would prove that the target does not exist
+                    if (live_streamer is not None and ohlcv_file_bar is None
+                            and (run_close is None or run_close <= target_time)):
+                        answer |= FLAG_ROUND_SHORT
+                    if answer:
+                        sync_block.set_flags(sec_id, sync_block.get_flags(sec_id) | answer)
 
                 _release_round()
                 _end_round()

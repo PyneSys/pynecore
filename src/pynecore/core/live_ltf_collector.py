@@ -16,7 +16,9 @@ while a chart bar develops, the LTF array is the closed intrabars of
 live *last* element; at chart close it converges to the full closed period. The
 ``bar_index`` is the continuous LTF series index — it never rewinds at a
 chart-period boundary (only the window resets), so expression history such as a
-``ta.sma`` inside the LTF expression stays intact across periods.
+``ta.sma`` inside the LTF expression stays intact across periods. An intrabar that
+straddles a chart bar's close (a 2-minute intrabar on a 3-minute chart) belongs to the
+chart bar its close falls into, as in a backtest.
 
 Reordered feed (provisional rollover): a live feed can deliver the forming tick
 of intrabar ``N+1`` ahead of the late close of intrabar ``N`` (e.g. cTrader
@@ -120,6 +122,8 @@ class LiveLtfCollector:
 
         self._window = LiveLtfWindow()
         self._bar_index = start_bar_index
+        self._start_bar_index = start_bar_index
+        self._confirmed_index: int | None = None
         self._seen_any = False
         self._has_baseline = False
 
@@ -144,6 +148,23 @@ class LiveLtfCollector:
             self._bar_index += 1
         self._seen_any = True
         return self._bar_index
+
+    def _note_confirmed(self, bar_index: int) -> None:
+        """Record that the intrabar at ``bar_index`` ran as confirmed."""
+        if self._confirmed_index is None or bar_index > self._confirmed_index:
+            self._confirmed_index = bar_index
+
+    def _release_unconfirmed_indices(self) -> None:
+        """Give the indices of dropped intrabars back to the series.
+
+        A dropped intrabar left no value in the restored history. The next one has to
+        take its index: a skipped index would repeat the last value in every series.
+        """
+        if self._confirmed_index is None:
+            self._bar_index = self._start_bar_index
+            self._seen_any = False
+        else:
+            self._bar_index = self._confirmed_index
 
     def _ensure_baseline(self) -> None:
         """Save an initial baseline if none exists (process opened on a dev bar)."""
@@ -186,6 +207,7 @@ class LiveLtfCollector:
             self._restore_baseline()
             value = self._run_pending(slot, True)
             self._window.finalize_first_provisional(value)
+            self._note_confirmed(slot.bar_index)
             self._save_baseline()
             self._has_baseline = True
             drained = True
@@ -218,6 +240,8 @@ class LiveLtfCollector:
         closed_bars: Sequence[IntrabarLike],
         developing_bar: IntrabarLike | None,
         chart_confirmed: bool,
+        *,
+        window_open: int | None = None,
     ) -> list[Any]:
         """Advance one chart tick and return the published LTF array (a copy).
 
@@ -225,7 +249,7 @@ class LiveLtfCollector:
         already bounded above by ``period_end_exclusive`` by the caller — a bar
         belonging to a future chart period must be withheld until that period is
         current). Every closed intrabar is *run* to maintain expression history;
-        only those at or after ``period_start`` join the array. ``developing_bar``
+        only those at or after ``window_open`` join the array. ``developing_bar``
         is the currently-forming intrabar (``None`` when none is available, e.g.
         right at period open); it is processed only while the chart bar itself is
         still developing (``chart_confirmed`` is False).
@@ -235,9 +259,15 @@ class LiveLtfCollector:
         :param closed_bars: Newly available closed intrabars, time-ordered.
         :param developing_bar: The currently-developing intrabar, or ``None``.
         :param chart_confirmed: Whether the chart bar has closed (period complete).
+        :param window_open: Open of the first intrabar that belongs to the chart bar
+            (ms), ``None`` for ``period_start``. It lies before the chart bar's open
+            when that intrabar opened in the earlier chart bar and closes in this one.
         :return: A fresh list — closed + provisional values plus the developing
             tail, if any.
         """
+        if window_open is None:
+            window_open = period_start
+
         # ── Chart-period roll ──
         # The closing period's confirmed round always arrives (with its old
         # ``period_start``) before the first round of the next period, so the
@@ -268,6 +298,7 @@ class LiveLtfCollector:
                 self._restore_baseline()
                 value = self._run_intrabar(bar, self._developing.bar_index, True, False, False)
                 self._window.finalize_developing(value)
+                self._note_confirmed(self._developing.bar_index)
                 self._save_baseline()
                 self._has_baseline = True
                 self._developing = None
@@ -321,7 +352,7 @@ class LiveLtfCollector:
                     self._pending.append(self._developing)
                     self._developing = None
                 idx = self._advance_index()
-                in_period = period_start <= ts_ms < period_end_exclusive
+                in_period = window_open <= ts_ms < period_end_exclusive
                 if self._pending and in_period:
                     # A provider gap left an older provisional's close missing, so
                     # the drain could not empty the chain. This newer bar's value
@@ -343,6 +374,7 @@ class LiveLtfCollector:
                     value = self._run_intrabar(bar, idx, True, True, False)
                     if in_period:
                         self._window.append_closed(value)
+                    self._note_confirmed(idx)
                     self._save_baseline()
                     self._has_baseline = True
                     baseline_advanced = True
@@ -374,7 +406,9 @@ class LiveLtfCollector:
         # stalling the bot) — must not appear in a confirmed array. The discarded
         # runs also mutated the script's var state without saving a baseline, so
         # restore the post-confirmed baseline before dropping — otherwise the next
-        # period's intrabar would compound from the abandoned ticks. Then drop the
+        # period's intrabar would compound from the abandoned ticks. An intrabar that
+        # closes only in the next chart bar is dropped here as well, on every such
+        # chart bar: it joins that bar's array under its own index. Then drop the
         # tails and clear the rollover tracking so a late close in a later period
         # is treated as its own intrabar, not a re-finalization at a stale index.
         if chart_confirmed and (self._window.has_developing or self._window.has_provisional):
@@ -382,6 +416,7 @@ class LiveLtfCollector:
                 self._restore_baseline()
             self._window.drop_developing()
             self._window.drop_provisionals()
+            self._release_unconfirmed_indices()
             self._developing = None
             self._pending = []
             self._late_closes = {}
@@ -389,7 +424,7 @@ class LiveLtfCollector:
         # ── Developing intrabar (live last element) ──
         if not chart_confirmed and developing_bar is not None:
             ts_ms = developing_bar.timestamp
-            if period_start <= ts_ms < period_end_exclusive:
+            if window_open <= ts_ms < period_end_exclusive:
                 cur = self._developing
                 if cur is not None and ts_ms == cur.ts_ms:
                     # Another tick of the same developing intrabar: rewind to the

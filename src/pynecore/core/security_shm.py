@@ -151,6 +151,9 @@ FLAG_CLOSED_FROM_FEED = 0x800  # with FLAG_CLOSED_OVERRIDE: the chart's fold of 
                                # period is not the HTF bar (see ``DevelopingBar.exact``),
                                # so the subprocess takes the bar from its own feed when that
                                # holds it, the pushed OHLCV otherwise
+# The child's answers about a finished round; the chart clears both at every launch
+FLAG_ROUND_EMPTY = 0x1000  # no bar ran, so the result block still holds the last value
+FLAG_ROUND_SHORT = 0x2000  # the round's target bar has not arrived from the live stream
 
 
 def is_ltf_window(flags: int) -> bool:
