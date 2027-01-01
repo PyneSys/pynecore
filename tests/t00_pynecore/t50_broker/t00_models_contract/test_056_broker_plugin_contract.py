@@ -17,9 +17,13 @@ from pynecore.core.broker.models import (
     BracketAttachRejectContext,
     CancelDispositionOutcome,
     CapabilityLevel,
+    DispatchEnvelope,
+    EntryIntent,
     ExchangeCapabilities,
+    ExitIntent,
+    OrderType,
 )
-from pynecore.core.broker.disappearance import MISSING_PENDING_EXTRA
+from pynecore.core.broker.disappearance import MISSING_PENDING_EXTRA, OWN_CANCEL_EXTRA
 from pynecore.core.broker.exceptions import ExchangeConnectionError, VenueWritesQuarantinedError
 from pynecore.core.broker.run_identity import RunIdentity
 from pynecore.core.broker.storage import BrokerStore
@@ -201,6 +205,36 @@ def __test_fill_recovery_pending_follows_the_disappearance_stamps__(tmp_path):
         ctx.close_order("c1")
         assert plugin.fill_recovery_pending({"L"}) is False
         ctx.close()
+
+
+@pytest.mark.parametrize("method,from_entry", [("modify_entry", None), ("modify_exit", "L")])
+def __test_the_default_modify_notes_its_own_cancel_first__(tmp_path, method, from_entry):
+    """The default cancel-and-replace names the order as its own cancel before asking the venue."""
+    noted: list[bool] = []
+
+    class _Watching(_ConformingPlugin):
+        async def execute_cancel(self, envelope):
+            row = self.store_ctx.get_order("c1")
+            noted.append(OWN_CANCEL_EXTRA in row.extras)
+            return True
+
+    plugin = _Watching()
+    with BrokerStore(tmp_path / "broker.sqlite", plugin_name="Conforming") as store:
+        ctx = store.open_run(RunIdentity(strategy_id="s", symbol="EURUSD", timeframe="60",
+                                         account_id="a"), script_source="// s")
+        plugin.store_ctx = ctx
+        ctx.upsert_order("c1", symbol="EURUSD", side="buy", qty=1.0, filled_qty=0.0,
+                         state="confirmed", pine_entry_id="X", from_entry=from_entry, extras={})
+        if from_entry is None:
+            intent = EntryIntent(pine_id="X", symbol="EURUSD", side="buy", qty=1.0,
+                                 order_type=OrderType.LIMIT, limit=1.1)
+        else:
+            intent = ExitIntent(pine_id="X", from_entry=from_entry, symbol="EURUSD",
+                                side="sell", qty=1.0, tp_price=1.2)
+        envelope = DispatchEnvelope(intent=intent, run_tag="test", bar_ts_ms=1_700_000_000_000)
+        asyncio.run(getattr(plugin, method)(envelope, envelope))
+        ctx.close()
+    assert noted == [True]
 
 
 # === Capability declaration ===

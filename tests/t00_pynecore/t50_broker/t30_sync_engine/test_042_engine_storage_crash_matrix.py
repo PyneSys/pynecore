@@ -399,7 +399,7 @@ def _crash_cases(run: Callable[[Path], dict], count: int, *prefix: Any) -> list:
 
 
 _STORE_FAULT_SCENARIOS = [
-    ('hedging', _storage_fault_hedging, 83),
+    ('hedging', _storage_fault_hedging, 85),
     ('partial_bracket', _storage_fault_partial_bracket, 74),
     ('partial_bracket_unsent_close', _storage_fault_partial_bracket_unsent_close, 71),
     ('partial_bracket_acked_fill', _storage_fault_partial_bracket_acked_fill, 74),
@@ -474,9 +474,9 @@ def __test_every_single_store_write_failure_keeps_the_storage_contract__(
 
 
 @pytest.mark.parametrize('fees_on_fills,crash_at', [
-    *_crash_cases(lambda path: _run_storage_fault_scenario(path, None, crash=True), 83, False),
+    *_crash_cases(lambda path: _run_storage_fault_scenario(path, None, crash=True), 85, False),
     *_crash_cases(lambda path: _run_storage_fault_scenario(
-        path, None, crash=True, fees_on_fills=True), 78, True),
+        path, None, crash=True, fees_on_fills=True), 80, True),
 ])
 def __test_a_crash_at_any_hedging_store_write_redelivers_every_fill_once__(
         tmp_path, fees_on_fills, crash_at):
@@ -497,7 +497,7 @@ def __test_a_crash_at_any_hedging_store_write_redelivers_every_fill_once__(
     """
     base = _run_storage_fault_scenario(tmp_path, None, crash=True,
                                        fees_on_fills=fees_on_fills)
-    assert base['first_writes'] == (78 if fees_on_fills else 83) and not base['crashed']
+    assert base['first_writes'] == (80 if fees_on_fills else 85) and not base['crashed']
     run = _run_storage_fault_scenario(tmp_path, crash_at, crash=True,
                                       fees_on_fills=fees_on_fills)
     assert run['crashed'] and run['raised'] == []

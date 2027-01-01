@@ -232,7 +232,9 @@ from pynecore.core.broker.attached_stop import (
 )
 from pynecore.core.broker.disappearance import (
     accept_missing_before_resume,
+    note_own_cancel,
     note_seen_after_resume,
+    own_cancel_explains,
     renew_resume_first_absence,
     resolve_unexpected_cancel_policy,
     resume_accepts_cancel,
@@ -10446,6 +10448,7 @@ class OrderSyncEngine:
         reconcile pass sees the order again and retries.
         """
         self._strategy_cancel_expected_ids.add(order.id)
+        self._note_own_cancel(refs=(order.id,))
         try:
             self._run_async_write(self._broker.cancel_broker_order_ref(order.id))
         except (ExchangeConnectionError, OrderDispositionUnknownError) as e:
@@ -12769,6 +12772,7 @@ class OrderSyncEngine:
                 # (:meth:`_retire_venue_cancelled_entry`), any other order is
                 # retired like a ``rejected`` one. Exit legs were trimmed above.
                 venue_driven = event.cancel_reason in VENUE_DRIVEN_CANCEL_REASONS
+                own_cancel = not venue_driven and self._own_cancel_explains_event(event)
                 active_entry = self._active_intents.get(key)
                 if venue_driven and isinstance(active_entry, EntryIntent):
                     self._retire_venue_cancelled_entry(event, key, active_entry)
@@ -12778,6 +12782,12 @@ class OrderSyncEngine:
                         "order of intent %s cancelled by the venue itself (%s) — "
                         "retiring it, no quarantine",
                         format_intent_key(key), event.cancel_reason,
+                    )
+                elif own_cancel:
+                    _blog_info(
+                        "order of intent %s is gone after the bot's own cancel request — "
+                        "retiring it, no quarantine (%s)",
+                        format_intent_key(key), event,
                     )
                 else:
                     _blog_error(
@@ -15189,8 +15199,9 @@ class OrderSyncEngine:
           suppressed and whatever the operator left on the venue stays as is.
         - ``ignore`` / ``re_place`` only audit-log.
 
-        A cancel an operator resume accepted (the order was cancelled before
-        the resume, :meth:`_cancel_accepted_by_resume`) applies no policy.
+        A cancel the bot itself requested (:meth:`_own_cancel_explains_event`)
+        and one an operator resume accepted (the order was cancelled before
+        the resume, :meth:`_cancel_accepted_by_resume`) apply no policy.
 
         Tracker-synthesised ``cancelled`` events
         (:attr:`OrderEvent.from_disappearance_tracker`) are skipped: the
@@ -15202,7 +15213,7 @@ class OrderSyncEngine:
         :param event: The venue-pushed ``cancelled`` event.
         :param key: The matched intent key whose mapping was just torn down.
         """
-        if event.from_disappearance_tracker:
+        if event.from_disappearance_tracker or self._own_cancel_explains_event(event):
             return
         policy = self._broker.on_unexpected_cancel
         order = event.order
@@ -15987,6 +15998,10 @@ class OrderSyncEngine:
         for order_id in self._journal_held_exit_legs:
             self._native_cancel_all_expected_ids.add(order_id)
             count += 1
+        self._note_own_cancel(refs=[
+            *itertools.chain.from_iterable(self._order_mapping.values()),
+            *self._journal_held_exit_legs,
+        ])
         self._journal_held_exit_legs.clear()
         _blog_info(
             "native cancel-all: armed %d expected-cancel order id(s) (symbol=%r)",
@@ -19255,6 +19270,8 @@ class OrderSyncEngine:
             # individual requests — so it resets the count like a read
             # outage does instead of being counted as an ambiguous answer.
             meta.last_retry_ts_ms = now_ms
+            assert isinstance(envelope.intent, CancelIntent)
+            self._note_own_cancel(envelope.intent)
             try:
                 outcome = self._run_async(
                     self._broker.execute_cancel_with_outcome(envelope),
@@ -19430,6 +19447,7 @@ class OrderSyncEngine:
             return
         cancel = CancelIntent(pine_id=intent_key, symbol=self._symbol)
         envelope = self._build_cancel_envelope(cancel)
+        self._note_own_cancel(cancel)
         try:
             cancelled = bool(self._run_async_write(
                 self._broker.execute_cancel(envelope),
@@ -19993,6 +20011,7 @@ class OrderSyncEngine:
                 )
                 continue
             cancel = CancelIntent(pine_id=pine_id, symbol=self._symbol)
+            self._note_own_cancel(cancel)
             try:
                 outcome = self._run_async(
                     self._broker.execute_cancel_with_outcome(self._build_cancel_envelope(cancel)),
@@ -25795,6 +25814,38 @@ class OrderSyncEngine:
         bar_ts_ms, retry_seq, run_tag = next(iter(anchors))
         return (bar_ts_ms, retry_seq), run_tag, matched
 
+    def _note_own_cancel(
+            self, intent: CancelIntent | None = None, *, refs: Iterable[str] = (),
+    ) -> None:
+        """Note on the journal rows that the engine asks the venue to cancel them.
+
+        Every cancel request the engine sends is noted before it leaves. If its
+        answer and its push are both lost, the disappearance tracker finds the
+        order gone and only this note tells the bot's own cancel from someone
+        else's (:func:`~pynecore.core.broker.disappearance.note_own_cancel`). A
+        failed store write never holds the cancel back: it is owed.
+
+        :param intent: The cancel being dispatched.
+        :param refs: Venue or client order ids cancelled without an intent.
+        """
+        store_ctx = self._store_ctx
+        if store_ctx is None:
+            return
+        self._owe_store_write("own cancel note", functools.partial(
+            note_own_cancel, store_ctx, intent=intent, refs=tuple(refs), sent_at=time.time()))
+
+    def _own_cancel_explains_event(self, event: OrderEvent) -> bool:
+        """Whether an own cancel request explains this ``cancelled`` event.
+
+        The request's answer was lost, so the engine still maps the order when
+        the venue (or the disappearance tracker) reports it cancelled.
+        """
+        coid = event.order.client_order_id
+        if self._store_ctx is None or not coid:
+            return False
+        row = self._store_ctx.get_order(coid)
+        return row is not None and own_cancel_explains(row, event.timestamp)
+
     def _build_cancel_envelope(self, cancel: CancelIntent) -> DispatchEnvelope:
         return DispatchEnvelope(
             intent=cancel,
@@ -27117,6 +27168,7 @@ class OrderSyncEngine:
             cancel = CancelIntent(
                 pine_id=old.pine_id, symbol=self._symbol, from_entry=old.from_entry,
             )
+            self._note_own_cancel(cancel)
             try:
                 outcome = self._run_async(
                     self._broker.execute_cancel_with_outcome(
@@ -29797,6 +29849,7 @@ class OrderSyncEngine:
                     f"residual order enumeration failed: {exc}") from exc
             return False
         all_clean = True
+        self._note_own_cancel(refs=residuals)
         for ref in residuals:
             try:
                 self._run_async_write(self._broker.cancel_broker_order_ref(ref))
@@ -32454,7 +32507,10 @@ class OrderSyncEngine:
             # its in-memory retry entry too so the eager retire does not
             # leave a durable forced cancel behind (unchanged net behaviour).
             self._forced_cancel_pending.pop(old.intent_key, None)
-            self._order_mapping.pop(old.intent_key, None)
+            for order_id in self._order_mapping.pop(old.intent_key, None) or ():
+                if order_id:
+                    self._strategy_cancel_expected_ids.add(order_id)
+            self._expect_journal_exit_leg_cancels(old.intent_key)
             self._drop_envelope(old.intent_key)
             self._retire_pending_partials_for_cancelled_entry(
                 old, reason='parent_cancelled_by_strategy_unknown',
@@ -32629,6 +32685,7 @@ class OrderSyncEngine:
                 # short-gate forced-cancel path can keep an un-landed cancel
                 # parked instead of treating a clean return as proof the
                 # resting sell is gone.
+                self._note_own_cancel(cancel)
                 cancelled = bool(
                     self._run_async_write(
                         self._broker.execute_cancel(cancel_envelope),

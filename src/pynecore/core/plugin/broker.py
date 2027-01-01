@@ -31,6 +31,7 @@ from pynecore.core.broker.exceptions import (
 )
 from pynecore.core.broker.disappearance import (
     MISSING_PENDING_EXTRA,
+    note_own_cancel,
     resolve_unexpected_cancel_policy,
 )
 from pynecore.core.broker.idempotency import CLIENT_ORDER_ID_MAX_LEN
@@ -1294,6 +1295,29 @@ class BrokerPlugin(LiveProviderPlugin[BrokerConfigT], ABC):
             "market_entry_stop"
         )
 
+    def note_own_cancel_sent(
+            self, intent: CancelIntent | None = None, *, refs: Collection[str] = (),
+    ) -> None:
+        """Note on the journal that the plugin is about to cancel bot orders itself.
+
+        The sync engine notes the cancels it dispatches, and the default
+        :meth:`modify_entry` / :meth:`modify_exit` note theirs. A plugin calls
+        this right before every other cancel it sends on its own account (its
+        own cancel-and-replace, the rollback of a half-placed bracket), so that
+        a cancel whose answer is lost is never taken for someone else's
+        (:func:`~pynecore.core.broker.disappearance.note_own_cancel`). A failed
+        store write is logged and does not hold the cancel back.
+
+        :param intent: The cancel intent, when there is one.
+        :param refs: Client or venue order ids of the orders being cancelled.
+        """
+        if self.store_ctx is None:
+            return
+        try:
+            note_own_cancel(self.store_ctx, intent=intent, refs=refs)
+        except sqlite3.Error:
+            logger.exception("the own cancel of %s could not be noted", intent or list(refs))
+
     # === Modify (upsert/replace) ===
 
     async def modify_entry(
@@ -1315,6 +1339,8 @@ class BrokerPlugin(LiveProviderPlugin[BrokerConfigT], ABC):
             retry_seq=new.retry_seq,
             coid_max_len=new.coid_max_len,
         )
+        assert isinstance(cancel_envelope.intent, CancelIntent)
+        self.note_own_cancel_sent(cancel_envelope.intent)
         await self.execute_cancel(cancel_envelope)
         return await self.execute_entry(new)
 
@@ -1340,6 +1366,8 @@ class BrokerPlugin(LiveProviderPlugin[BrokerConfigT], ABC):
             retry_seq=new.retry_seq,
             coid_max_len=new.coid_max_len,
         )
+        assert isinstance(cancel_envelope.intent, CancelIntent)
+        self.note_own_cancel_sent(cancel_envelope.intent)
         await self.execute_cancel(cancel_envelope)
         return await self.execute_exit(new)
 

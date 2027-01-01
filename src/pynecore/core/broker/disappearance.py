@@ -88,6 +88,15 @@ that core:
   the engine trims an exit leg (its stop-coverage guard may re-arm it) or
   retires an entry / close order, exactly as for the same cancel pushed on
   the private stream.
+- **The bot's own cancels are not interventions.** A cancel request whose
+  answer and push were both lost leaves the row live while the order is gone,
+  and the venue's history does not say who cancelled it. Every own cancel is
+  therefore noted on its rows before the request leaves
+  (:func:`note_own_cancel`). A CANCELLED verdict on a row whose absence began
+  after that request retires it with an ``own_cancel_recovered`` audit event
+  and no policy. A row still visible :data:`OWN_CANCEL_SETTLE_S` after the
+  last request loses the note: that request did not cancel it, so a later
+  cancel is judged as usual.
 """
 import logging
 import math
@@ -121,18 +130,23 @@ from pynecore.core.broker.models import (
 )
 
 if TYPE_CHECKING:
+    from pynecore.core.broker.models import CancelIntent
     from pynecore.core.broker.storage import OrderRow, RunContext
 
 __all__ = [
     'MISSING_ACCEPTED_BY_RESUME_EXTRA',
     'MISSING_PENDING_EXTRA',
+    'OWN_CANCEL_EXTRA',
+    'OWN_CANCEL_SETTLE_S',
     'RESUME_FIRST_ABSENCE_WINDOW_S',
     'UNEXPECTED_CANCEL_POLICIES',
     'DisappearanceTracker',
     'MissingConfirmation',
     'MissingResolution',
     'accept_missing_before_resume',
+    'note_own_cancel',
     'note_seen_after_resume',
+    'own_cancel_explains',
     'renew_resume_first_absence',
     'resolve_unexpected_cancel_policy',
     'resume_accepts_cancel',
@@ -174,6 +188,22 @@ _MISSING_RESUMED_AT_EXTRA = 'missing_resumed_at'
 #: few retries of an inconclusive history read. A later stamp is a fresh absence
 #: and is judged as usual.
 RESUME_FIRST_ABSENCE_WINDOW_S = 300.0
+
+#: ``OrderRow.extras`` key noting the bot's own cancel requests of the order:
+#: ``{'first': <unix s>, 'last': <unix s>}``, the earliest and the latest one
+#: sent since the venue last proved the order outlived them
+#: (:func:`note_own_cancel`).
+OWN_CANCEL_EXTRA = 'own_cancel_requested'
+
+#: Seconds after an own cancel request within which its effect may still be
+#: missing from a snapshot (request timeout, the venue's own processing). An
+#: order a snapshot shows later than this outlived the request.
+OWN_CANCEL_SETTLE_S = 60.0
+
+#: How far an absence stamp (or a venue-dated cancel) may precede the own cancel
+#: request that caused it: a pass may date its snapshot before it fetched it,
+#: and the venue's clock may run behind ours.
+_OWN_CANCEL_DATE_SLACK_S = 10.0
 
 #: Valid ``on_unexpected_cancel`` policies (see ``BrokerDefaults``).
 UNEXPECTED_CANCEL_POLICIES = (
@@ -311,6 +341,73 @@ def resume_accepts_cancel(row: 'OrderRow', *, now_ts: float | None = None) -> bo
             absent_since = time.time() if now_ts is None else now_ts
         return absent_since <= resumed_at + RESUME_FIRST_ABSENCE_WINDOW_S
     return _is_stamp(mark) and mark == since
+
+
+def note_own_cancel(
+        store_ctx: 'RunContext', *, intent: 'CancelIntent | None' = None,
+        refs: Iterable[str] = (), sent_at: float | None = None,
+) -> int:
+    """Note on the journal rows that the bot itself asks the venue to cancel them.
+
+    Call it BEFORE the request leaves. When the request's answer is lost, this
+    note is the only proof, in this process and after a restart, that the
+    order's disappearance is the bot's own doing (:func:`own_cancel_explains`).
+    The sync engine notes every cancel it dispatches and the
+    :class:`~pynecore.core.plugin.broker.BrokerPlugin` defaults note the cancel
+    half of a cancel-and-replace; a plugin calls it itself only for a cancel it
+    sends on its own account.
+
+    :param store_ctx: The run's journal.
+    :param intent: The cancel intent; every live, not fully filled row of the
+        order or exit it names is noted.
+    :param refs: Client or venue order ids of further orders being cancelled.
+    :param sent_at: The request's send time (unix seconds); now when omitted.
+    :return: The number of rows noted.
+    """
+    if sent_at is None:
+        sent_at = time.time()
+    wanted = set(refs)
+    noted = 0
+    with store_ctx.transaction():
+        for row in list(store_ctx.iter_live_orders()):
+            named = intent is not None and (
+                row.intent_key == intent.intent_key
+                or (row.pine_entry_id == intent.pine_id and row.from_entry == intent.from_entry))
+            if not (named or row.client_order_id in wanted or row.exchange_order_id in wanted):
+                continue
+            if _is_fully_filled(row):
+                continue
+            extras = dict(row.extras or {})
+            first = _own_cancel_time(extras, 'first')
+            extras[OWN_CANCEL_EXTRA] = {
+                'first': sent_at if first is None else min(first, sent_at),
+                'last': sent_at,
+            }
+            store_ctx.upsert_order(row.client_order_id, extras=extras)
+            noted += 1
+    return noted
+
+
+def _own_cancel_time(extras: Mapping[str, Any], which: str) -> float | None:
+    """The ``'first'`` or ``'last'`` own cancel request time noted in ``extras``."""
+    note = extras.get(OWN_CANCEL_EXTRA)
+    value = note.get(which) if isinstance(note, dict) else None
+    return float(value) if _is_stamp(value) else None
+
+
+def own_cancel_explains(row: 'OrderRow', gone_at: float) -> bool:
+    """Whether the bot's own cancel request explains that ``row``'s order is cancelled.
+
+    True when a request noted on the row (:func:`note_own_cancel`) was sent
+    before the order was gone. An order that was already gone when the bot
+    asked was cancelled by someone else.
+
+    :param row: The cancelled order's journal row.
+    :param gone_at: When the order was first missed, or the venue's time of
+        the cancel (unix seconds).
+    """
+    first = _own_cancel_time(row.extras or {}, 'first')
+    return first is not None and first <= gone_at + _OWN_CANCEL_DATE_SLACK_S
 
 
 def renew_resume_first_absence(
@@ -749,11 +846,12 @@ class DisappearanceTracker:
                     and confirmation.resolution is MissingResolution.CANCELLED
                     and confirmation.cancel_reason not in VENUE_DRIVEN_CANCEL_REASONS
                     and not _is_fully_filled(hook_row)
+                    and not own_cancel_explains(hook_row, since_ts)
                     and not _accepted_by_resume(row, since_ts)):
                 # A fully filled row was retired as a benign post-fill
                 # close by ``_apply_confirmation`` (same predicate), a
-                # venue-driven cancel is nobody's intervention, and a cancel
-                # an operator resume accepted is no longer one — the
+                # venue-driven or own cancel is nobody's intervention, and a
+                # cancel an operator resume accepted is no longer one — the
                 # unexpected-cancel policy must not fire for any of them.
                 self._apply_policy(hook_row)
             for event in events:
@@ -802,6 +900,8 @@ class DisappearanceTracker:
         refs = self._tracked_refs(row)
         self._settle_resume_mark(row, now_ts, presence_tracked=bool(refs))
         if not refs:
+            if MISSING_PENDING_EXTRA not in (row.extras or {}):
+                self._drop_outlived_own_cancel(row, now_ts)
             return
         visible = False
         all_fetched = True
@@ -817,6 +917,7 @@ class DisappearanceTracker:
         if visible:
             if MISSING_PENDING_EXTRA in extras or MISSING_ACCEPTED_BY_RESUME_EXTRA in extras:
                 self._clear_stamp(row.client_order_id)
+            self._drop_outlived_own_cancel(row, now_ts)
             return
         if not all_fetched:
             # Incomplete snapshot: absence is unproven — neither stamp
@@ -824,6 +925,27 @@ class DisappearanceTracker:
             return
         if MISSING_PENDING_EXTRA not in extras:
             self._stamp(row.client_order_id, now_ts)
+
+    def _drop_outlived_own_cancel(self, row: 'OrderRow', now_ts: float) -> None:
+        """Drop the own-cancel note of an order that outlived the request.
+
+        The order was not seen missing :data:`OWN_CANCEL_SETTLE_S` after the last own
+        cancel request, so that request did not cancel it, and whoever cancels it
+        later must be judged. Re-reads the live row: a request noted meanwhile
+        keeps the note.
+        """
+        if OWN_CANCEL_EXTRA not in (row.extras or {}):
+            return
+        with self._store.transaction():
+            fresh = self._store.get_order(row.client_order_id)
+            if fresh is None or fresh.closed_ts_ms is not None:
+                return
+            extras = dict(fresh.extras or {})
+            last = _own_cancel_time(extras, 'last')
+            if last is not None and now_ts - last <= OWN_CANCEL_SETTLE_S:
+                return
+            if extras.pop(OWN_CANCEL_EXTRA, None) is not None:
+                self._store.upsert_order(row.client_order_id, extras=extras)
 
     def _stamp(self, coid: str, now_ts: float) -> None:
         """Stamp ``missing_pending_since`` atomically, preserving extras.
@@ -1102,8 +1224,15 @@ class DisappearanceTracker:
                     ))
                     self._forget_deferred(updated.client_order_id)
                     return events, True, register_ids, updated
-                accepted = _accepted_by_resume(fresh, since)
-                if accepted:
+                own = own_cancel_explains(fresh, since)
+                accepted = not own and _accepted_by_resume(fresh, since)
+                if own:
+                    logger.info(
+                        "bot-owned order %r (ref %r) is gone after the bot's own cancel "
+                        "request, whose answer was lost — retired, no intervention",
+                        updated.client_order_id, updated.exchange_order_id,
+                    )
+                elif accepted:
                     logger.warning(
                         "bot-owned order %r (ref %r) was cancelled before the operator "
                         "resume — the resume accepted it, no intervention",
@@ -1114,8 +1243,9 @@ class DisappearanceTracker:
                     ReconcileOutcome(
                         kind='terminal_close',
                         reason='missing_pending_grace_expired',
-                        new_state='rejected',
-                        audit_event=('cancel_accepted_by_resume' if accepted
+                        new_state='closed' if own else 'rejected',
+                        audit_event=('own_cancel_recovered' if own
+                                     else 'cancel_accepted_by_resume' if accepted
                                      else 'unexpected_cancel'),
                         close_row=True,
                         audit_payload={'missing_since': since,
@@ -1250,9 +1380,9 @@ class DisappearanceTracker:
 
         ``True`` for a :data:`MissingResolution.CANCELLED` verdict that
         :meth:`_apply_confirmation` would retire as an intervention under the
-        ``stop`` policy with a wired sink: no venue-driven cause, no operator
-        resume accepting it, a priced (or no) fill slice, and a row the slice
-        does not fill completely. The prediction reads the row as it stands
+        ``stop`` policy with a wired sink: no venue-driven cause, no own cancel
+        request explaining it, no operator resume accepting it, a priced (or
+        no) fill slice, and a row the slice does not fill completely. The prediction reads the row as it stands
         now; a fill that lands before the retirement can only make the row
         fully filled, so a wrong prediction latches a quarantine the operator
         resumes, never retires a row unguarded.
@@ -1265,6 +1395,7 @@ class DisappearanceTracker:
         fresh = self._store.get_order(row.client_order_id)
         if (fresh is None or fresh.closed_ts_ms is not None
                 or (fresh.extras or {}).get(MISSING_PENDING_EXTRA) != since
+                or own_cancel_explains(fresh, since)
                 or _accepted_by_resume(fresh, since)):
             return False
         cumulative = self._clamped_cumulative(fresh, confirmation)
