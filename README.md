@@ -28,13 +28,13 @@ keep state between bars and call Python libraries such as NumPy and pandas in th
 [PyneComp](https://pynesys.io/) and runs them with PyneCore. Where TradingView results are available,
 the report compares plotted values bar by bar and checks the timing of strategy trades.
 
-| Metric                   | Snapshot <!--wild:generated_at-->2026-12-30<!--/wild-->                                |
+| Metric                   | Snapshot <!--wild:generated_at-->2027-01-01<!--/wild-->                                |
 |--------------------------|---------------------------------------------------------------------------------------:|
 | Published scripts tested | <!--wild:scripts_total-->1,512<!--/wild-->                                             |
-| Matching outputs         | <!--wild:tv_verified-->3,158<!--/wild--> of <!--wild:tv_comparable-->3,158<!--/wild--> |
-| Plotted values compared  | <!--wild:bars_compared-->355,762,796<!--/wild-->                                       |
+| Matching outputs         | <!--wild:tv_verified-->3,173<!--/wild--> of <!--wild:tv_comparable-->3,173<!--/wild--> |
+| Plotted values compared  | <!--wild:bars_compared-->356,647,751<!--/wild-->                                       |
 | Bit-identical values     | <!--wild:bars_exact_pct-->100.000<!--/wild-->%                                         |
-| Strategy trades compared | <!--wild:strategy_trades-->896,203<!--/wild-->                                         |
+| Strategy trades compared | <!--wild:strategy_trades-->897,545<!--/wild-->                                         |
 
 [Explore the latest results by script](https://wild.pynesys.io/) · [Check feature compatibility](https://pynecore.org/docs/overview/compatibility/)
 
