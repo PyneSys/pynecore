@@ -499,13 +499,14 @@ and futures) are unaffected: the session-anchored grid is identical to a plain c
 
 ## Known Differences from TradingView
 
-**Holidays and unscheduled early closes.** A holiday or an exchange early close is not in the
-trading schedule, and from the bar data alone it is indistinguishable from a data gap. PyneCore
-therefore never infers one: a daily/weekly/monthly bar shortened by such a day becomes visible
-**one consumer bar later** than on TradingView, rather than being guessed from the bar grid. A
-weekly bar ending on a holiday Friday, for example, appears on the following Monday. Backtest and
-live mode behave identically here — live has always followed the schedule — and no value is ever a
-price from after the consumer bar's own close.
+**Holidays and early closes missing from the symbol's calendar.** A symbol's metadata can list the
+days its exchange was closed or closed early (`session_corrections`, an empty `opening_hours` is a
+closed day). With them a daily/weekly/monthly bar ends with the last session really held, as on
+TradingView: a week whose Friday is a holiday ends on Thursday's last chart bar. Without them such a
+day is indistinguishable from a data gap, and PyneCore never infers one: the shortened bar becomes
+visible **one consumer bar later** than on TradingView (the weekly bar above appears on the following
+Monday), rather than being guessed from the bar grid. Backtest and live mode behave identically here,
+and no value is ever a price from after the consumer bar's own close.
 
 **Daily/weekly/monthly peers on a different calendar.** When a D/W/M context keeps a different
 trading calendar than the consumer (a different exchange timezone or `opening_hours`), no calendar

@@ -12,8 +12,8 @@ def main():
     # A weekly context read from a DAILY equity chart. The weekly bar's
     # scheduled close is Friday 16:00; a Thursday chart bar's as-of only reaches
     # Friday's 09:30 open, so on a week whose Friday is a holiday the weekly bar
-    # first appears on the following Monday. The schedule cannot know about the
-    # holiday, and guessing it from the bar grid would mean reading data from
+    # first appears on the following Monday, unless the symbol's calendar lists
+    # the holiday. Guessing it from the bar grid would mean reading data from
     # past the consumer bar's own close.
     w: Series[float] = request.security(syminfo.tickerid, "W", close)
     dep: Series[float] = request.security(syminfo.tickerid, "W", w + 0.25)
@@ -33,7 +33,7 @@ def __test_helper_weekly_close(week):
     return 2000.0 + week
 
 
-def __test_helper_equity_syminfo(period):
+def __test_helper_equity_syminfo(period, corrections=None):
     from datetime import time
     from pynecore.core.syminfo import SymInfo, SymInfoInterval, SymInfoSession
     return SymInfo(
@@ -45,10 +45,11 @@ def __test_helper_equity_syminfo(period):
                        for i in range(5)],
         session_starts=[SymInfoSession(day=i, time=time(9, 30)) for i in range(5)],
         session_ends=[SymInfoSession(day=i, time=time(16, 0)) for i in range(5)],
+        session_corrections=corrections or {},
     )
 
 
-def __test_helper_write_weekly(tmp_dir):
+def __test_helper_write_weekly(tmp_dir, corrections=None):
     from pynecore.core.ohlcv import OHLCVWriter
     from pynecore.types.ohlcv import OHLCV
 
@@ -58,7 +59,7 @@ def __test_helper_write_weekly(tmp_dir):
             c = __test_helper_weekly_close(week)
             w.write(OHLCV(timestamp=_T0 + week * 7 * _DAY, open=c, high=c, low=c,
                           close=c, volume=1.0))
-    __test_helper_equity_syminfo("1W").save_toml(path.with_suffix(".toml"))
+    __test_helper_equity_syminfo("1W", corrections).save_toml(path.with_suffix(".toml"))
     return str(path)
 
 
@@ -77,6 +78,33 @@ def __test_helper_bar_ms(week, weekday):
     return _T0 + (week * 7 + weekday) * _DAY
 
 
+def __test_helper_run(runner, corrections=None):
+    """``w`` and ``dep`` per chart bar, the calendar exceptions given to both feeds."""
+    import sys
+    import tempfile
+    from pathlib import Path
+    from pynecore.types.ohlcv import OHLCV
+
+    sys.modules.pop(Path(__file__).stem, None)
+
+    si = __test_helper_equity_syminfo("1D", corrections)
+    rows = {}
+    with tempfile.TemporaryDirectory() as td:
+        feed = __test_helper_write_weekly(Path(td), corrections)
+        bars = [OHLCV(timestamp=__test_helper_bar_ms(week, weekday), open=1.0,
+                      high=1.0, low=1.0, close=1.0, volume=1.0)
+                for week, weekday in __test_helper_chart_days()]
+        r = runner(bars, syminfo_override=dict(
+            prefix="NYSE", ticker="HWL", type="stock",
+            timezone="America/New_York", period="1D",
+            opening_hours=si.opening_hours, session_starts=si.session_starts,
+            session_ends=si.session_ends, session_corrections=si.session_corrections),
+            security_data={"W": feed})
+        for candle, pv in r.run_iter():
+            rows[candle.timestamp] = (pv.get("w"), pv.get("dep"))
+    return rows
+
+
 def __test_weekly_bar_appears_a_bar_late_after_a_holiday_friday__(runner, log):
     """A holiday Friday delays the weekly bar to Monday instead of leaking it on Thursday.
 
@@ -87,29 +115,9 @@ def __test_weekly_bar_appears_a_bar_late_after_a_holiday_friday__(runner, log):
     arrives on the next Monday. One consumer bar late is the price of never
     reading past one's own close.
     """
-    import sys
-    import tempfile
-    from pathlib import Path
     from pynecore.lib import na
-    from pynecore.types.ohlcv import OHLCV
 
-    sys.modules.pop(Path(__file__).stem, None)
-
-    si = __test_helper_equity_syminfo("1D")
-    rows = {}
-    with tempfile.TemporaryDirectory() as td:
-        feed = __test_helper_write_weekly(Path(td))
-        bars = [OHLCV(timestamp=__test_helper_bar_ms(week, weekday), open=1.0,
-                      high=1.0, low=1.0, close=1.0, volume=1.0)
-                for week, weekday in __test_helper_chart_days()]
-        r = runner(bars, syminfo_override=dict(
-            prefix="NYSE", ticker="HWL", type="stock",
-            timezone="America/New_York", period="1D",
-            opening_hours=si.opening_hours, session_starts=si.session_starts,
-            session_ends=si.session_ends),
-            security_data={"W": feed})
-        for candle, pv in r.run_iter():
-            rows[candle.timestamp] = (pv.get("w"), pv.get("dep"))
+    rows = __test_helper_run(runner)
 
     def value(week, weekday):
         return rows[__test_helper_bar_ms(week, weekday)][0]
@@ -138,3 +146,27 @@ def __test_weekly_bar_appears_a_bar_late_after_a_holiday_friday__(runner, log):
             f"ts={ts}: dependent={dependent} != direct+0.25"
 
     log.info("a holiday Friday delays the weekly bar by exactly one consumer bar")
+
+
+def __test_weekly_bar_arrives_on_thursday_when_the_calendar_lists_the_friday__(runner, log):
+    """A Friday listed as closed ends the week on Thursday, for the chart and the child.
+
+    MEASURED on TradingView (NASDAQ:AAPL 30, a weekly context, nine such weeks from
+    2020 to 2026): the weekly bar arrives on Thursday's last chart bar.
+    """
+    from datetime import date, timedelta
+
+    friday = date(2025, 1, 6) + timedelta(days=_HOLIDAY_WEEK * 7 + 4)
+    rows = __test_helper_run(runner, {friday: ()})
+
+    def both(week, weekday):
+        return rows[__test_helper_bar_ms(week, weekday)]
+
+    previous = __test_helper_weekly_close(_HOLIDAY_WEEK - 1)
+    current = __test_helper_weekly_close(_HOLIDAY_WEEK)
+    assert both(_HOLIDAY_WEEK, 2) == (previous, previous + 0.25)
+    assert both(_HOLIDAY_WEEK, 3) == (current, current + 0.25)
+    assert both(_HOLIDAY_WEEK + 1, 0) == (current, current + 0.25)
+    # The listed day changes no other week.
+    assert both(_HOLIDAY_WEEK + 1, 3) == (current, current + 0.25)
+    log.info("a listed holiday Friday ends the weekly bar on Thursday")
