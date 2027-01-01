@@ -186,6 +186,11 @@ pyne data events PROVIDER:SYMBOL
 pyne data events PROVIDER:SYMBOL --ticker BATS:AAPL
 ```
 
+Without a symbol (`pyne data events`, or `pyne data events PROVIDER`) a list of the provider's stocks opens
+in a terminal. The stocks whose events or bars you have already downloaded are at the top, so refreshing them
+is one Enter away. Type to search by symbol or by company name; if the plugin has its own search, its matches
+are added a moment later. The last row is the text as you typed it, for a symbol that is in neither.
+
 It needs a plugin that knows corporate events; the command lists the installed ones when the given
 one does not. The events go to `workdir/data/events`, one file per stock, and running the command
 again refreshes them. A live run picks up the change, so the command can be

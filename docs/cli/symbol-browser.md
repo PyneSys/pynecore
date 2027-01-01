@@ -5,7 +5,7 @@ title: "Symbol Browser TUI"
 description: "Choose provider symbols in PyneCore's terminal browser when running pyne data download. Inspect symbol information and start a download with the inline wizard."
 icon: "list"
 date: "2026-05-17"
-lastmod: "2026-05-17"
+lastmod: "2027-01-01"
 draft: false
 toc: true
 categories: ["CLI"]
@@ -55,7 +55,7 @@ pyne data download ccxt:BINANCE
 +------------------------------------------------------------+
 ```
 
-- **Left pane** — scrollable list of every symbol the provider returned. The current cursor row is highlighted; the visible window auto-scrolls to keep the cursor in view.
+- **Left pane** — scrollable list of every symbol the provider returned, with their names when the provider knows them. The current cursor row is highlighted; the visible window auto-scrolls to keep the cursor in view.
 - **Right pane** — symbol info (`SymInfo`) for the row under the cursor: description, asset type, tick size, opening hours, etc. Fetched on demand on a single background worker, debounced by ~150 ms so fast scrolling does not flood the provider with requests, and cached in memory with an LRU policy.
 - **Wizard / progress strip** — only present while you are configuring or running a download. In browse mode this region is empty.
 - **Footer** — one line of context-dependent key hints. After a download completes (or fails), the footer shows the result line in green / red for a few seconds before fading back to the help text.
@@ -97,6 +97,10 @@ Pressing `/` activates an incremental, case-insensitive substring filter on the 
 | `Enter`         | Exit the filter **and** open the wizard for the currently highlighted symbol — in one step.     |
 
 The intent: once you have typed enough to pick out the row you want, a single `Enter` (or arrow-key + `Enter`) takes you straight into the download wizard. There is no separate "commit the filter first, then press Enter again" step.
+
+### Searching by name
+
+When the provider names its symbols, the filter looks in the names too, and puts the likeliest match first: `/ford` lists `FORD`, then the companies called Ford. Some providers also have a search of their own. It is asked in the background once you stop typing for a moment, and its matches are added to the list; `searching...` in the title shows that it is under way. This is how you reach a symbol that is not in the list, such as a stock of another country.
 
 ## Wizard mode
 

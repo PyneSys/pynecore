@@ -46,7 +46,8 @@ from .datetime import parse_timezone
 
 __all__ = ['EVENTS_DIR_ENV', 'FORMAT_VERSION', 'EventKind', 'EVENT_KINDS', 'ReportTime',
            'Dividend', 'Split', 'Earning', 'Event', 'EventSource', 'CorporateEvents',
-           'BarSpan', 'EventFile', 'events_path', 'load_events', 'save_events']
+           'BarSpan', 'EventFile', 'events_path', 'load_events', 'save_events',
+           'stored_events']
 
 logger = logging.getLogger(__name__)
 
@@ -427,6 +428,38 @@ def _parse(where: Path, data: dict[str, Any]) -> CorporateEvents:
                            session_open=session_open, events=events, sources=sources)
 
 
+def _read(path: Path) -> CorporateEvents:
+    """
+    :param path: An event file
+    :return: Its events
+    :raises FileNotFoundError: If there is no such file
+    :raises InvalidDataError: If the file is malformed
+    """
+    content = path.read_text(encoding='utf-8')
+    try:
+        return _parse(path, tomllib.loads(content))
+    except ValueError as e:
+        # The constructor names the ticker, and the user has to find the file
+        why = e.params['why'] if isinstance(e, InvalidDataError) else str(e).rstrip('.')
+        raise InvalidDataError(where=path, why=why) from e
+
+
+def stored_events(events_dir: Path) -> list[CorporateEvents]:
+    """
+    Every stock with stored events.
+
+    :param events_dir: Directory of the event files
+    :return: The events of each readable file, in the order of the file names
+    """
+    found = []
+    for path in sorted(events_dir.glob('*.toml')):
+        try:
+            found.append(_read(path))
+        except (InvalidDataError, OSError):
+            continue
+    return found
+
+
 def load_events(path: Path, ticker: str) -> CorporateEvents | None:
     """
     Read an event file.
@@ -437,15 +470,9 @@ def load_events(path: Path, ticker: str) -> CorporateEvents | None:
     :raises InvalidDataError: If the file is malformed or belongs to another ticker
     """
     try:
-        content = path.read_text(encoding='utf-8')
+        events = _read(path)
     except FileNotFoundError:
         return None
-    try:
-        events = _parse(path, tomllib.loads(content))
-    except ValueError as e:
-        # The constructor names the ticker, and the user has to find the file
-        why = e.params['why'] if isinstance(e, InvalidDataError) else str(e).rstrip('.')
-        raise InvalidDataError(where=path, why=why) from e
     if events.ticker != ticker:
         raise InvalidDataError(where=path, why=f"it belongs to {events.ticker}, not to {ticker}")
     return events

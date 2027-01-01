@@ -18,6 +18,7 @@ import sys
 import threading
 import time
 from collections import OrderedDict
+from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -36,9 +37,11 @@ from rich.text import Text
 from ...core.download_runner import (download_to_file, DownloadConflictError,
                                      DownloadPlan, DownloadProgress)
 from ...core.plugin import ProviderPlugin
+from ...core.plugin.symbols import NamedSymbol
 from ...core.syminfo import SymInfo
 from ..commands.data import parse_date_or_days, validate_timeframe
 from .keyreader import Key, KeyOrChar, raw_terminal, read_key
+from .symbol_search import SymbolSearch, ranked
 
 _HIGHLIGHTER = ReprHighlighter()
 
@@ -152,8 +155,9 @@ class SymbolBrowser:
     """Two-pane interactive browser for provider symbols with live info,
     plus an inline timeframe + date wizard that drives ``download_ohlcv``."""
 
-    def __init__(self, provider: ProviderPlugin, symbols: list[str],
+    def __init__(self, provider: ProviderPlugin, symbols: list[NamedSymbol],
                  *,
+                 search: Callable[[str], list[NamedSymbol]] | None = None,
                  ohlcv_dir: Path,
                  provider_string_prefix: str | None = None,
                  default_timeframe: str = "1D",
@@ -164,7 +168,12 @@ class SymbolBrowser:
                  can_go_back: bool = False,
                  max_cache: int = 200):
         self.provider = provider
-        self.symbols: list[str] = list(symbols)
+        self.listed: list[NamedSymbol] = list(symbols)
+        self.symbols: list[str] = [symbol.id for symbol in symbols]
+        # Names of the listed and of the found symbols; empty when the provider knows none
+        self.names: dict[str, str] = {symbol.id: symbol.name for symbol in symbols if symbol.name}
+        self._id_width = max((len(symbol) for symbol in self.symbols), default=0)
+        self._search = SymbolSearch(search) if search is not None else None
         self.ohlcv_dir = ohlcv_dir
         self.provider_string_prefix = provider_string_prefix
         """Provider (+broker selector) prefix, e.g. ``"ccxt:BYBIT"`` — the
@@ -304,7 +313,14 @@ class SymbolBrowser:
     # ---- filtering / navigation --------------------------------------
 
     def _apply_filter(self) -> None:
-        if self.filter_text:
+        if self.filter_text and (self.names or self._search is not None):
+            found = self._search.found(self.filter_text) if self._search is not None else []
+            self.names.update((symbol.id, symbol.name) for symbol in found
+                              if symbol.name and symbol.id not in self.names)
+            matching = ranked([*self.listed, *found], self.filter_text)
+            # The provider's search may match by something the name does not show
+            self.filtered = list(dict.fromkeys(symbol.id for symbol in [*matching, *found]))
+        elif self.filter_text:
             needle = self.filter_text.lower()
             self.filtered = [s for s in self.symbols if needle in s.lower()]
         else:
@@ -313,6 +329,18 @@ class SymbolBrowser:
             self.cursor = max(0, len(self.filtered) - 1)
         self.scroll_offset = 0
         self.pending_symbol = None
+
+    def _maybe_collect_search(self, now: float) -> None:
+        """Show what the provider's own search found for the filter text."""
+        # The wizard and the download work on the highlighted row: the list must not move
+        if self.mode != 'browse' or self._search is None:
+            return
+        if not self._search.update(self.filter_text, now):
+            return
+        current = self.filtered[self.cursor] if self.filtered else None
+        self._apply_filter()
+        if current is not None and current in self.filtered:
+            self.cursor = self.filtered.index(current)
 
     def _move_cursor(self, delta: int) -> None:
         if not self.filtered:
@@ -784,18 +812,24 @@ class SymbolBrowser:
         lines: list[Text] = []
         for i, sym in enumerate(visible):
             idx = self.scroll_offset + i
+            name = self.names.get(sym)
+            label = f"{sym:<{self._id_width}}  {name}" if name else sym
             if idx == self.cursor:
-                lines.append(Text(f"> {sym}", style="bold reverse"))
+                lines.append(Text(f"> {label}", style="bold reverse",
+                                  no_wrap=True, overflow="ellipsis"))
             else:
-                lines.append(Text(f"  {sym}"))
+                lines.append(Text(f"  {label}", no_wrap=True, overflow="ellipsis"))
         if not lines:
             lines.append(Text("  (no matches)", style="dim"))
         title_parts = [f"Symbols ({len(self.filtered)}/{len(self.symbols)})"]
         if self.filter_active or self.filter_text:
             cursor_marker = "_" if self.filter_active else ""
             title_parts.append(f"/{self.filter_text}{cursor_marker}")
+            if self._search is not None and self._search.state:
+                title_parts.append(self._search.state)
         title = "  ".join(title_parts)
-        return Panel(Group(*lines), title=title, title_align="left")
+        # As Text: the typed characters are no markup
+        return Panel(Group(*lines), title=Text(title), title_align="left")
 
     def _render_info(self) -> Panel:
         if not self.filtered:
@@ -1109,7 +1143,7 @@ class SymbolBrowser:
     # ---- run loop -----------------------------------------------------
 
     def run(self) -> None:
-        if not self.symbols:
+        if not self.symbols and self._search is None:
             print("No symbols available.", file=sys.stderr)
             return
 
@@ -1130,6 +1164,8 @@ class SymbolBrowser:
             self._restore_sigwinch()
             self.executor.shutdown(wait=False, cancel_futures=True)
             self.dl_executor.shutdown(wait=False, cancel_futures=True)
+            if self._search is not None:
+                self._search.close()
 
     def _main_loop(self, live: Live, console: Console) -> None:
         while True:
@@ -1139,6 +1175,7 @@ class SymbolBrowser:
                     return
             now = time.monotonic()
             self._maybe_collect_result(now)
+            self._maybe_collect_search(now)
             self._maybe_collect_download()
             self._maybe_clear_status(now)
             self._maybe_start_fetch(now)

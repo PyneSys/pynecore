@@ -10,13 +10,20 @@ from typer.testing import CliRunner
 
 from pynecore.cli import app
 from pynecore.cli.app import app_state
+from pynecore.cli.commands import data
+from pynecore.cli.utils.keyreader import Key
+from pynecore.cli.utils.stock_picker import StockPicker
 from pynecore.core.corporate_events import CorporateEvents, Dividend, load_events
 from pynecore.core.plugin import Plugin, PluginNotFoundError, ProviderError
 from pynecore.core.plugin.events import CorporateEventsPlugin
+from pynecore.core.plugin.symbols import NamedSymbol, SymbolSearchPlugin
+
+from ._inline_executor import InlineExecutor
 
 
 class __test_helper_plugin__(CorporateEventsPlugin[None]):
     """A source that knows the dividends of one company."""
+    plugin_name = 'Stocks Inc.'
     event_kinds = ('dividends', 'splits')
 
     @classmethod
@@ -106,3 +113,155 @@ def __test_refused_requests__(__test_helper_workdir__, stock, code, message):
     assert result.exit_code == code, result.output
     assert message in ' '.join(result.output.split())
     assert not (__test_helper_workdir__ / 'data' / 'events').exists()
+
+
+def __test_helper_type(picker, *keys):
+    """Send keys to a picker until it closes.
+
+    :param picker: The picker
+    :param keys: Special keys, and texts that are typed letter by letter
+    :return: The selected symbol, None when the picker was left or is still open
+    """
+    picker.selected = None
+    for key in keys:
+        for stroke in (key if isinstance(key, str) else [key]):
+            if not picker._handle_key(stroke):
+                return picker.selected
+    return None
+
+
+@pytest.mark.parametrize(('keys', 'symbol'), [
+    pytest.param(['VOD.L', Key.ENTER], 'VOD.L', id='new_symbol'),
+    pytest.param(['quq', Key.ENTER], 'quq', id='letters_are_no_commands'),
+    pytest.param([Key.DOWN, Key.ENTER], 'SAP.DE', id='known_stock'),
+    pytest.param(['aapl', Key.ENTER], 'AAPL', id='known_stock_in_lower_case'),
+    pytest.param(['SAP', Key.ENTER], 'SAP.DE', id='listed_stock_before_the_typed_text'),
+    pytest.param(['SAP', Key.END, Key.ENTER], 'SAP', id='typed_text_is_the_last_row'),
+    pytest.param(['SAP', Key.DOWN, '.PA', Key.ENTER], 'SAP.PA', id='typing_after_moving'),
+    pytest.param(['apple', Key.ENTER], 'AAPL', id='by_company'),
+    pytest.param(['xetr', Key.ENTER], 'SAP.DE', id='by_ticker'),
+    pytest.param(['no company', Key.ENTER], None, id='words_are_no_symbol'),
+    pytest.param(['SAP', Key.ESC, Key.ENTER], 'AAPL', id='cleared_text'),
+    pytest.param([Key.ESC], None, id='left'),
+])
+def __test_stock_picker_keys__(keys, symbol):
+    """A stock is found by its symbol or company, and an unlisted symbol can be typed"""
+    picker = StockPicker([NamedSymbol('AAPL', 'Apple Inc.'),
+                          NamedSymbol('SAP.DE', '[XETR:SAP, events of 2027-01-01]')], plugin_name='Stocks')
+    assert __test_helper_type(picker, *keys) == symbol
+
+
+def __test_stock_picker_shows_what_the_plugin_finds__(monkeypatch):
+    """Stocks found by the plugin join the list, and the highlight leaves the typed text for them"""
+    monkeypatch.setattr('pynecore.cli.utils.symbol_search.SEARCH_DEBOUNCE_S', 0)
+    monkeypatch.setattr('pynecore.cli.utils.symbol_search.ThreadPoolExecutor', InlineExecutor)
+    picker = StockPicker([NamedSymbol('7203.T', '[TSE:7203, events of 2027-01-01]')], plugin_name='Stocks',
+                         search=lambda text: [NamedSymbol('TM', 'Toyota'), NamedSymbol('7203.T', 'Toyota')])
+    __test_helper_type(picker, 'toyota')
+    assert [row.id for row in picker.filtered] == ['toyota']
+    picker._tick()
+    picker._tick()
+    assert [row.id for row in picker.filtered] == ['TM', '7203.T', 'toyota']
+    assert picker.filtered[1].name.startswith('[TSE:7203')
+    assert __test_helper_type(picker, Key.ENTER) == 'TM'
+
+
+def __test_stock_picker_without_known_stocks__():
+    """Without a list ENTER waits for a symbol, and a typed one is taken"""
+    picker = StockPicker([], plugin_name='Stocks')
+    assert __test_helper_type(picker, Key.ENTER) is None
+    assert __test_helper_type(picker, 'T', Key.ENTER) == 'T'
+
+
+@pytest.fixture
+def __test_helper_terminal__(__test_helper_workdir__, monkeypatch):
+    """A terminal whose user types what the returned list holds, one entry for each opened picker."""
+    class Terminal:
+        """An interactive standard input."""
+
+        @staticmethod
+        def isatty():
+            """A terminal."""
+            return True
+
+    screens = []
+    shown = []
+
+    def run(picker):
+        """Use the picker with the next keys."""
+        shown.append(([tuple(stock) for stock in picker.brokers], picker.error))
+        return __test_helper_type(picker, *screens.pop(0))
+
+    monkeypatch.setattr(sys, 'stdin', Terminal)
+    monkeypatch.setattr('pynecore.cli.utils.stock_picker.StockPicker.run', run)
+    monkeypatch.setattr(app_state, 'workdir', __test_helper_workdir__)
+    return screens, shown
+
+
+def __test_stock_is_chosen_in_the_terminal__(__test_helper_workdir__, __test_helper_terminal__, capsys):
+    """Without an argument the picker opens, and a failed download returns to it with the reason"""
+    screens, shown = __test_helper_terminal__
+    screens += [['NOPE', Key.ENTER], [Key.ESC, 'AAPL', Key.ENTER]]
+    data.events(None, None)
+    assert shown == [([], None), ([], 'No such stock: NOPE')]
+    assert 'NASDAQ:AAPL -> ' in capsys.readouterr().out
+    assert (__test_helper_workdir__ / 'data' / 'events' / 'NASDAQ_AAPL.toml').exists()
+
+
+def __test_refresh_keeps_the_stored_tickers__(__test_helper_workdir__, __test_helper_terminal__):
+    """A stock of the list is refreshed in the file it has, not under the plugin's own ticker"""
+    screens, shown = __test_helper_terminal__
+    data.events('stocks:AAPL', 'BATS:AAPL')
+    bars = __test_helper_workdir__ / 'data' / 'stocks_MSFT_1D.toml'
+    bars.write_text('[download]\nprovider = "stocks:MSFT@1D"\n', encoding='utf-8')
+    screens.append([Key.ENTER])
+    data.events('stocks', None)
+    (rows, _), = shown
+    assert rows[0][0] == 'AAPL' and rows[0][1].startswith('[BATS:AAPL, events of ')
+    assert rows[1] == ('MSFT', '[bars only, no events yet]')
+    assert [p.name for p in bars.parent.glob('events/*.toml')] == ['BATS_AAPL.toml']
+
+
+class __test_helper_named_plugin__(__test_helper_plugin__, SymbolSearchPlugin[None]):
+    """The same source with a list of its stocks."""
+    offline = False
+
+    @classmethod
+    def list_symbols(cls, config):
+        """Two companies."""
+        if cls.offline:
+            raise ProviderError("no connection")
+        return [NamedSymbol('A', 'Agilent'), NamedSymbol('AAPL', 'Apple Inc.')]
+
+
+@pytest.mark.parametrize(('offline', 'ids', 'error'), [
+    pytest.param(False, ['AAPL', 'A'], None, id='listed'),
+    pytest.param(True, ['AAPL'], 'The list of stocks is missing: no connection', id='list_unavailable'),
+])
+def __test_every_stock_of_the_plugin_is_listed__(__test_helper_workdir__, __test_helper_terminal__, monkeypatch,
+                                                 offline, ids, error):
+    """The picker opens with the plugin's whole list, the stocks of the workdir first"""
+    screens, shown = __test_helper_terminal__
+    data.events('stocks:AAPL', None)
+    monkeypatch.setattr(__test_helper_named_plugin__, 'offline', offline)
+    monkeypatch.setattr('pynecore.core.plugin.events.load_plugin', lambda name: __test_helper_named_plugin__)
+    screens.append([Key.ESC])
+    data.events('stocks', None)
+    (rows, shown_error), = shown
+    assert ([row[0] for row in rows], shown_error) == (ids, error)
+    assert rows[0][1].startswith('[NASDAQ:AAPL' if offline else 'Apple Inc.  [NASDAQ:AAPL, events of ')
+
+
+def __test_quitting_the_picker_stores_nothing__(__test_helper_workdir__, __test_helper_terminal__):
+    """ESC leaves the command without a download"""
+    screens, _ = __test_helper_terminal__
+    screens.append([Key.ESC])
+    data.events(None, None)
+    assert not (__test_helper_workdir__ / 'data' / 'events').exists()
+
+
+def __test_no_picker_without_a_terminal__(__test_helper_workdir__):
+    """A script or a cron job that forgets the stock gets an error, not a waiting picker"""
+    result = __test_helper_invoke(__test_helper_workdir__)
+    assert result.exit_code == 2, result.output
+    assert 'The stock is required in non-interactive mode' in ' '.join(result.output.split())

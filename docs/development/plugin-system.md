@@ -30,6 +30,7 @@ Plugin (base)
 │   └── LiveProviderPlugin   — WebSocket/streaming data (extends ProviderPlugin)
 │       └── BrokerPlugin     — Order execution (extends LiveProviderPlugin)
 ├── CorporateEventsPlugin    — Dividends, splits and earnings of stocks
+├── SymbolSearchPlugin       — Names of the symbols, and a search for them
 └── CLIPlugin                — CLI subcommands and parameter hooks
 ```
 
@@ -363,6 +364,38 @@ class FooEvents(CorporateEventsPlugin[FooConfig]):
   that. A spin-off is not a split.
 - An `Earning` has its exact `time` when the source knows it, else `when`.
 - Raise `ProviderError` when the source fails. Never answer with an empty list instead.
+
+### SymbolSearchPlugin — Names and Search
+
+Mix it in next to `ProviderPlugin` or `CorporateEventsPlugin`, and the terminal screens of `pyne data download`
+and `pyne data events` show the names of the symbols and find them by name:
+
+```python
+from pynecore.core.plugin import ProviderPlugin, override
+from pynecore.core.plugin.symbols import NamedSymbol, SymbolSearchPlugin
+
+
+class FooProvider(ProviderPlugin[FooConfig], SymbolSearchPlugin[FooConfig]):
+    Config = FooConfig
+
+    @classmethod
+    @override
+    def list_symbols(cls, config) -> list[NamedSymbol]:
+        """What the screens open with."""
+        return [NamedSymbol('AAPL', 'Apple Inc.'), NamedSymbol('MSFT', 'Microsoft Corporation')]
+
+    @classmethod
+    @override
+    def search_symbols(cls, text, config) -> list[NamedSymbol]:
+        """Optional: looks up what the list does not have."""
+        return [NamedSymbol(row['symbol'], row['name']) for row in foo_search(text)]
+```
+
+- `search_symbols` runs in the background while the user types, so answer within a second or two. Leave it out
+  when the list is complete.
+- Raise `ProviderError` when the source fails. A failed search is shown to the user, and the list still works.
+- Both are class methods and get no broker, so a provider with `multi_broker = True` cannot use them yet.
+- Without this class the screens list what `get_list_of_symbols()` gives.
 
 ### LiveProviderPlugin — Streaming Data
 

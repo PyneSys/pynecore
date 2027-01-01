@@ -53,6 +53,16 @@ class BrokerPicker:
     :ivar selected: The chosen broker id once :meth:`run` returns, else ``None``.
     """
 
+    #: Shown in place of an empty list.
+    empty_text = "(no matches)"
+    #: The keys, shown in the footer.
+    help_text = ("Up Down: navigate  -  PgUp PgDn: jump 10  -  /: search  -  "
+                 "Enter: select  -  q: quit")
+    #: Whether the picker is of use without any item to pick from.
+    opens_empty = False
+    #: The narrowest id column, for lists that grow while they are open.
+    min_id_width = 0
+
     def __init__(self, brokers: Sequence[PickerItem], *, provider_name: str,
                  item_name: str = "brokers"):
         """
@@ -111,6 +121,17 @@ class BrokerPicker:
             self.scroll_offset = self.cursor
         elif self.cursor >= self.scroll_offset + list_height:
             self.scroll_offset = self.cursor - list_height + 1
+
+    # ---- hooks of subclasses ------------------------------------------
+
+    def _tick(self) -> None:
+        """Called in every turn of the loop, for background work."""
+
+    def _status(self) -> str:
+        """
+        :return: A note for the end of the title, empty for none
+        """
+        return ""
 
     # ---- key handling -------------------------------------------------
 
@@ -211,7 +232,8 @@ class BrokerPicker:
         # Align the name column to the widest id in the full list so it stays
         # put while scrolling/filtering; only pad when at least one name exists.
         id_width = max((len(b.id) for b in self.brokers), default=0)
-        has_names = any(b.name for b in self.brokers)
+        id_width = max(id_width, self.min_id_width)
+        has_names = any(b.name for b in self.brokers) or any(b.name for b in visible)
         lines: list[Text] = []
         for i, broker in enumerate(visible):
             idx = self.scroll_offset + i
@@ -220,29 +242,29 @@ class BrokerPicker:
             else:
                 label = broker.id
             if idx == self.cursor:
-                lines.append(Text(f"> {label}", style="bold reverse"))
+                lines.append(Text(f"> {label}", style="bold reverse",
+                                  no_wrap=True, overflow="ellipsis"))
             else:
-                lines.append(Text(f"  {label}"))
+                lines.append(Text(f"  {label}", no_wrap=True, overflow="ellipsis"))
         if not lines:
-            lines.append(Text("  (no matches)", style="dim"))
+            lines.append(Text(f"  {self.empty_text}", style="dim"))
         title_parts = [f"{self.provider_name} {self.item_name} "
                        f"({len(self.filtered)}/{len(self.brokers)})"]
         if self.filter_active or self.filter_text:
             cursor_marker = "_" if self.filter_active else ""
             title_parts.append(f"/{self.filter_text}{cursor_marker}")
+        if status := self._status():
+            title_parts.append(status)
         title = "  ".join(title_parts)
-        return Panel(Group(*lines), title=title, title_align="left")
+        # As Text: the typed characters are no markup
+        return Panel(Group(*lines), title=Text(title), title_align="left")
 
     def _footer_height(self) -> int:
         """Footer grows by one row when an error line is shown."""
         return _FOOTER_HEIGHT + (1 if self.error else 0)
 
     def _render_footer(self) -> Panel:
-        help_text = Text(
-            "Up Down: navigate  -  PgUp PgDn: jump 10  -  /: search  -  "
-            "Enter: select  -  q: quit",
-            style="dim",
-        )
+        help_text = Text(self.help_text, style="dim")
         if self.error:
             return Panel(Group(Text(self.error, style="red"), help_text),
                          height=self._footer_height())
@@ -293,7 +315,7 @@ class BrokerPicker:
 
         :return: The chosen broker id, or ``None`` if the user quit.
         """
-        if not self.brokers:
+        if not self.brokers and not self.opens_empty:
             print(f"No {self.item_name} available.", file=sys.stderr)
             return None
 
@@ -323,6 +345,7 @@ class BrokerPicker:
             if key is not None:
                 if not self._handle_key(key):
                     return
+            self._tick()
             if self.resize_event.is_set():
                 self.resize_event.clear()
             self._check_size_change()
