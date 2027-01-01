@@ -1,11 +1,12 @@
 """
 @pyne
 
-The equity a margin call compares is rounded to a whole tick, half up
+A margin call keeps an equity of half a tick as it is
 
-From 1e9 ticks upward TradingView rounds the equity half up to a tick before it takes it from
-the margin. The position opened on bar 31 has an equity of 19740.762155, half a tick, and lacks
-36.99974 lots: the round-up leaves 36, so 14.4 contracts go and not 14.8.
+The position opened on bar 31 has an equity of 19740.762155, half a tick of EURUSD. TradingView
+takes it unrounded from the margin of 19741.1683788 and rounds the difference to 10 significant
+digits. That lacks 36.9997 lots, so 36 count and 14.4 contracts go; an equity rounded down to
+the tick would lack 37 and sell 14.8.
 
 MEASURED on TradingView (CAPITALCOM:EURUSD 30m, 10% margin, 2026-12-30): every trade below is
 a row of the strategy tester's list for these bars.
@@ -15,7 +16,7 @@ from pynecore.types import Persistent
 
 
 @script.strategy(
-    "Margin Call Equity Tick",
+    "Margin Call Half Tick Equity",
     overlay=True,
     initial_capital=20000,
     default_qty_type=strategy.fixed,
@@ -40,8 +41,8 @@ def main():
             strategy.close_all()
 
 
-def __test_half_a_tick_of_equity_rounds_up__(runner, csv_reader):
-    """An equity ending in half a tick rounds up before the margin call counts its lots."""
+def __test_half_a_tick_of_equity_stays__(runner, csv_reader):
+    """The lots of a margin call are counted from the unrounded equity of half a tick."""
     from ._measured_trades import closed_trades
 
     assert closed_trades(runner, csv_reader, 'margin_call_single_ohlcv.csv', bars=36) == [

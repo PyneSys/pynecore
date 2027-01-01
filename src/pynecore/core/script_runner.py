@@ -2583,11 +2583,11 @@ class ScriptRunner:
                 )
         self._sim_logged_open_ids = current_ids
 
-    def _process_deferred_margin_call(self, position) -> None:
+    def _process_margin_call_at_close(self, position) -> None:
         """Simulator-only. The exchange handles margin in broker mode, so
-        any deferred margin handling is a no-op there."""
+        the margin check at the close is a no-op there."""
         if self._order_sync_engine is None:
-            position.process_deferred_margin_call()
+            position.process_margin_call_at_close()
 
     # noinspection PyProtectedMember
     @property
@@ -5093,7 +5093,7 @@ class ScriptRunner:
                         and not lib._strategy_suppressed):
                     sim_position.settle_immediate_closes()
 
-                # Process deferred margin calls. The bar-close margin check judges
+                # Process the margin calls at the close. The check judges
                 # the position the bar's price walk left behind, so it runs before
                 # the on-close fills: a position opened AT the close is first
                 # checked at the next bar's open. MEASURED (BINANCE:BTCUSDT 30m,
@@ -5101,7 +5101,7 @@ class ScriptRunner:
                 # 4.56 USD over its margin is trimmed by 0.00016 at the next open,
                 # never on its own fill bar.
                 if is_strat and position and not lib._strategy_suppressed:
-                    self._process_deferred_margin_call(position)
+                    self._process_margin_call_at_close(position)
 
                 # Pine `process_orders_on_close=true` — extra fill attempt at the bar
                 # close for current-bar orders, before the next bar's open arrives.
@@ -5626,7 +5626,7 @@ class ScriptRunner:
                                 cast('SimPosition', position).settle_immediate_closes()
 
                         if is_strat and position:
-                            self._process_deferred_margin_call(position)
+                            self._process_margin_call_at_close(position)
 
                         # Pine ``process_orders_on_close=true``: the orders this close
                         # placed get a fill attempt at the close, as on a historical bar.
@@ -6076,10 +6076,10 @@ class ScriptRunner:
             if position:
                 position.settle_immediate_closes()
 
-            # Process deferred margin calls (after script runs, before the on-close
+            # Process the margin calls at the close (after script runs, before the on-close
             # fills: a position opened at the close is first checked at the next open)
             if position:
-                position.process_deferred_margin_call()
+                position.process_margin_call_at_close()
 
             # Pine `process_orders_on_close=true` — extra fill attempt at the bar
             # close for current-bar orders, after any COOF re-run has already filled

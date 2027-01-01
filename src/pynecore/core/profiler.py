@@ -166,7 +166,7 @@ def _regions(runner: Any) -> list[tuple[CodeType, int]]:
     regions += [(code, _ENGINE) for code in [
         _code_of(runner_cls._process_orders),
         _code_of(runner_cls._process_orders_magnified),
-        _code_of(runner_cls._process_deferred_margin_call),
+        _code_of(runner_cls._process_margin_call_at_close),
         _code_of(SimPosition.settle_immediate_closes),
         _code_of(SimPosition.process_orders_at_close),
         _code_of(SimPosition.process_orders_magnified),

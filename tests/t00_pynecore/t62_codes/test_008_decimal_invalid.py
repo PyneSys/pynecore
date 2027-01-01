@@ -68,7 +68,7 @@ def __test_the_entry_points_are_named__():
         'strategy.entry', 'strategy.exit', 'strategy.order', 'strategy.close',
         'strategy.close_all', 'strategy.default_entry_qty', 'strategy.margin_liquidation_price',
         'process_orders', 'process_orders_at_close', 'settle_immediate_closes',
-        'process_orders_magnified', 'process_deferred_margin_call', 'mark_to_last_fill'}
+        'process_orders_magnified', 'process_margin_call_at_close', 'mark_to_last_fill'}
 
 
 def __test_currency_formatting_past_28_digits__():
