@@ -31,10 +31,10 @@ the report compares plotted values bar by bar and checks the timing of strategy 
 | Metric                   | Snapshot <!--wild:generated_at-->2027-01-01<!--/wild-->                                |
 |--------------------------|---------------------------------------------------------------------------------------:|
 | Published scripts tested | <!--wild:scripts_total-->1,512<!--/wild-->                                             |
-| Matching outputs         | <!--wild:tv_verified-->3,227<!--/wild--> of <!--wild:tv_comparable-->3,227<!--/wild--> |
-| Plotted values compared  | <!--wild:bars_compared-->360,314,353<!--/wild-->                                       |
+| Matching outputs         | <!--wild:tv_verified-->3,255<!--/wild--> of <!--wild:tv_comparable-->3,255<!--/wild--> |
+| Plotted values compared  | <!--wild:bars_compared-->362,715,717<!--/wild-->                                       |
 | Bit-identical values     | <!--wild:bars_exact_pct-->100.000<!--/wild-->%                                         |
-| Strategy trades compared | <!--wild:strategy_trades-->910,917<!--/wild-->                                         |
+| Strategy trades compared | <!--wild:strategy_trades-->925,977<!--/wild-->                                         |
 
 [Explore the latest results by script](https://wild.pynesys.io/) · [Check feature compatibility](https://pynecore.org/docs/overview/compatibility/)
 
