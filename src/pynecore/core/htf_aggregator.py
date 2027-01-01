@@ -58,6 +58,10 @@ class DevelopingBar:
     past the period end. On a D/W/M chart (no chart bar span) the coverage cannot
     be proven, so every closed fold is inexact there. Such a fold is not the HTF
     bar, so a closed bar marked inexact has to come from the context's own feed.
+
+    ``first_chart_time_ms`` is the open of the first chart bar folded into the
+    period. On an exchange with holidays it can lie days after ``period_start``,
+    which is the period's SCHEDULED open.
     """
     period_start: int  # HTF period open time in ms
     open: float
@@ -68,6 +72,7 @@ class DevelopingBar:
     last_chart_time_ms: int = 0
     last_chart_volume: float = 0.0
     exact: bool = True
+    first_chart_time_ms: int = 0
 
     def update(self, chart_time_ms: int, chart_high: float, chart_low: float,
                chart_close: float, chart_volume: float) -> None:
@@ -132,6 +137,11 @@ class HTFAggregator:
     def grid_mode(self) -> str | None:
         """The scheduled-grid mode of the multi-period (nD/nW/nM) grid, or ``None``."""
         return self._grid_mode
+
+    @property
+    def is_calendar(self) -> bool:
+        """Whether the periods are calendar ones (D/W/M), not intraday."""
+        return self._timeframe[-1:] in ('D', 'W', 'M')
 
     @property
     def period_ms(self) -> int:
@@ -231,6 +241,7 @@ class HTFAggregator:
                 last_chart_volume=chart_volume,
                 # The fold misses the period's head unless this bar opens it.
                 exact=chart_time_ms == period_start,
+                first_chart_time_ms=chart_time_ms,
             )
             self._state = state
         else:

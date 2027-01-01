@@ -21,7 +21,7 @@ import threading
 from bisect import bisect_right
 from functools import partial
 from time import monotonic
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, time, timedelta
 from enum import Enum, auto
 from multiprocessing import connection
@@ -798,11 +798,15 @@ def _get_confirmed_time(state: SecurityState, chart_time: int,
         if state.session_starts is not None:
             resampler = state.resampler
             assert resampler is not None
-            return resampler.get_bar_time(
+            containing_start = resampler.get_bar_time(
                 chart_time, state.session_tz, state.session_starts,
                 state.session_opening_hours, aggregator.grid_mode,
                 corrections=state.session_corrections)
-        return aggregator.period_start(chart_time)
+        else:
+            containing_start = aggregator.period_start(chart_time)
+        if state.next_feed_open is not None and aggregator.is_calendar:
+            return feed_period_start(state.next_feed_open, containing_start, chart_time)
+        return containing_start
 
     if (ALLOW_LOOKAHEAD and state.lookahead is Lookahead.ON
             and state.resampler is not None and state.bar_opens):
@@ -1049,6 +1053,30 @@ def feed_lacks_period(next_open: 'Callable[[int], int | None]', period_start: in
     return nxt is not None and nxt >= period_start + period_ms
 
 
+def feed_period_start(next_open: 'Callable[[int], int | None]', period_start: int,
+                      first_chart_time: int) -> int:
+    """The open of a calendar period (D/W/M) as the context's own feed stamps it.
+
+    The schedule opens a month on its first weekday, but on an exchange that day
+    can be a holiday: NASDAQ's January 2025 bar opens on January 2. The feed's bar
+    of the period then opens after the scheduled start, so a step stamped with the
+    schedule finds no feed bar, its close falls back to the chart's fold (whose
+    last close is not the official one), and the feed's bar is read in once more by
+    the catch-up. MEASURED on "CM_Pivot Points_M-W-D-4H-1H_Filtered" (NASDAQ:AAPL
+    30): TradingView's monthly pivots come from the feed's bars in those months too.
+
+    Only a feed bar that opens no later than the chart already is in the period
+    counts, so a feed that stamps its bars later can never move a step ahead.
+
+    :param next_open: The feed oracle (``SecurityState.next_feed_open``).
+    :param period_start: The period's scheduled open, in ms.
+    :param first_chart_time: Open of a chart bar inside the period, in ms.
+    :return: The feed bar's open, or ``period_start`` when the feed has none there.
+    """
+    nxt = next_open(period_start - 1)
+    return nxt if nxt is not None and nxt <= first_chart_time else period_start
+
+
 def feed_catch_up(next_open: 'Callable[[int], int | None]', after: int,
                   period_start: int) -> bool:
     """Whether the feed holds bars the chart never reached before a fresh period.
@@ -1076,8 +1104,10 @@ def feed_step_view(aggregator: 'HTFAggregator', dev_bar: 'DevelopingBar | None',
     completing chart bar (``closed`` next to a developing bar, or next to
     ``also_closed``), and the period this chart bar completed. Each is dropped,
     and so is the developing bar, when the feed has no bar for its period (see
-    :func:`feed_lacks_period`). The per-bar path and ``iter_dev_batch_records``
-    both take their steps from here, so the two cannot drift apart.
+    :func:`feed_lacks_period`). A calendar period (D/W/M) is stamped with the open
+    of the feed's own bar (see :func:`feed_period_start`). The per-bar path and
+    ``iter_dev_batch_records`` both take their steps from here, so the two cannot
+    drift apart.
 
     :param aggregator: The context's aggregator, right after the update.
     :param dev_bar: The update's developing bar.
@@ -1105,7 +1135,26 @@ def feed_step_view(aggregator: 'HTFAggregator', dev_bar: 'DevelopingBar | None',
         if dev_bar is not None and feed_lacks_period(
                 next_open, dev_bar.period_start, period_ms):
             dev_bar = None
+        if aggregator.is_calendar:
+            containing, prev_closed, cur_closed, dev_bar = (
+                _feed_stamped(bar, next_open)
+                for bar in (containing, prev_closed, cur_closed, dev_bar))
     return containing, prev_closed, cur_closed, dev_bar
+
+
+def _feed_stamped(bar: 'DevelopingBar | None',
+                  next_open: 'Callable[[int], int | None]') -> 'DevelopingBar | None':
+    """A calendar period's bar carrying its feed bar's open as ``period_start``.
+
+    :param bar: The aggregator's bar, never changed: the aggregator recognizes a
+        new period by its own scheduled ``period_start``.
+    :param next_open: The feed oracle (``SecurityState.next_feed_open``).
+    :return: ``bar`` itself when its stamp is the feed's, else a restamped copy.
+    """
+    if bar is None:
+        return None
+    start = feed_period_start(next_open, bar.period_start, bar.first_chart_time_ms)
+    return bar if start == bar.period_start else replace(bar, period_start=start)
 
 
 def iter_dev_batch_records(spec: DevBatchSpec,
