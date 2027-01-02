@@ -1461,7 +1461,7 @@ class SimPosition(PositionBase):
         'risk_max_intraday_loss_value', 'risk_max_intraday_loss_type', 'risk_max_intraday_loss_alert',
         'risk_max_position_size',
         'risk_cons_loss_days', 'risk_last_trading_day', 'risk_last_day_equity', '_dd_halt_price',
-        'risk_intraday_filled_orders', 'risk_intraday_start_equity',
+        'risk_intraday_filled_orders', 'risk_intraday_start_equity', '_intraday_loss_due',
         '_mc_follow_up', '_mc_refused', '_mc_ghosts', '_bar_start_size', '_bar_start_equity',
         '_fill_counter', '_last_fill_price', '_stops_waiting', '_instant_seq', '_tick_seq',
         '_open_exits', '_idle_exits', '_call_rank',
@@ -1589,6 +1589,9 @@ class SimPosition(PositionBase):
         # walk has not carried out yet: the price of the path node that fill's
         # leg runs to (see :meth:`_check_drawdown_at_fill`).
         self._dd_halt_price: float | None = None
+        # A fill at the last bar's close reached ``max_intraday_loss``: the position closes
+        # at the next open (see :meth:`_check_intraday_loss`).
+        self._intraday_loss_due: bool = False
 
         # Follow-up order of a fired margin call: (bar_index, for_short, quantity), filled
         # at the bar's next margin checkpoint (see _arm_follow_up_call).
@@ -3372,11 +3375,11 @@ class SimPosition(PositionBase):
         ``max_intraday_filled_orders`` is enforced inline in :meth:`fill_order`
         because it is fill-count driven, and ``max_drawdown`` is judged at the
         closing fills (:meth:`_check_drawdown_at_fill`); a drawdown halt still
-        pending here is carried out first. The rules below need daily realised
-        equity (``max_intraday_loss``, ``max_cons_loss_days``) and therefore run
-        after :meth:`_finalize_bar_pnl`. The first triggered rule wins — subsequent
-        checks are skipped, since a halt closes all positions and clears
-        pending orders.
+        pending here is carried out first. ``max_intraday_loss`` is judged at the nodes of
+        the walk and at the close, after the script (:meth:`_check_intraday_loss`).
+        ``max_cons_loss_days`` needs the realised equity of the day and therefore runs
+        after :meth:`_finalize_bar_pnl`. The first triggered rule wins: a halt closes all
+        positions and clears pending orders.
         """
         if self.risk_halt_trading:
             return
@@ -3385,13 +3388,9 @@ class SimPosition(PositionBase):
         # by the walk, this only catches a pass that has no walk after the fill.
         if self._apply_drawdown_halt():
             return
-        # Use the bar-close price for the synthetic close — the bar is over.
-        price, h, l = self.c, self.h, self.l
-        if self._is_max_intraday_loss_breached():
-            self._trigger_risk_halt("Max intraday loss reached", price, until_day_end=True)
-            return
+        # The bar is over: the synthetic close uses the bar-close price.
         if self._is_max_cons_loss_days_breached():
-            self._trigger_risk_halt("Max consecutive loss days reached", price)
+            self._trigger_risk_halt("Max consecutive loss days reached", self.c)
 
     def _check_already_filled(self, order: Order) -> Literal['stop', 'limit'] | None:
         """
@@ -4955,46 +4954,59 @@ class SimPosition(PositionBase):
     def _check_intraday_loss(self, check_price: float) -> bool:
         """Enforce ``max_intraday_loss`` at one price node of the bar walk.
 
-        MEASURED on TradingView: the rule is an INTRA-BAR check, not a bar-end
-        one. The emulator closes the position at the price node where the
-        equity first drops ``value`` below the day's opening equity — for an
-        open position that node is the bar's UNFAVORABLE extreme (the low for a
-        long, the high for a short), so the exit prints there, slippage
-        included, exactly like a margin call. Probed on BINANCE:BTCUSDT: 191 of
-        226 probe trades and 98 of 109 wild-strategy trades close on their own
-        entry bar at that extreme, and a position carried across a day boundary
-        closes on the FIRST bar of the next day once the re-anchored equity
-        breaks — even while the trade itself is deep in profit.
+        MEASURED on TradingView, NASDAQ:AAPL 30m, 2027-01-02, five probes of 304 to 1727
+        trades with commission and slippage, and on BINANCE:BTCUSDT before:
+
+        - The loss of the day is counted from the equity at the day's OPEN, the position
+          carried over marked at that open and the orders waiting for it already filled. An
+          overnight gap is therefore no loss of the day, nor is the cost of a fill there.
+        - It is judged only while a position is open, at every node the walk reaches, after
+          the fills that lead there: the open, both extremes and the close. The position
+          closes at the node that reached the limit, whole, ahead of a margin call due
+          there. At the close that happens after the script, which still sees the position.
+        - A limit passed while the account is flat blocks nothing. The next entry fills, and
+          closes at once at the price it filled from.
+        - A fill at the bar's close (``process_orders_on_close``) is judged at that close, and
+          the position closes at the next open. The day of that close is the blocked one.
+
+        Not reproduced, a TradingView bug: a fill that leaves the account flat is judged
+        there without the profit it has just booked. A winning trade closed during the day
+        then stops trading for the day when its open profit at the day's open was at least
+        the limit.
 
         :param check_price: Path price to mark the open position to.
         :return: True when the rule fired and flattened the position.
         """
+        if not self._is_intraday_loss_reached(check_price):
+            return False
+        self._close_at_intraday_loss(check_price)
+        return True
+
+    def _is_intraday_loss_reached(self, check_price: float) -> bool:
+        """Whether the open position, marked at a price, has reached ``max_intraday_loss``.
+
+        :param check_price: Path price to mark the open position to.
+        :return: True when the rule has to close the position.
+        """
         if (self.risk_max_intraday_loss_value is None or self.risk_halt_trading
                 or not self.open_trades):
             return False
-        # Account-currency value of a 1.0-point move on 1 contract — same
-        # identity latch the margin-call checkpoint uses.
-        pv = (syminfo.pointvalue if _conv_identity_script is lib._script
-              else _account_point_value())
-        quantity = abs(self.size)
-        open_profit = (check_price - self.avg_price) * quantity * pv
-        if self.sign < 0:
-            open_profit = -open_profit
-        equity = lib._script.initial_capital + self.netprofit + open_profit
-        if not self._is_max_intraday_loss_breached(equity):
-            return False
+        return self._is_max_intraday_loss_breached(self._equity_at(check_price))
+
+    def _close_at_intraday_loss(self, price: float) -> None:
+        """Flatten the position for ``max_intraday_loss`` and block the rest of the day.
+
+        :param price: Path price the position closes at, before slippage.
+        """
         # The breach is judged at the raw path price, but the forced close is a
         # market order and prints slipped AGAINST the position, like a margin
-        # call: measured on the wild strategy above, all 98 rule closes land on
+        # call: measured on a wild strategy, all 98 rule closes land on
         # the extreme -/+ ``slippage`` ticks (long low - slip, short high + slip).
-        fill_price = check_price
-        script = lib._script
-        if script.slippage > 0:
-            slippage_amount = syminfo.mintick * script.slippage
-            fill_price = (check_price + slippage_amount if self.sign < 0
-                          else check_price - slippage_amount)
-        self._trigger_risk_halt("Max intraday loss reached", fill_price, until_day_end=True)
-        return True
+        slippage_amount = syminfo.mintick * lib._script.slippage
+        self._trigger_risk_halt(
+            "Max intraday loss reached",
+            price + slippage_amount if self.sign < 0 else price - slippage_amount,
+            until_day_end=True)
 
     def _check_margin_call(self, check_price: float, *, for_short: bool,
                            fill_mark: float | None = None) -> None:
@@ -5350,7 +5362,7 @@ class SimPosition(PositionBase):
 
     def process_margin_call_at_close(self):
         """
-        Check the margin at the bar close.
+        Check ``max_intraday_loss``, then the margin, at the bar close.
 
         Called from script_runner after the user script's main() completes.
         Liquidation is booked on the current bar at the close price, sized in lot
@@ -5367,7 +5379,7 @@ class SimPosition(PositionBase):
         prev_count = len(self.new_closed_trades)
         self._mc_refused = None
 
-        if self.open_trades:
+        if self.open_trades and not self._check_intraday_loss(self.c):
             self._check_margin_call(self.c, for_short=self.sign < 0)
 
         initial_capital = lib._script.initial_capital
@@ -5983,7 +5995,6 @@ class SimPosition(PositionBase):
             if self._roll_trading_day():
                 return
             if (self.risk_max_drawdown_value is not None
-                    or self.risk_max_intraday_loss_value is not None
                     or self.risk_max_cons_loss_days is not None):
                 self._enforce_post_bar_risk()
             return
@@ -6025,7 +6036,6 @@ class SimPosition(PositionBase):
         self._apply_drawdown_halt()
         self._finalize_bar_pnl()
         if (self.risk_max_drawdown_value is not None
-                or self.risk_max_intraday_loss_value is not None
                 or self.risk_max_cons_loss_days is not None):
             self._enforce_post_bar_risk()
         self._finalize_new_closed_trades()
@@ -6057,9 +6067,9 @@ class SimPosition(PositionBase):
             else:
                 self.risk_cons_loss_days = 0
         self.risk_last_day_equity = current_equity
-        # Anchor for ``strategy.risk.max_intraday_loss`` — captured at the
-        # start of every trading day, not just the first one.
-        self.risk_intraday_start_equity = current_equity
+        # Anchor for ``strategy.risk.max_intraday_loss``, captured at every day's open; the
+        # orders filling there move it once more (see _process_at_bar_open).
+        self.risk_intraday_start_equity = self._equity_at(self.o)
         self.risk_last_trading_day = current_trading_day
         self.risk_intraday_filled_orders = 0
         # ``max_cons_loss_days`` becomes known the moment the day rolls
@@ -6354,8 +6364,16 @@ class SimPosition(PositionBase):
     def _process_at_bar_open(self):
         """Phase 1: Process orders at bar open — gap detection, market fills, margin."""
         self._tick_seq = self._entry_seq + 1
+        previous_day = self.risk_last_trading_day
         if self._roll_trading_day():
             return
+        if self._intraday_loss_due:
+            self._intraday_loss_due = False
+            if self.open_trades and not self.risk_halt_trading:
+                self._close_at_intraday_loss(self.o)
+                # The day of the close that reached the limit is the one that is over
+                self.risk_halt_day = previous_day
+                self._release_intraday_halt(self.risk_last_trading_day)
 
         # Drop an exit leg left behind by an entry order that never opened. A leg
         # issued against a PENDING entry carries no ``entry_seq``; once that order
@@ -6467,6 +6485,13 @@ class SimPosition(PositionBase):
             self._fill_instant(market, triggered, self._market_fill_price, True, _rescan)
             # Convert tick-based exit prices for entries that just filled this bar
             self._resolve_filled_entry_exits()
+
+        if self.risk_max_intraday_loss_value is not None:
+            if self.risk_last_trading_day != previous_day:
+                # The day's anchor is taken once the orders waiting for its open have filled
+                self.risk_intraday_start_equity = self._equity_at(self.o)
+            elif self._check_intraday_loss(self._market_fill_price):
+                return
 
         # Margin call check at OPEN — sized exactly like the intrabar (H/L)
         # liquidations: 4x the shortfall in lot units, and only when the
@@ -6687,12 +6712,13 @@ class SimPosition(PositionBase):
             if self._apply_drawdown_halt():
                 return
 
+            # ``max_intraday_loss`` closes at the node that reached it, ahead of a margin call
+            # there: for a short its unfavorable extreme, for a long the leg that filled
+            # its entry
+            if self._check_intraday_loss(self.h):
+                return
             if self.sign < 0:
                 self._check_margin_call(self.h, for_short=True)
-            # A short's unfavorable extreme is the high the rising leg just
-            # reached — the node ``max_intraday_loss`` closes at.
-            if self.sign < 0 and self._check_intraday_loss(self.h):
-                return
             if self.sign > 0:
                 # The favorable extreme is checked AFTER this leg's fills
                 # too: pyramid stop entries filling on the way up can push
@@ -6742,11 +6768,10 @@ class SimPosition(PositionBase):
             if self._apply_drawdown_halt():
                 return
 
+            if self._check_intraday_loss(self.l):
+                return
             if self.sign > 0:
                 self._check_margin_call(self.l, for_short=False)
-                # A long's unfavorable extreme, reached by the descending leg.
-                if self._check_intraday_loss(self.l):
-                    return
             elif self.sign < 0:
                 # A short the descending leg opened is checked at the low it
                 # reached, after the leg's fills — the mirror of the long's
@@ -6806,12 +6831,11 @@ class SimPosition(PositionBase):
             if self._apply_drawdown_halt():
                 return
 
+            # See the OHLC branch
+            if self._check_intraday_loss(self.l):
+                return
             if self.sign > 0:
                 self._check_margin_call(self.l, for_short=False)
-            # A long's unfavorable extreme is the low the descending leg just
-            # reached — the node ``max_intraday_loss`` closes at.
-            if self.sign > 0 and self._check_intraday_loss(self.l):
-                return
             if self.sign < 0:
                 # A short is checked at the low after the descending leg's
                 # fills too (see the OHLC branch): MEASURED on the mc8
@@ -6854,6 +6878,8 @@ class SimPosition(PositionBase):
             if self._apply_drawdown_halt():
                 return
 
+            if self._check_intraday_loss(self.h):
+                return
             if self.sign < 0:
                 self._check_margin_call(self.h, for_short=True)
             elif self.sign > 0:
@@ -6867,9 +6893,6 @@ class SimPosition(PositionBase):
                 # (107499.95) -- more than the whole pre-leg position.
                 self._check_margin_call(self.h, for_short=False,
                                         fill_mark=self._leg_fill_mark(leg_fills))
-            # A short's unfavorable extreme, reached by the rising leg.
-            if self.sign < 0 and self._check_intraday_loss(self.h):
-                return
 
             # Trailing fills on the closing leg — chronologically after both
             # margin-call checkpoints, so a partial liquidation at the extreme
@@ -7163,6 +7186,7 @@ class SimPosition(PositionBase):
                 candidates.append((order, trigger))
 
         closed_before = len(self.new_closed_trades)
+        fills = self._fill_counter
         # The pass triggers and fills at the close node, whatever node the bar's
         # walk ended on
         self._spread_at_close = True
@@ -7209,6 +7233,8 @@ class SimPosition(PositionBase):
             # A closing fill of this pass that triggered ``max_drawdown`` closes
             # the rest at the close
             self._apply_drawdown_halt()
+            if self._fill_counter != fills and self._is_intraday_loss_reached(close):
+                self._intraday_loss_due = True
         finally:
             self._spread_at_close = False
 
@@ -7383,7 +7409,6 @@ class SimPosition(PositionBase):
         self.c = int(aggregated.close / mintick + 0.5) * minmove / pricescale
         self._finalize_bar_pnl()
         if (self.risk_max_drawdown_value is not None
-                or self.risk_max_intraday_loss_value is not None
                 or self.risk_max_cons_loss_days is not None):
             self._enforce_post_bar_risk()
         self._finalize_new_closed_trades()
