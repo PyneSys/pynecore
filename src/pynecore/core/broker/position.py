@@ -316,6 +316,8 @@ class BrokerPosition(PositionBase):
         # Runtime counters / day-rollover tracking:
         'risk_cons_loss_days', 'risk_last_trading_day', 'risk_last_day_equity',
         'risk_intraday_filled_orders', 'risk_intraday_start_equity',
+        # The first bar of the current trading day (:meth:`_note_trading_day`):
+        '_day_open',
         '_current_price',
         'least_tradable_qty',
         # === Strategy statistics persistence ===
@@ -467,6 +469,8 @@ class BrokerPosition(PositionBase):
         self.risk_intraday_start_equity: float = 0.0
         self.risk_halt_trading: bool = False
         self.risk_halt_day: int = -1
+        # ``(trading day, bar open time in epoch ms, open price)``
+        self._day_open: tuple[int, int, float] | None = None
 
         self._current_price: float = 0.0
 
@@ -2372,23 +2376,70 @@ class BrokerPosition(PositionBase):
 
     # === Risk management hooks (called by the runner once per bar) =========
 
+    def _note_trading_day(self, bar_time: int) -> int | None:
+        """Remember the current bar as its trading day's first one, if it is.
+
+        The daily loss limit counts from the day's open, while the rollover runs
+        at a bar close, and later than the day's first bar when that one was a
+        warmup or a catch-up bar. So every new bar passes here
+        (:meth:`observe_bar`).
+
+        :param bar_time: The current bar's open time (epoch ms).
+        :return: The bar's trading day, ``None`` when it is not known.
+        """
+        try:
+            # Statically a value (module_property), at runtime still the function
+            trading_day = int(lib.time_tradingday())
+        except (AttributeError, TypeError, ValueError):
+            return None
+        if self._day_open is None or self._day_open[0] != trading_day:
+            self._day_open = trading_day, bar_time, self.o
+        return trading_day
+
+    def _equity_at_open(self, open_time: int, open_price: float) -> float:
+        """The equity as it stood at a past bar's open.
+
+        What was booked since is left out: the profit of a trade closed after the
+        open, and every trade entered after it. A trade held at the open is marked
+        at the open price, also when it has been closed since.
+
+        :param open_time: The bar's open time (epoch ms).
+        :param open_price: The bar's open price.
+        :return: The equity at that open.
+        """
+        held = [t for t in self.open_trades if t.entry_time < open_time]
+        # noinspection PyProtectedMember
+        equity = float(lib._script.initial_capital) + float(self.netprofit)
+        for trade in self.closed_trades:
+            if trade.exit_time >= open_time:
+                equity -= trade.profit
+                if trade.entry_time < open_time:
+                    held.append(trade)
+        for trade in held:
+            equity += (open_price - trade.entry_price) * trade.size
+        return equity
+
     def _handle_bar_open_risk(self) -> None:
-        """Day-rollover bookkeeping at the start of each bar.
+        """Day-rollover bookkeeping, run at each bar's close before the script.
 
         Mirrors the rollover block in
         :meth:`SimPosition._process_at_bar_open`: on a new trading day,
         update ``risk_cons_loss_days`` from the prior-day equity delta,
         reset the intraday anchors, and immediately halt if the
-        consecutive-loss-day cap is breached so queued entries cannot fill
-        at this bar's open. Distinct name from the sim hook because the
+        consecutive-loss-day cap is breached so the script cannot queue a new
+        entry. Distinct name from the sim hook because the
         sim variant takes an ``ohlc`` argument and runs additional
         simulator-specific work — the broker version only does
         risk-related rollover.
+
+        The daily loss counts from the equity at the day's open
+        (:meth:`_equity_at_open`), the consecutive loss days from the equity at
+        this close.
         """
-        try:
-            # Statically a value (module_property), at runtime still the function
-            current_trading_day = int(lib.time_tradingday())
-        except (AttributeError, TypeError, ValueError):
+        # noinspection PyProtectedMember
+        bar_time = int(lib._time)
+        current_trading_day = self._note_trading_day(bar_time)
+        if current_trading_day is None:
             return
         # A ``max_intraday_loss`` halt expires with its day — release it before
         # the permanent-halt gate below, or the run would never trade again.
@@ -2398,6 +2449,7 @@ class BrokerPosition(PositionBase):
         if current_trading_day == self.risk_last_trading_day:
             return
         current_equity = float(self.equity)
+        day_open_time, day_open_price = bar_time, self.o
         # On the very first bar there is no prior day to compare against —
         # initialise the trailing-equity anchor without touching the counter.
         if self.risk_last_trading_day != -1:
@@ -2405,8 +2457,12 @@ class BrokerPosition(PositionBase):
                 self.risk_cons_loss_days += 1
             else:
                 self.risk_cons_loss_days = 0
+            # A run that only starts now counts from its first bar instead: it
+            # held nothing earlier in the day.
+            if self._day_open is not None:
+                day_open_time, day_open_price = self._day_open[1:]
         self.risk_last_day_equity = current_equity
-        self.risk_intraday_start_equity = current_equity
+        self.risk_intraday_start_equity = self._equity_at_open(day_open_time, day_open_price)
         self.risk_last_trading_day = current_trading_day
         self.risk_intraday_filled_orders = 0
         if self._is_max_cons_loss_days_breached():
@@ -2436,9 +2492,11 @@ class BrokerPosition(PositionBase):
         Differs from :meth:`SimPosition._trigger_risk_halt` in two ways: no
         synthetic fill (the exchange owns fills, not the position), and no
         OHLC arguments (the close is a plain market order, the broker
-        decides the fill price). The next :meth:`OrderSyncEngine.sync`
-        observes the cleared books plus the queued close and dispatches
-        accordingly.
+        decides the fill price). The close is the order ``strategy.close_all()``
+        books: under any other exit id the sync engine takes it for a
+        ``strategy.exit`` bracket, and one without price levels closes nothing.
+        The next :meth:`OrderSyncEngine.sync` observes the cleared books plus
+        the queued close and dispatches accordingly.
 
         :param reason: Rule name embedded in the queued close's comment.
         :param until_day_end: Stamp the halt with the current trading day so
@@ -2452,7 +2510,7 @@ class BrokerPosition(PositionBase):
         if self.size != 0.0:
             close_order = Order(
                 None, -self.size,
-                exit_id='Risk management close',
+                exit_id=CLOSE_ALL_EXIT_ID,
                 order_type=_order_type_close,
                 comment=f"Close Position ({reason})",
             )
@@ -3220,10 +3278,12 @@ class BrokerPosition(PositionBase):
         """Show a new bar of this process to the closed-trade window and the bar-index remap.
 
         Called by the runner on every new bar, before the bar's script runs.
-        The listed closed trades that closed longer than :attr:`retention_ms`
-        ago leave :attr:`closed_trades` (:meth:`_age_out_closed`), so a run
-        that never stopped lists the same trades on every bar as one a restart
-        restored (:meth:`restore_strategy_state` applies the same cut).
+        The first bar of a trading day is remembered for the daily loss limit
+        (:meth:`_note_trading_day`). The listed closed trades that closed longer
+        than :attr:`retention_ms` ago leave :attr:`closed_trades`
+        (:meth:`_age_out_closed`), so a run that never stopped lists the same
+        trades on every bar as one a restart restored
+        (:meth:`restore_strategy_state` applies the same cut).
         While :attr:`bar_remap_pending`, the bar also goes to the restored
         trades' remap (see :class:`BarIndexRemap`): a closed trade whose exit
         index is placed now gets its bar length in the closed-trade
@@ -3233,6 +3293,7 @@ class BrokerPosition(PositionBase):
         :param bar_index: The bar's index (``bar_index`` of the script).
         :param bar_time: The bar's open time (epoch ms).
         """
+        self._note_trading_day(bar_time)
         if self.retention_ms is not None:
             self._age_out_closed(int(time.time() * 1000) - self.retention_ms)
         remap = self.bar_remap

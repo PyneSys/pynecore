@@ -16,6 +16,7 @@ from types import SimpleNamespace
 import pytest
 
 from pynecore import lib
+from pynecore.core.broker.intent_builder import CLOSE_ALL_EXIT_ID
 from pynecore.core.broker.position import BrokerPosition
 from pynecore.core.broker.models import (
     ExchangeOrder,
@@ -40,6 +41,7 @@ def _stub_script():
     prev_dt = lib._datetime
     prev_period = lib.syminfo.period
     prev_opening_hours = lib.syminfo._opening_hours
+    prev_bar = lib._time, lib.open, lib.close
     lib._script = SimpleNamespace(initial_capital=10_000.0)
     # ``_handle_bar_open_risk`` keys the trading day off ``lib.time_tradingday()``,
     # which needs a valid timeframe and consults the opening hours. With no overnight
@@ -55,6 +57,7 @@ def _stub_script():
         lib._datetime = prev_dt
         lib.syminfo.period = prev_period
         lib.syminfo._opening_hours = prev_opening_hours
+        lib._time, lib.open, lib.close = prev_bar
 
 
 def _set_day(day: int) -> None:
@@ -69,7 +72,7 @@ def _day_key(day: int) -> int:
 
 def _fill(side: str, qty: float, price: float, *,
           pine_id: str = "L", leg: LegType = LegType.ENTRY,
-          fee: float = 0.0) -> OrderEvent:
+          fee: float = 0.0, timestamp: float = 0.0) -> OrderEvent:
     order = ExchangeOrder(
         id=f"xchg-{pine_id}-{side}-{qty}",
         symbol="BTCUSDT",
@@ -91,7 +94,7 @@ def _fill(side: str, qty: float, price: float, *,
         event_type="filled",
         fill_price=price,
         fill_qty=qty,
-        timestamp=0.0,
+        timestamp=timestamp,
         pine_id=pine_id,
         from_entry=None,
         leg_type=leg,
@@ -215,6 +218,106 @@ def __test_max_cons_loss_days_halts_on_day_rollover__():
     )
 
 
+# === The day's opening equity (`_equity_at_open`) ===
+
+
+def _at(day: int, hour: int) -> float:
+    """Unix seconds of a UTC hour on ``2024-01-<day>``."""
+    return datetime(2024, 1, day, hour, tzinfo=tz.utc).timestamp()
+
+
+def _show_bar(p: BrokerPosition, day: int, hour: int, open_: float, close: float) -> None:
+    """Show the position a new hourly bar, as the runner does before the bar's close."""
+    lib.syminfo.period = "60"
+    lib._datetime = datetime(2024, 1, day, hour, tzinfo=tz.utc)
+    lib._time = int(_at(day, hour) * 1000)
+    lib.open, lib.close = open_, close
+    p.observe_bar(0, lib._time)
+
+
+def _close_bar(p: BrokerPosition, close: float) -> None:
+    """Run the risk hooks of a bar close around an empty script."""
+    p.update_unrealized_pnl(close)
+    p._handle_bar_open_risk()
+    p._enforce_post_bar_risk()
+
+
+def _carried_position(limit: float) -> BrokerPosition:
+    """Ten units bought at 100 on day 1, with a daily cash loss limit."""
+    p = BrokerPosition()
+    p.risk_max_intraday_loss_value = limit
+    p.risk_max_intraday_loss_type = cash
+    _show_bar(p, 1, 22, 100.0, 100.0)
+    _close_bar(p, 100.0)
+    p.record_fill(_fill("buy", 10.0, 100.0, timestamp=_at(1, 23)))
+    _show_bar(p, 1, 23, 100.0, 104.0)
+    _close_bar(p, 104.0)
+    return p
+
+
+def __test_first_bar_of_the_day_counts_toward_the_intraday_loss__():
+    """The move of the day's first bar is part of the daily loss."""
+    p = _carried_position(50.0)
+    _show_bar(p, 2, 0, 103.0, 97.0)
+    _close_bar(p, 97.0)
+    assert p.risk_intraday_start_equity == 10_030.0
+    assert p.risk_last_day_equity == 9_970.0
+    assert p.risk_halt_trading is True
+
+
+def __test_gap_before_the_open_is_not_part_of_the_intraday_loss__():
+    """A gap between two days' bars does not count toward the new day's loss."""
+    p = _carried_position(50.0)
+    _show_bar(p, 2, 0, 90.0, 89.0)
+    _close_bar(p, 89.0)
+    assert p.risk_intraday_start_equity == 9_900.0
+    assert p.risk_halt_trading is False
+
+
+def __test_trade_closed_in_the_first_bar_counts_from_the_open__():
+    """A carried trade closed during the day's first bar loses from the open on."""
+    p = _carried_position(50.0)
+    _show_bar(p, 2, 0, 103.0, 99.0)
+    p.record_fill(_fill("sell", 4.0, 96.0, leg=LegType.CLOSE, fee=1.0,
+                        timestamp=_at(2, 0) + 600.0))
+    _close_bar(p, 99.0)
+    assert p.risk_intraday_start_equity == 10_030.0
+    # 4 * 7 + the fee on the closed part, 6 * 4 on the rest
+    assert p.risk_intraday_start_equity - p.equity == pytest.approx(53.0)
+    assert p.risk_halt_trading is True
+
+
+def __test_trade_opened_in_the_first_bar_counts_from_its_entry__():
+    """A trade entered below the day's open brings no profit to the opening equity."""
+    p = BrokerPosition()
+    _show_bar(p, 1, 23, 100.0, 100.0)
+    _close_bar(p, 100.0)
+    _show_bar(p, 2, 0, 100.0, 89.0)
+    p.record_fill(_fill("buy", 10.0, 90.0, timestamp=_at(2, 0) + 600.0))
+    _close_bar(p, 89.0)
+    assert p.risk_intraday_start_equity == 10_000.0
+
+
+def __test_day_open_survives_a_rollover_after_the_first_bar__():
+    """When the day's first bars only catch up, the loss still counts from the day's open."""
+    p = _carried_position(50.0)
+    _show_bar(p, 2, 0, 103.0, 101.0)  # no risk hooks on a catch-up bar
+    _show_bar(p, 2, 1, 101.0, 97.0)
+    _close_bar(p, 97.0)
+    assert p.risk_intraday_start_equity == 10_030.0
+    assert p.risk_halt_trading is True
+
+
+def __test_new_run_counts_from_its_first_bar__():
+    """A run that starts inside a day does not count what happened before it."""
+    p = BrokerPosition()
+    _show_bar(p, 2, 0, 103.0, 101.0)  # warmup
+    _show_bar(p, 2, 5, 95.0, 94.0)
+    p.record_fill(_fill("buy", 10.0, 90.0))  # adopted at the startup
+    _close_bar(p, 94.0)
+    assert p.risk_intraday_start_equity == 10_050.0
+
+
 # === Post-bar enforce (`_enforce_post_bar_risk`) ===
 
 
@@ -237,7 +340,7 @@ def __test_max_drawdown_halts_and_queues_close_at_bar_end__():
     queued = list(p.exit_orders.values())
     assert len(queued) == 1
     close = queued[0]
-    assert close.exit_id == 'Risk management close'
+    assert close.exit_id == CLOSE_ALL_EXIT_ID
     assert close.size == pytest.approx(-10.0)
     assert close.order_type == _order_type_close
     assert "Max drawdown" in (close.comment or "")
@@ -317,8 +420,7 @@ def __test_halt_clears_pending_entries_and_exits__():
     assert ("PendingExit", None) not in p.exit_orders, "Halt must cancel pending exits"
     # Only the queued risk-close remains.
     assert len(p.exit_orders) == 1, f"exit orders after the halt: {list(p.exit_orders)}"
-    assert list(p.exit_orders.keys()) == [(None, None)] or \
-        any(o.exit_id == 'Risk management close' for o in p.exit_orders.values())
+    assert [o.exit_id for o in p.exit_orders.values()] == [CLOSE_ALL_EXIT_ID]
 
 
 def __test_no_halt_when_no_open_position_and_no_breach__():

@@ -839,6 +839,67 @@ def __test_live_broker_marks_open_trade_before_each_tick__(tmp_path):
 # === Startup authentication check (WS3) ===
 
 
+def __test_live_intraday_loss_counts_from_the_day_open__(tmp_path):
+    """A loss made inside the day's first live bar closes the position at that bar's close."""
+    plugin = MockBrokerPlugin(
+        capabilities=ExchangeCapabilities(reduce_only=CapabilityLevel.NATIVE),
+    )
+    script_path = __test_helper_write_script(tmp_path, textwrap.dedent('''\
+        """
+        @pyne
+        """
+        from pynecore.lib import script, strategy, bar_index
+
+        @script.strategy("IntradayLoss")
+        def main():
+            strategy.risk.max_intraday_loss(1000, strategy.cash)
+            if bar_index == 1:
+                strategy.entry("L", strategy.long, qty=1.0)
+    '''))
+    historical = _make_bars(1)
+    day = 86_400_000
+    first_ts = historical[-1].timestamp + day
+
+    def bar(index: int, open_: float, close: float) -> OHLCV:
+        return OHLCV(timestamp=first_ts + index * day, open=open_, high=max(open_, close),
+                     low=min(open_, close), close=close, volume=1.0, is_closed=True)
+
+    closes: list[int] = []
+
+    def feed():
+        yield from historical
+        yield LIVE_TRANSITION
+        yield bar(0, 50_000.0, 50_000.0)
+        engine = runner._order_sync_engine
+        assert engine is not None
+        fill = _entry_fill(engine._order_mapping["L"][0])
+        fill.timestamp = (first_ts + day) / 1000.0
+        engine.on_order_event(fill)
+        plugin.startup_position = ExchangePosition(
+            symbol="BTCUSDT", side="long", size=1.0, entry_price=50_000.0,
+            unrealized_pnl=0.0, liquidation_price=None,
+            leverage=1.0, margin_mode="isolated",
+        )
+        yield bar(1, 50_000.0, 50_500.0)
+        closes.append(len(plugin.close_calls))
+        yield bar(2, 50_500.0, 49_400.0)
+        closes.append(len(plugin.close_calls))
+
+    sys.modules.pop(script_path.stem, None)
+    runner = ScriptRunner(
+        script_path=script_path,
+        ohlcv_iter=feed(),
+        syminfo=_make_syminfo(),
+        broker_plugin=plugin,  # type: ignore[arg-type]
+        live=True,
+        live_clock=lambda: first_ts,
+    )
+    list(runner.run_iter())
+
+    assert closes == [0, 1]
+    assert runner.script.position.risk_halt_trading is True
+
+
 def __test_startup_rejects_script_on_authentication_failure__(tmp_path):
     """Bad credentials on ``get_balance()`` abort startup with a coded error, no order sent.
 
