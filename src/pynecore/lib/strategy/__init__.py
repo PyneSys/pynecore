@@ -4893,7 +4893,10 @@ class SimPosition(PositionBase):
         ohlc = self._raw_h - self._raw_o < self._raw_o - self._raw_l
         high = _trail_mark(self._raw_h + shift[1 if ohlc else 2], order.sign)
         low = _trail_mark(self._raw_l + shift[2 if ohlc else 1], order.sign)
-        close_mark = _trail_mark(self._raw_c + shift[3], order.sign)
+        # The close counts as its nearest tick here, for the mark as well as for the arming,
+        # unlike the prices the walk follows (see _trail_mark). MEASURED on NASDAQ:AAPL 30m,
+        # 2027-01-02: a long issued at a close of 94.4375 with no offset has its stop at 94.44
+        # and fills there when the next bar opens at 94.4375.
         close = self.c + shift[3]
         # Arming on the issue (entry-fill) bar is gated on the bar CLOSE, not its
         # intrabar extreme: TradingView only carries a trailing stop out of the
@@ -4919,7 +4922,7 @@ class SimPosition(PositionBase):
                     return
                 order.trail_triggered = True
                 _move_trail(order, round_to_tick(trail_price - offset_price))
-            new_stop = round_to_tick((high if fold_extreme else close_mark) - offset_price)
+            new_stop = round_to_tick((high if fold_extreme else close) - offset_price)
             if order.trail_stop is None or new_stop > order.trail_stop:
                 _move_trail(order, new_stop)
         elif order.sign > 0:
@@ -4929,7 +4932,7 @@ class SimPosition(PositionBase):
                     return
                 order.trail_triggered = True
                 _move_trail(order, round_to_tick(trail_price + offset_price))
-            new_stop = round_to_tick((low if fold_extreme else close_mark) + offset_price)
+            new_stop = round_to_tick((low if fold_extreme else close) + offset_price)
             if order.trail_stop is None or new_stop < order.trail_stop:
                 _move_trail(order, new_stop)
 
